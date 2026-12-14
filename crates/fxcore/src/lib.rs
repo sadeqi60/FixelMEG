@@ -12,3 +12,8 @@ pub mod cleanup;
 pub mod conform;
 pub mod meshnet;
 pub mod nifti;
+pub mod mri;
+pub mod anatomy;
+pub mod coreg;
+pub mod preproc;
+pub mod connectivity;

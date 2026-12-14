@@ -156,6 +156,128 @@ fn main() {
             eprintln!("\nchunks {} total {:?}", ctx.info.chunks, t0.elapsed());
             std::fs::write(&args[5], nifti::write_nifti_u8([256, 256, 256], &conf.affine, &labels)).unwrap();
         }
+        "conn" => {
+            // args: data.f32 n_epochs n_labels n_times sfreq method fmin fmax out.f64 [p]
+            let raw: Vec<f32> = std::fs::read(&args[2]).unwrap().chunks(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            let ne: usize = args[3].parse().unwrap();
+            let nl: usize = args[4].parse().unwrap();
+            let nt: usize = args[5].parse().unwrap();
+            let sf: f64 = args[6].parse().unwrap();
+            let m = connectivity::ConnMethod::parse(&args[7]).unwrap();
+            let fmin: f64 = args[8].parse().unwrap();
+            let fmax: f64 = args[9].parse().unwrap();
+            let order: usize = args.get(11).map(|s| s.parse().unwrap()).unwrap_or(5);
+            let eps: Vec<&[f32]> = (0..ne).map(|e| &raw[e * nl * nt..(e + 1) * nl * nt]).collect();
+            let ld = connectivity::LabelData { epochs: eps, n_labels: nl, n_times: nt, sfreq: sf };
+            let t0 = std::time::Instant::now();
+            let res = match m {
+                connectivity::ConnMethod::Pdc => connectivity::pdc_dtf(&ld, order, fmin, fmax, false),
+                connectivity::ConnMethod::Dtf => connectivity::pdc_dtf(&ld, order, fmin, fmax, true),
+                connectivity::ConnMethod::Granger => connectivity::granger(&ld, order),
+                connectivity::ConnMethod::Aec | connectivity::ConnMethod::AecOrth => {
+                    // treat epochs concatenated? compute per epoch and average (MNE envelope_correlation default)
+                    let mut acc = vec![0.0; nl * nl];
+                    for e in &ld.epochs {
+                        let an = connectivity::analytic(e, nl, nt, sf, fmin, fmax);
+                        let r = connectivity::aec(&an, m == connectivity::ConnMethod::AecOrth, 1);
+                        for i in 0..nl * nl { acc[i] += r.data[i] / ne as f64; }
+                    }
+                    connectivity::ConnMatrix { n: nl, data: acc, directed: false }
+                }
+                _ => connectivity::spectral(&ld, m, fmin, fmax),
+            };
+            eprintln!("{:?} {:?}", m, t0.elapsed());
+            write_f64(&args[10], &res.data);
+            if args.len() > 12 {
+                let t1 = std::time::Instant::now();
+                let g = connectivity::graph_metrics(&res, 0.2);
+                eprintln!("graph {:?} ge {:.4} Q {:.4} ncomm {}", t1.elapsed(), g.global_efficiency, g.modularity, g.communities.iter().max().unwrap() + 1);
+                std::fs::write("/tmp/graph.json", serde_json::to_string(&g).unwrap()).unwrap();
+            }
+        }
+        "coreg" => {
+            // args: raw.fif skin.surf [trans.fif]
+            let fbuf = std::fs::read(&args[2]).unwrap();
+            let raw = fif::FifFile::parse(&fbuf).unwrap();
+            let info = fif::read_meas_info(&raw).unwrap();
+            let mut skin = if args[3].ends_with(".surf") {
+                mesh::read_freesurfer_surface(&std::fs::read(&args[3]).unwrap()).unwrap()
+            } else {
+                let vol = nifti::read_volume(&std::fs::read(&args[3]).unwrap()).unwrap();
+                let conf = conform::conform(&vol);
+                let t = std::time::Instant::now();
+                let s = mri::mask_to_surface(&mri::head_mask(&conf.data), 3.0, 8);
+                eprintln!("head surface {} verts {:?}", s.rr.len(), t.elapsed());
+                write_f32("/tmp/head_rr.bin", &s.flat_positions_f32());
+                write_f32("/tmp/head_tri.bin", &s.flat_tris_u32().iter().map(|&x| x as f32).collect::<Vec<_>>());
+                s
+            };
+            mri::orient_outward(&mut skin);
+            let t1 = std::time::Instant::now();
+            let co = coreg::coregister(&info.dig, &skin).unwrap();
+            eprintln!("coreg {:?}: n {} inl {} median {:.2} mm rms {:.2} mm", t1.elapsed(), co.n_points, co.n_inliers, co.median_mm, co.rms_mm);
+            std::fs::write("/tmp/coreg.json", serde_json::to_string(&co).unwrap()).unwrap();
+            if args.len() > 4 {
+                let tb = std::fs::read(&args[4]).unwrap();
+                let tt = fif::read_trans(&tb).unwrap();
+                let d = coreg::dig_distances(&info.dig, &skin, &tt);
+                let mut sd = d.clone(); sd.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                eprintln!("truth median dist {:.2} mm", sd[sd.len() / 2]);
+                // compare transforms on points: dig + a grid of brain points
+                let mut maxe: f64 = 0.0; let mut sum = 0.0; let mut n = 0.0;
+                for x in [-0.06, 0.0, 0.06] { for y in [-0.06, 0.0, 0.06] { for z in [0.0, 0.04, 0.08] {
+                    let p = [x, y, z];
+                    let e = geom::norm(geom::sub(tt.apply(p), co.head_mri_t.apply(p))) * 1e3;
+                    maxe = maxe.max(e); sum += e; n += 1.0;
+                }}}
+                eprintln!("transform error on brain grid: mean {:.2} mm max {:.2} mm", sum / n, maxe);
+            }
+        }
+        "anat" => {
+            // args: t1.nii labels.nii raw.fif outdir
+            let t0 = std::time::Instant::now();
+            let vol = nifti::read_volume(&std::fs::read(&args[2]).unwrap()).unwrap();
+            let conf = conform::conform(&vol);
+            let lab = nifti::read_volume(&std::fs::read(&args[3]).unwrap()).unwrap();
+            let labels: Vec<u8> = lab.data.iter().map(|&v| v as u8).collect();
+            eprintln!("load {:?}", t0.elapsed());
+            let prog = |s: &str, f: f64| eprintln!("  {:>5.1}% {} {:?}", f * 100.0, s, t0.elapsed());
+            let an = anatomy::build(&conf.data, &labels, &anatomy::AnatomyParams::default(), &prog);
+            for (n, t) in &an.timings { eprintln!("  {} {:.0} ms", n, t); }
+            eprintln!("head {} v, skull {} v, white {}+{} v, pial {}+{} v, src {}", an.head.rr.len(), an.inner_skull.rr.len(),
+                an.white[0].rr.len(), an.white[1].rr.len(), an.pial[0].rr.len(), an.pial[1].rr.len(), an.src.rr.len());
+            let mut cnt = vec![0usize; 68];
+            for &d in &an.src.dk { cnt[d as usize] += 1; }
+            eprintln!("dk counts {:?}", cnt);
+            let out = &args[5];
+            std::fs::create_dir_all(out).unwrap();
+            let save = |name: &str, s: &mesh::Surface| {
+                write_f32(&format!("{}/{}_rr.bin", out, name), &s.flat_positions_f32());
+                let t: Vec<f32> = s.flat_tris_u32().iter().map(|&x| x as f32).collect();
+                write_f32(&format!("{}/{}_tri.bin", out, name), &t);
+            };
+            save("head", &an.head); save("skull", &an.inner_skull);
+            save("pial_lh", &an.pial[0]); save("pial_rh", &an.pial[1]);
+            save("white_lh", &an.white[0]); save("white_rh", &an.white[1]);
+            let srr: Vec<f64> = an.src.rr.iter().flat_map(|p| p.iter().cloned()).collect();
+            let snn: Vec<f64> = an.src.nn.iter().flat_map(|p| p.iter().cloned()).collect();
+            write_f64(&format!("{}/src_rr.bin", out), &srr);
+            write_f64(&format!("{}/src_nn.bin", out), &snn);
+            write_f64(&format!("{}/src_dk.bin", out), &an.src.dk.iter().map(|&d| d as f64).collect::<Vec<_>>());
+            let fbuf = std::fs::read(&args[4]).unwrap(); let raw = fif::FifFile::parse(&fbuf).unwrap();
+            let info = fif::read_meas_info(&raw).unwrap();
+            let t1 = std::time::Instant::now();
+            let co = coreg::coregister(&info.dig, &an.head).unwrap();
+            eprintln!("coreg {:?}: n {} inl {} median {:.2} mm rms {:.2} mm", t1.elapsed(), co.n_points, co.n_inliers, co.median_mm, co.rms_mm);
+            eprintln!("trans {:?}", co.head_mri_t.m);
+            std::fs::write(format!("{}/coreg.json", out), serde_json::to_string(&co).unwrap()).unwrap();
+            for target in [114usize, 219, 448] {
+                let t2 = std::time::Instant::now();
+                let p = anatomy::subdivided_parcellation(&an.src, target);
+                eprintln!("{} -> {} parcels {:?}", target, p.labels.len(), t2.elapsed());
+            }
+            eprintln!("total {:?}", t0.elapsed());
+        }
         _ => panic!("unknown command"),
     }
 }
