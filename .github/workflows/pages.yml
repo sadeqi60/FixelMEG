@@ -1,0 +1,32 @@
+name: Build and deploy fixelMEG to GitHub Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency: { group: pages, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --component rust-src --target wasm32-unknown-unknown
+      - run: cargo install wasm-pack --locked
+      - run: npm i -g binaryen
+      - run: WASM_OPT=$(which wasm-opt) ./crates/fxwasm/build.sh
+      - name: Assemble site
+        run: |
+          mkdir -p _site && cp -rL web/* _site/ && touch _site/.nojekyll
+          rm -f _site/pkg/.gitignore
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: _site }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.d.outputs.page_url }}' }
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4
