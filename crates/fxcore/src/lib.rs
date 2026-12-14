@@ -8,3 +8,7 @@ pub mod inverse;
 pub mod linalg;
 pub mod mesh;
 pub mod signal;
+pub mod cleanup;
+pub mod conform;
+pub mod meshnet;
+pub mod nifti;

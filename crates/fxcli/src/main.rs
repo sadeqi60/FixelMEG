@@ -123,6 +123,39 @@ fn main() {
             println!("{:?}", c);
             println!("nproj {} bads {:?} ndig {}", raw.info.projs.len(), raw.info.bads, raw.info.dig.len());
         }
+        "seg" => {
+            // args: input.nii(.gz) model model.bin out.nii [cleanup]
+            let buf = std::fs::read(&args[2]).unwrap();
+            let t0 = std::time::Instant::now();
+            let vol = nifti::read_volume(&buf).unwrap();
+            let conf = conform::conform(&vol);
+            let t1 = t0.elapsed();
+            let spec = meshnet::model_spec(&args[3]).unwrap();
+            let net = meshnet::MeshNet::load(spec, &std::fs::read(&args[4]).unwrap()).unwrap();
+            let prog = |l: usize, n: usize| eprint!("\rlayer {}/{} {:?}   ", l, n, t0.elapsed());
+            let mut labels = meshnet::infer(&net, &conf.data, &prog);
+            let t2 = t0.elapsed();
+            if args.len() > 6 && args[6] == "cleanup" {
+                cleanup::class_cleanup(&mut labels);
+            }
+            eprintln!("\nread+conform {:?} infer {:?} cleanup {:?}", t1, t2 - t1, t0.elapsed() - t2);
+            std::fs::write(&args[5], nifti::write_nifti_u8([256, 256, 256], &conf.affine, &labels)).unwrap();
+        }
+        "seggpu" => {
+            let buf = std::fs::read(&args[2]).unwrap();
+            let t0 = std::time::Instant::now();
+            let vol = nifti::read_volume(&buf).unwrap();
+            let conf = conform::conform(&vol);
+            let spec = meshnet::model_spec(&args[3]).unwrap();
+            let net = meshnet::MeshNet::load(spec, &std::fs::read(&args[4]).unwrap()).unwrap();
+            let mut ctx = pollster::block_on(fxgpu::GpuContext::new()).unwrap();
+            eprintln!("adapter {} {} max binding {}", ctx.info.adapter, ctx.info.backend, ctx.info.max_binding);
+            let prog = |l: usize, n: usize| eprint!("\rlayer {}/{} {:?}   ", l, n, t0.elapsed());
+            let mut labels = pollster::block_on(fxgpu::infer_gpu(&mut ctx, &net, &conf.data, &prog)).unwrap();
+            cleanup::class_cleanup(&mut labels);
+            eprintln!("\nchunks {} total {:?}", ctx.info.chunks, t0.elapsed());
+            std::fs::write(&args[5], nifti::write_nifti_u8([256, 256, 256], &conf.affine, &labels)).unwrap();
+        }
         _ => panic!("unknown command"),
     }
 }
