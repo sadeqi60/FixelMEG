@@ -1,0 +1,9 @@
+[package]
+name = "fxcli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fxcore = { path = "../fxcore" }
+serde_json.workspace = true
