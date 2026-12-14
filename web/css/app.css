@@ -50,8 +50,8 @@ button.primary { background: linear-gradient(180deg, #1aa3e0, #0e7fb5); border-c
 .drop { border-style: dashed; min-height: 120px; transition: background .2s, border-color .2s; }
 .drop.over { background: #10223b; border-color: var(--acc); }
 .meta { font-size: 13px; color: var(--text); }
-.meta .kv { display: inline-block; margin: 2px 14px 2px 0; }
-.meta .kv b { color: var(--acc); font-weight: 600; }
+.kv { display: inline-block; margin: 2px 14px 2px 0; }
+.kv b { color: var(--acc); font-weight: 600; }
 canvas.plot { width: 100%; height: 260px; display: block; background: #0b1222; border-radius: 8px; }
 canvas.plot.tall { height: 420px; }
 canvas.plot.square { aspect-ratio: 1 / 1; height: auto; }

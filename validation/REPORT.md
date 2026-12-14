@@ -1,0 +1,61 @@
+# fixelMEG validation and benchmark report
+
+Machine: 4-core x86-64 cloud container, no GPU. Native = Rust release build
+(`target-cpu=native`). Browser = headless Chrome, WebAssembly with 4 threads + SIMD128.
+
+## 1. Numerical agreement with reference implementations
+
+| Component | Reference | Data | Result |
+|---|---|---|---|
+| FIF reader + calibration | MNE-Python 1.13.2 | sample_audvis_trunc_raw.fif | bit-identical channel data (rel. error < 1e-7) |
+| FIR band-pass 1–40 Hz | `raw.filter(1, 40)` | same | max relative error 7e-8 |
+| Sphere forward | `make_forward_solution(sphere)` | oct-4, 516 sources | rel. error 1.5e-7 |
+| BEM forward (1-layer, 1280 tri) | `make_forward_solution(bem)` | same | rel. error 9.2e-8 |
+| MNE / dSPM / sLORETA / eLORETA | `apply_inverse` (loose 0.2, depth 0.8) | evoked, sample | rel. error 6e-8 – 9e-8, r = 1.000000 (free and normal orientation) |
+| coh, imCoh, PLV, PLI, wPLI, dwPLI² | MNE-Connectivity 0.9 `spectral_connectivity_epochs(mode='fourier')` | 60 epochs × 20 signals | max abs error ≤ 1.7e-16 |
+| AEC, orthogonalized AEC | MNE-Connectivity `envelope_correlation` | same | max abs error ≤ 4.6e-9 |
+| PDC / DTF / Granger | ground truth (simulated 3→4 coupling) | same | 3→4 = 0.53 / 0.53 / 0.49; 4→3 ≈ 0.007 / 0.007 / 0.000 |
+| brainchop 18-class, CPU f32 | brainchop reference labels (`labels16`) | t1_crop | 99.996 % voxels, mean Dice 0.9993 |
+| brainchop 18-class, CPU f16 (browser path) | same | same | 99.995 % voxels, mean Dice 0.9991 |
+| brainchop 18-class, WebGPU (wgpu, Vulkan) | same | same | 99.995 % voxels, mean Dice 0.9991 |
+| brainchop 104-class DK (mindsnap) | brainchop reference labels (`labels104`) | same | 99.958 % voxels, mean Dice 0.987 |
+| Auto-coregistration | manual `sample_audvis_trunc-trans.fif` | MNE sample, dense head | 5.0 mm mean error on brain grid (MNE's own automatic ICP: 7.9 mm) |
+
+Scripts: `val_fwd.py`, `val_inv.py`, `val_conn.py`, `dice.py`; native commands in `crates/fxcli`.
+
+## 2. End-to-end, native (OpenNeuro ds000117 sub-01 run-01: 860 MB FIF, 395 channels, 491 s; 1 mm T1)
+
+| Step | Time |
+|---|---|
+| Read FIF + apply SSP | 2.3 s |
+| Band-pass 1–40 Hz (all 380 data channels, 3631 taps) | 3.2 s |
+| FastICA 30 components (EOG comps found automatically) | 3.4 s |
+| Epochs + evoked + noise covariance (189 epochs) | 0.5 s |
+| brainchop mindsnap 104 classes (CPU) | 82 s |
+| Anatomy: head, pial ×2, inner skull, 4667 sources, 5 atlases | 8.1 s |
+| Coregistration | 0.4 s |
+| BEM forward (2562-vertex inner skull, 306 channels) | 3.4 s |
+| dSPM inverse (make + apply, 881 time points) | 1.4 s |
+| wPLI, DK-68 / 120 / 451 regions | 0.35 / 0.53 / 2.5 s |
+
+Face condition dSPM peak: left lateral occipital cortex at 134 ms.
+
+## 3. In-browser (headless Chrome, 4 threads)
+
+MNE sample (20 s) + ds000117 T1 (pipeline smoke test with mismatched subject):
+
+| Step | Time |
+|---|---|
+| Load FIF | 0.24 s |
+| Filter | 0.08 s |
+| ICA (25 comps; EOG r = -0.94, ECG r = -0.90 flagged automatically) | 1.96 s |
+| Epochs + evoked | 0.06 s |
+| Conform MRI | 0.69 s |
+| brainchop mindsnap 104 classes, CPU threads (f16) | 264 s |
+| Anatomy | 14.6 s |
+| Coregistration | 0.38 s |
+| Forward + dSPM inverse | 5.8 s |
+| wPLI DK-68 incl. label time courses + graph metrics | 0.24 s |
+
+On machines with a WebGPU-capable GPU the segmentation runs through the wgpu
+path instead of CPU threads.

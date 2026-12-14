@@ -200,7 +200,7 @@ export function chord(canvas, M, n, labels, colors, hemi, opts = {}) {
       ctx.save(); ctx.translate(cx + (R + 8) * Math.cos(a), cy - (R + 8) * Math.sin(a));
       let rot = -a; let align = 'left';
       if (Math.cos(a) < 0) { rot += Math.PI; align = 'right'; }
-      ctx.rotate(rot); ctx.textAlign = align; ctx.fillStyle = '#aab6d3'; ctx.font = '9.5px system-ui';
+      ctx.rotate(rot); ctx.textAlign = align; ctx.fillStyle = '#aab6d3'; ctx.font = `${n > 70 ? 8 : 9}px system-ui`;
       ctx.fillText(labels[i].replace(/-(lh|rh)$/, ''), 0, 3); ctx.restore();
     }
   }

@@ -242,7 +242,7 @@ $('seg-run').onclick = async () => {
   const b = $('seg-run'); busy(b, true);
   try {
     const model = $('seg-model').value;
-    if (model !== 'mindsnap') toast('Atlases need the 104-region DK model (mindsnap); other models give tissue maps only.', true);
+    if (model !== 'mindsnap') toast('Atlases need the 104-region DK model (mindsnap); other models give tissue maps only.');
     $('seg-bar').style.width = '0%';
     const t0 = performance.now();
     const r = await job('brainchop ' + model, () => eng.json('segment', [model, $('seg-dev').value], (a, n) => {
@@ -327,7 +327,7 @@ async function showCoreg() {
   const kc = { 1: [1, 0.2, 0.3], 2: [0.2, 1, 0.4], 3: [0.95, 0.85, 0.2], 4: [0.35, 0.75, 1] };
   grp.add(points(sd.dig.map(d => Object.assign([...d.r], { color: kc[d.kind] || [1, 1, 1] })), 0xffffff, 2.2));
   grp.add(points(sd.sensors.filter(s => s.kind === 'mag').map(s => Object.assign([...s.r], { color: [0.75, 0.55, 1] })), 0xffffff, 3.2));
-  coreg3d.set('all', grp); coreg3d.view('lat-l', 620);
+  coreg3d.set('all', grp); coreg3d.view('lat-l', 520);
 }
 
 // ----------------------------------------------------------------- source
@@ -412,7 +412,7 @@ $('cn-run').onclick = async () => {
     const grp = new THREE.Group();
     ['lh', 'rh'].forEach(h => grp.add(meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { color: 0x9fb4d8, opacity: 0.10 })));
     grp.add(connectome(a.centroids, r.matrix, r.n, r.colors, r.graph.strength, Math.max(30, Math.round(r.n * 1.2)), r.directed));
-    cn3d.set('net', grp); cn3d.view('top', 560);
+    cn3d.set('net', grp); cn3d.view('top', 400);
     const g = r.graph, order = [...Array(r.n).keys()].sort((x, y) => g.strength[y] - g.strength[x]).slice(0, 15);
     const nComm = Math.max(...g.communities) + 1;
     $('cn-graph').innerHTML = `<p>${kv('global efficiency', g.global_efficiency.toFixed(3))}${kv('char. path length', g.char_path_length.toFixed(3))}${kv('modularity Q', g.modularity.toFixed(3))}${kv('communities', nComm)}${kv('density', g.density)}</p>

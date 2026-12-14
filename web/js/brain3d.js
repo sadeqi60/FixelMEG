@@ -43,7 +43,7 @@ export class Scene3D {
     if (obj) { this.groups[name] = obj; this.scene.add(obj); } else delete this.groups[name];
     this.dirty = true;
   }
-  view(v, dist = 520) {
+  view(v, dist = 360) {
     const P = { 'lat-l': [-dist, 0, 20], 'lat-r': [dist, 0, 20], top: [0, -1, dist], bottom: [0, 1, -dist], back: [0, -dist, 40], front: [0, dist, 40] }[v] || [-dist, 0, 20];
     this.camera.position.set(...P); this.controls.target.set(0, -15, 10); this.controls.update(); this.dirty = true;
   }

@@ -671,6 +671,9 @@ impl Session {
     pub fn set_dk_colors(&mut self, cm: &Value) {
         // brainchop colormap json with R,G,B arrays, labels 1..68 cortical
         if let (Some(r), Some(g), Some(b)) = (cm["R"].as_array(), cm["G"].as_array(), cm["B"].as_array()) {
+            if r.len() < 69 || g.len() < 69 || b.len() < 69 {
+                return; // not a DK (104-class) colormap
+            }
             self.dk_colors = (1..=68).map(|i| [r[i].as_u64().unwrap_or(128) as u8, g[i].as_u64().unwrap_or(128) as u8, b[i].as_u64().unwrap_or(128) as u8]).collect();
         }
     }
