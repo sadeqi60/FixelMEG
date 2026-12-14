@@ -17,3 +17,6 @@ pub mod anatomy;
 pub mod coreg;
 pub mod preproc;
 pub mod connectivity;
+pub mod clock;
+pub mod topomap;
+pub mod session;

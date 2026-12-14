@@ -156,6 +156,81 @@ fn main() {
             eprintln!("\nchunks {} total {:?}", ctx.info.chunks, t0.elapsed());
             std::fs::write(&args[5], nifti::write_nifti_u8([256, 256, 256], &conf.affine, &labels)).unwrap();
         }
+        "serve" => {
+            // args: dir [port]  — static server with cross-origin isolation headers
+            let dir = std::path::PathBuf::from(&args[2]);
+            let port = args.get(3).cloned().unwrap_or("8080".into());
+            let l = std::net::TcpListener::bind(format!("0.0.0.0:{}", port)).unwrap();
+            eprintln!("fixelMEG at http://localhost:{}/", port);
+            for stream in l.incoming() {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    use std::io::{BufRead, BufReader, Write};
+                    let mut s = match stream { Ok(s) => s, Err(_) => return };
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut line = String::new();
+                    if r.read_line(&mut line).is_err() { return; }
+                    loop { let mut h = String::new(); if r.read_line(&mut h).is_err() || h == "\r\n" || h.is_empty() { break; } }
+                    let path = line.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap().to_string();
+                    let rel = if path == "/" { "index.html".to_string() } else { path.trim_start_matches('/').replace("..", "") };
+                    let fp = dir.join(&rel);
+                    let (status, body) = match std::fs::read(&fp) { Ok(b) => ("200 OK", b), Err(_) => ("404 Not Found", b"not found".to_vec()) };
+                    let ct = match fp.extension().and_then(|e| e.to_str()).unwrap_or("") {
+                        "html" => "text/html; charset=utf-8", "js" | "mjs" => "text/javascript", "wasm" => "application/wasm",
+                        "css" => "text/css", "json" => "application/json", "svg" => "image/svg+xml", "png" => "image/png", _ => "application/octet-stream" };
+                    let hdr = format!("HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\nCross-Origin-Resource-Policy: same-origin\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n", status, ct, body.len());
+                    let _ = s.write_all(hdr.as_bytes());
+                    let _ = s.write_all(&body);
+                });
+            }
+        }
+        "e2e" => {
+            // args: raw.fif t1.nii labels.nii(conformed, optional '-') model.bin
+            use fxcore::session::*;
+            let t0 = std::time::Instant::now();
+            let mut ss = Session::new();
+            let fbuf = std::fs::read(&args[2]).unwrap();
+            let r = ss.load_fif(&fbuf).unwrap();
+            drop(fbuf);
+            eprintln!("load_fif {:.0} ms, {} ch, {:.1} s, events {}", r["total_ms"], r["n_channels"], r["duration"], r["events"]["counts"]);
+            let r = ss.filter(&FilterParams { l_freq: Some(1.0), h_freq: Some(40.0), notch: vec![] }).unwrap();
+            eprintln!("filter {}", r);
+            let r = ss.ica_fit(30, 42).unwrap();
+            eprintln!("ica fit {:.0} ms iters {} exclude {} eog {:?}", r["fit_ms"], r["iterations"], r["scores"]["exclude"], r["has_eog"]);
+            let ex: Vec<usize> = if std::env::var("FX_NOICA").is_ok() { vec![] } else { serde_json::from_value(r["scores"]["exclude"].clone()).unwrap() };
+            let r = ss.ica_apply(&ex).unwrap();
+            eprintln!("ica apply {}", r);
+            let conds: Vec<(String, Vec<i64>)> = serde_json::from_str(&std::env::var("FX_CONDS").unwrap_or("[]".into())).unwrap();
+            let r = ss.make_epochs(&EpochRequest { conditions: conds, tmin: -0.2, tmax: 0.6, ..Default::default() }).unwrap();
+            eprintln!("epochs {}", r);
+            let r = ss.load_mri(&std::fs::read(&args[3]).unwrap()).unwrap();
+            eprintln!("mri {}", r);
+            let lab = nifti::read_volume(&std::fs::read(&args[4]).unwrap()).unwrap();
+            ss.set_labels(lab.data.iter().map(|&v| v as u8).collect(), false).unwrap();
+            let r = ss.build_anatomy(5.0, &|_s: &str, _f: f64| {}).unwrap();
+            eprintln!("anatomy {}", r);
+            let r = ss.coregister().unwrap();
+            eprintln!("coreg {}", r);
+            let r = ss.forward().unwrap();
+            eprintln!("forward {}", r);
+            for m in ["dSPM", "sLORETA", "eLORETA", "MNE", "lcmv"] {
+                let r = ss.inverse(&InverseRequest { method: m.into(), ..Default::default() }).unwrap();
+                eprintln!("inverse {} {}", m, r);
+            }
+            for atlas in [0usize, 2, 4] {
+                for m in ["wpli", "coh", "aec_orth", "plv"] {
+                    let r = ss.connectivity(&ConnRequest { atlas, method: m.into(), ..Default::default() }).unwrap();
+                    eprintln!("conn atlas {} {} n={} ms {} Q {:.3} GE {:.3}", atlas, m, r["n"], r["ms"], r["graph"]["modularity"].as_f64().unwrap(), r["graph"]["global_efficiency"].as_f64().unwrap());
+                }
+            }
+            let r = ss.connectivity(&ConnRequest { atlas: 1, method: "pdc".into(), fmin: 4.0, fmax: 30.0, ..Default::default() }).unwrap();
+            eprintln!("conn pdc lobes ms {}", r["ms"]);
+            let r = ss.connectivity(&ConnRequest { atlas: 0, method: "aec_orth".into(), source: "raw".into(), tmin: 10.0, tmax: 130.0, sliding_win: Some(20.0), sliding_step: 10.0, ..Default::default() }).unwrap();
+            eprintln!("conn raw aec_orth sliding ms {} n_seg {}", r["ms"], r["n_segments"]);
+            let t = ss.topomap("mag", 0, 100).unwrap();
+            eprintln!("topomap {} px", t.len());
+            eprintln!("TOTAL {:?}", t0.elapsed());
+        }
         "conn" => {
             // args: data.f32 n_epochs n_labels n_times sfreq method fmin fmax out.f64 [p]
             let raw: Vec<f32> = std::fs::read(&args[2]).unwrap().chunks(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();

@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fixelMEG — MEG source imaging & connectivity in your browser</title>
+<link rel="stylesheet" href="css/app.css">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script>
+  // Cross-origin isolation is required for WebAssembly threads. If the server
+  // does not send COOP/COEP headers, a tiny service worker adds them.
+  if (!window.crossOriginIsolated && 'serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('coi-sw.js').then(r => {
+      if (r.active && !navigator.serviceWorker.controller) location.reload();
+      navigator.serviceWorker.addEventListener('controllerchange', () => location.reload());
+    });
+  }
+</script>
+<script type="importmap">{"imports": {"three": "./vendor/three.module.js"}}</script>
+</head>
+<body>
+<header id="top">
+  <div class="brand"><span class="logo">◉</span> fixel<b>MEG</b><span class="tag">Rust · WebAssembly · WebGPU</span></div>
+  <div class="status">
+    <span id="st-threads" class="pill">threads …</span>
+    <span id="st-gpu" class="pill">WebGPU …</span>
+    <span id="st-mem" class="pill">memory …</span>
+  </div>
+</header>
+
+<nav id="steps">
+  <button data-view="data" class="active"><i>1</i>Data</button>
+  <button data-view="pre"><i>2</i>Preprocess</button>
+  <button data-view="evoked"><i>3</i>Epochs &amp; ERF</button>
+  <button data-view="mri"><i>4</i>MRI · brainchop</button>
+  <button data-view="coreg"><i>5</i>Coregistration</button>
+  <button data-view="source"><i>6</i>Source imaging</button>
+  <button data-view="conn"><i>7</i>Connectivity</button>
+  <button data-view="report"><i>8</i>Report</button>
+  <div class="spacer"></div>
+  <div id="joblog"></div>
+</nav>
+
+<main>
+<!-- ============================================================ DATA -->
+<section id="view-data" class="view active">
+  <div class="grid2">
+    <div class="card drop" id="drop-fif">
+      <h3>MEG recording <small>.fif (Elekta/MEGIN, MNE)</small></h3>
+      <p>Drop a raw FIF file here or <label class="link">browse<input type="file" id="in-fif" accept=".fif" hidden></label></p>
+      <div class="meta" id="fif-meta"></div>
+    </div>
+    <div class="card drop" id="drop-mri">
+      <h3>Anatomical T1 MRI <small>.nii / .nii.gz / .mgz</small></h3>
+      <p>Drop a T1-weighted volume here or <label class="link">browse<input type="file" id="in-mri" accept=".nii,.gz,.mgz" hidden></label></p>
+      <div class="meta" id="mri-meta"></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="row">
+      <h3>Raw data</h3>
+      <div class="spacer"></div>
+      <label>type <select id="raw-type"><option>mag</option><option>grad</option><option>eeg</option><option>eog</option><option>ecg</option><option>stim</option></select></label>
+      <label>window <select id="raw-dur"><option>5</option><option selected>10</option><option>20</option><option>60</option></select> s</label>
+      <label>scale <input id="raw-scale" type="range" min="-3" max="3" step="0.1" value="0"></label>
+      <button id="raw-prev">◀</button><button id="raw-next">▶</button>
+    </div>
+    <canvas id="raw-canvas" class="plot tall"></canvas>
+    <input id="raw-pos" type="range" min="0" max="1" step="0.001" value="0" class="wide">
+  </div>
+  <div class="grid2">
+    <div class="card"><div class="row"><h3>Power spectrum</h3><div class="spacer"></div>
+      <label><select id="psd-type"><option>mag</option><option>grad</option><option>eeg</option></select></label>
+      <button id="psd-run">Compute</button></div>
+      <canvas id="psd-canvas" class="plot"></canvas></div>
+    <div class="card"><h3>Events</h3><div id="events-table" class="scroll"></div>
+      <div class="row"><label class="link">load BIDS events.tsv<input type="file" id="in-events" accept=".tsv,.txt" hidden></label>
+      <label class="link">load -trans.fif<input type="file" id="in-trans" accept=".fif" hidden></label></div></div>
+  </div>
+</section>
+
+<!-- ======================================================= PREPROCESS -->
+<section id="view-pre" class="view">
+  <div class="card">
+    <h3>Filtering <small>zero-phase FIR, MNE-identical design</small></h3>
+    <div class="row">
+      <label>high-pass <input id="f-l" type="number" value="1" step="0.1"> Hz</label>
+      <label>low-pass <input id="f-h" type="number" value="40" step="1"> Hz</label>
+      <label>notch <input id="f-notch" type="text" value="" placeholder="50,100"></label>
+      <button id="f-run" class="primary">Apply filter</button>
+      <span id="f-out" class="note"></span>
+    </div>
+  </div>
+  <div class="card">
+    <div class="row"><h3>ICA <small>FastICA (logcosh), automatic EOG/ECG detection</small></h3><div class="spacer"></div>
+      <label>components <input id="ica-n" type="number" value="25" min="5" max="80"></label>
+      <button id="ica-run" class="primary">Fit ICA</button>
+      <button id="ica-apply" disabled>Remove selected</button>
+      <span id="ica-out" class="note"></span></div>
+    <div id="ica-grid" class="icagrid"></div>
+    <canvas id="ica-canvas" class="plot tall"></canvas>
+  </div>
+</section>
+
+<!-- ========================================================== EVOKED -->
+<section id="view-evoked" class="view">
+  <div class="card">
+    <h3>Epochs</h3>
+    <div class="row">
+      <label>tmin <input id="ep-tmin" type="number" value="-0.2" step="0.05"></label>
+      <label>tmax <input id="ep-tmax" type="number" value="0.6" step="0.05"></label>
+      <label>reject grad <input id="ep-rg" type="number" value="4000"> fT/cm</label>
+      <label>mag <input id="ep-rm" type="number" value="4000"> fT</label>
+      <button id="ep-run" class="primary">Make epochs &amp; evoked</button>
+      <span id="ep-out" class="note"></span>
+    </div>
+    <div id="cond-builder"></div>
+  </div>
+  <div class="grid2">
+    <div class="card"><div class="row"><h3>Evoked response</h3><div class="spacer"></div>
+      <select id="ev-cond"></select><select id="ev-type"><option>mag</option><option>grad</option><option>eeg</option></select></div>
+      <canvas id="ev-canvas" class="plot"></canvas>
+      <input id="ev-time" type="range" min="0" max="1" step="1" value="0" class="wide"></div>
+    <div class="card"><div class="row"><h3>Topography</h3><div class="spacer"></div><span id="topo-t" class="note"></span></div>
+      <canvas id="topo-canvas" class="plot square"></canvas></div>
+  </div>
+</section>
+
+<!-- ============================================================= MRI -->
+<section id="view-mri" class="view">
+  <div class="card">
+    <h3>Brain segmentation with brainchop MeshNet <small>re-implemented in Rust · WebGPU or multithreaded CPU</small></h3>
+    <div class="row">
+      <label>model <select id="seg-model">
+        <option value="mindsnap" selected>DK atlas · 104 regions (mindsnap)</option>
+        <option value="mindmap">tissue + subcortical · 18 classes (mindmap)</option>
+        <option value="model16chan18cls">fast · 18 classes (16 channels)</option>
+      </select></label>
+      <label>device <select id="seg-dev"><option value="auto">auto (WebGPU → CPU)</option><option value="cpu">CPU threads</option></select></label>
+      <label>source spacing <select id="src-spacing"><option>4</option><option selected>5</option><option>7</option></select> mm</label>
+      <button id="seg-run" class="primary">Segment &amp; build anatomy</button>
+      <div class="progress"><div id="seg-bar"></div></div><span id="seg-out" class="note"></span>
+    </div>
+  </div>
+  <div class="grid2">
+    <div class="card"><div class="row"><h3>Slices</h3><div class="spacer"></div>
+      <label>labels <input id="sl-alpha" type="range" min="0" max="1" step="0.05" value="0.55"></label></div>
+      <div class="slices"><canvas id="sl-ax"></canvas><canvas id="sl-co"></canvas><canvas id="sl-sa"></canvas></div>
+      <div id="sl-label" class="note"></div></div>
+    <div class="card"><div class="row"><h3>Cortex &amp; atlases</h3><div class="spacer"></div>
+      <select id="atlas-sel"></select></div>
+      <div id="anat-3d" class="view3d"></div>
+      <div id="anat-out" class="note"></div></div>
+  </div>
+</section>
+
+<!-- =========================================================== COREG -->
+<section id="view-coreg" class="view">
+  <div class="card">
+    <h3>MEG ↔ MRI coregistration <small>robust point-to-plane ICP on digitized head shape</small></h3>
+    <div class="row">
+      <button id="co-run" class="primary">Auto-coregister</button>
+      <span class="nudge">translate <button data-n="tx-">x−</button><button data-n="tx+">x+</button><button data-n="ty-">y−</button><button data-n="ty+">y+</button><button data-n="tz-">z−</button><button data-n="tz+">z+</button></span>
+      <span class="nudge">rotate <button data-n="rx-">rx−</button><button data-n="rx+">rx+</button><button data-n="ry-">ry−</button><button data-n="ry+">ry+</button><button data-n="rz-">rz−</button><button data-n="rz+">rz+</button></span>
+      <span id="co-out" class="note"></span>
+    </div>
+  </div>
+  <div class="card"><div id="coreg-3d" class="view3d big"></div></div>
+</section>
+
+<!-- ========================================================== SOURCE -->
+<section id="view-source" class="view">
+  <div class="card">
+    <h3>Source imaging <small>BEM forward (Rust) · minimum-norm &amp; beamformer inverses</small></h3>
+    <div class="row">
+      <label>condition <select id="src-cond"></select></label>
+      <label>method <select id="src-method"><option>dSPM</option><option>sLORETA</option><option>eLORETA</option><option>MNE</option><option value="lcmv">LCMV</option></select></label>
+      <label>SNR <input id="src-snr" type="number" value="3" step="0.5"></label>
+      <label>orientation <select id="src-ori"><option value="norm">free (norm)</option><option value="normal">normal (signed)</option></select></label>
+      <button id="src-run" class="primary">Compute</button>
+      <span id="src-out" class="note"></span>
+    </div>
+  </div>
+  <div class="grid21">
+    <div class="card"><div id="src-3d" class="view3d big"></div>
+      <div class="row"><button id="src-play">▶</button><input id="src-time" type="range" min="0" max="1" value="0" class="wide"><span id="src-tlabel" class="note mono"></span>
+      <label>threshold <input id="src-thr" type="range" min="0" max="0.95" step="0.01" value="0.35"></label>
+      <select id="src-view"><option value="lat-l">left</option><option value="lat-r">right</option><option value="top">top</option><option value="back">back</option><option value="bottom">bottom</option><option value="front">front</option></select></div></div>
+    <div class="card"><h3>Region time courses</h3><canvas id="src-tc" class="plot"></canvas><div id="src-peak" class="note"></div></div>
+  </div>
+</section>
+
+<!-- ============================================================ CONN -->
+<section id="view-conn" class="view">
+  <div class="card">
+    <h3>Functional connectivity <small>label time courses (sign-flipped mean) → spectral / amplitude / directed measures</small></h3>
+    <div class="row">
+      <label>atlas <select id="cn-atlas"></select></label>
+      <label>method <select id="cn-method">
+        <option value="wpli">wPLI</option><option value="wpli2_debiased">debiased wPLI²</option><option value="pli">PLI</option><option value="plv">PLV</option>
+        <option value="coh">coherence</option><option value="imcoh">imaginary coherence</option><option value="aec_orth">orthogonalized AEC</option><option value="aec">AEC</option>
+        <option value="corr">correlation</option><option value="pdc">PDC (directed)</option><option value="dtf">DTF (directed)</option><option value="granger">Granger (directed)</option></select></label>
+      <label>band <select id="cn-band"><option value="1,4">δ 1–4</option><option value="4,8">θ 4–8</option><option value="8,13" selected>α 8–13</option><option value="13,30">β 13–30</option><option value="30,45">γ 30–45</option></select></label>
+      <label>data <select id="cn-src"><option value="auto">auto</option><option value="epochs">epochs</option><option value="raw">continuous (resting)</option></select></label>
+      <label>density <input id="cn-dens" type="number" value="0.15" step="0.05" min="0.02" max="1"></label>
+      <label><input id="cn-slide" type="checkbox"> sliding window</label>
+      <button id="cn-run" class="primary">Compute</button>
+      <span id="cn-out" class="note"></span>
+    </div>
+  </div>
+  <div class="grid3">
+    <div class="card"><h3>Matrix</h3><canvas id="cn-mat" class="plot square"></canvas></div>
+    <div class="card"><h3>Chord</h3><canvas id="cn-chord" class="plot square"></canvas></div>
+    <div class="card"><h3>3D connectome</h3><div id="cn-3d" class="view3d"></div></div>
+  </div>
+  <div class="grid2">
+    <div class="card"><h3>Graph metrics</h3><div id="cn-graph" class="scroll"></div></div>
+    <div class="card"><h3>Dynamics</h3><canvas id="cn-dyn" class="plot"></canvas></div>
+  </div>
+</section>
+
+<!-- ========================================================== REPORT -->
+<section id="view-report" class="view">
+  <div class="card"><h3>Processing log &amp; timings</h3><div id="rep-table"></div>
+    <div class="row"><button id="rep-json">Export session JSON</button><button id="rep-csv">Export connectivity CSV</button><button id="rep-png">Save 3D view PNG</button></div></div>
+  <div class="card"><h3>About</h3><p class="note">Every computation in fixelMEG — FIF parsing, filtering, ICA, epoching, covariance, MRI conform, brainchop MeshNet inference,
+  surface extraction, BEM forward model, minimum-norm / beamformer inverses, connectivity and graph theory — runs in Rust compiled to WebAssembly
+  (multithreaded, SIMD) with WebGPU acceleration where available. Your data never leaves this browser tab. Numerical results are validated
+  against MNE-Python and MNE-Connectivity; segmentation against the reference brainchop implementation.</p></div>
+</section>
+</main>
+<div id="toast"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -78,19 +78,7 @@ impl Default for AnatomyParams {
 }
 
 fn now() -> f64 {
-    #[cfg(target_arch = "wasm32")]
-    {
-        js_sys_now()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0
-    }
-}
-#[cfg(target_arch = "wasm32")]
-fn js_sys_now() -> f64 {
-    0.0
+    crate::clock::now_ms()
 }
 
 fn hemi_masks(labels: &[u8]) -> [Vec<u8>; 2] {

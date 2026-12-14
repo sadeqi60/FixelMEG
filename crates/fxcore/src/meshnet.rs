@@ -255,11 +255,39 @@ pub fn normalize_input(src: &[u8], spec: &NormSpec) -> Vec<f32> {
         .collect()
 }
 
+// ------------------------------------------------------------- storage
+/// Activation storage: f32 natively; f16 halves memory (used in the browser,
+/// where a 24-channel 256^3 model would otherwise need 3.2 GB).
+pub trait Act: Copy + Send + Sync + Default + 'static {
+    fn ld(self) -> f32;
+    fn st(v: f32) -> Self;
+}
+impl Act for f32 {
+    #[inline(always)]
+    fn ld(self) -> f32 {
+        self
+    }
+    #[inline(always)]
+    fn st(v: f32) -> Self {
+        v
+    }
+}
+impl Act for half::f16 {
+    #[inline(always)]
+    fn ld(self) -> f32 {
+        self.to_f32()
+    }
+    #[inline(always)]
+    fn st(v: f32) -> Self {
+        half::f16::from_f32(v)
+    }
+}
+
 // ------------------------------------------------------------- convolution
 /// Dilated 3x3x3 'same' convolution with zero padding (register-blocked: 4 output
 /// voxels x COUT channels are accumulated over all taps before one store).
 /// src: NVOX * CIN, dst: NVOX * COUT (voxel-major, channel-minor).
-fn conv3d<const CIN: usize, const COUT: usize>(src: &[f32], dst: &mut [f32], w: &[f32], dil: usize) {
+fn conv3d<const CIN: usize, const COUT: usize, I: Act, O: Act>(src: &[I], dst: &mut [O], w: &[f32], dil: usize) {
     let d = dil as isize;
     let n = DIM as isize;
     dst.par_chunks_mut(DIM * COUT).enumerate().for_each(|(row, orow)| {
@@ -309,14 +337,19 @@ fn conv3d<const CIN: usize, const COUT: usize>(src: &[f32], dst: &mut [f32], w: 
                 for t in 0..nt {
                     let (ro, dx, wo) = taps[t];
                     let base = (ro + x + dx) as usize * CIN;
-                    let inp = &src[base..base + 4 * CIN];
+                    let mut inp = [[0f32; CIN]; 4];
+                    for b in 0..4 {
+                        for ci in 0..CIN {
+                            inp[b][ci] = src[base + b * CIN + ci].ld();
+                        }
+                    }
                     let wt = &w[wo..wo + CIN * COUT];
                     for ci in 0..CIN {
                         let wr: &[f32; COUT] = (&wt[ci * COUT..(ci + 1) * COUT]).try_into().unwrap();
-                        let v0 = inp[ci];
-                        let v1 = inp[CIN + ci];
-                        let v2 = inp[2 * CIN + ci];
-                        let v3 = inp[3 * CIN + ci];
+                        let v0 = inp[0][ci];
+                        let v1 = inp[1][ci];
+                        let v2 = inp[2][ci];
+                        let v3 = inp[3][ci];
                         for co in 0..COUT {
                             acc[0][co] += v0 * wr[co];
                             acc[1][co] += v1 * wr[co];
@@ -326,7 +359,9 @@ fn conv3d<const CIN: usize, const COUT: usize>(src: &[f32], dst: &mut [f32], w: 
                     }
                 }
                 for b in 0..4 {
-                    orow[(x as usize + b) * COUT..(x as usize + b + 1) * COUT].copy_from_slice(&acc[b]);
+                    for co in 0..COUT {
+                        orow[(x as usize + b) * COUT + co] = O::st(acc[b][co]);
+                    }
                 }
                 x += 4;
             }
@@ -341,21 +376,23 @@ fn conv3d<const CIN: usize, const COUT: usize>(src: &[f32], dst: &mut [f32], w: 
                     let base = (ro + xin) as usize * CIN;
                     let wt = &w[wo..wo + CIN * COUT];
                     for ci in 0..CIN {
-                        let v = src[base + ci];
+                        let v = src[base + ci].ld();
                         let wr: &[f32; COUT] = (&wt[ci * COUT..(ci + 1) * COUT]).try_into().unwrap();
                         for co in 0..COUT {
                             acc[co] += v * wr[co];
                         }
                     }
                 }
-                orow[x as usize * COUT..(x as usize + 1) * COUT].copy_from_slice(&acc);
+                for co in 0..COUT {
+                    orow[x as usize * COUT + co] = O::st(acc[co]);
+                }
                 x += 1;
             }
         }
     });
 }
 
-fn norm_gelu<const C: usize>(buf: &mut [f32], scale: &[f32], bias: &[f32], gelu: Gelu) {
+fn norm_gelu<const C: usize, S: Act>(buf: &mut [S], scale: &[f32], bias: &[f32], gelu: Gelu) {
     // per-z partial sums (double), folded serially -> independent of thread count
     let partial: Vec<([f64; C], [f64; C])> = buf
         .par_chunks(DIM * DIM * C)
@@ -364,7 +401,7 @@ fn norm_gelu<const C: usize>(buf: &mut [f32], scale: &[f32], bias: &[f32], gelu:
             let mut q = [0.0f64; C];
             for v in slab.chunks_exact(C) {
                 for c in 0..C {
-                    let x = v[c] as f64;
+                    let x = v[c].ld() as f64;
                     s[c] += x;
                     q[c] += x * x;
                 }
@@ -392,17 +429,17 @@ fn norm_gelu<const C: usize>(buf: &mut [f32], scale: &[f32], bias: &[f32], gelu:
     buf.par_chunks_mut(DIM * C).for_each(|row| {
         for v in row.chunks_exact_mut(C) {
             for c in 0..C {
-                let nrm = (v[c] - mean[c]) * invstd[c] * scale[c] + bias[c];
-                v[c] = match gelu {
+                let nrm = (v[c].ld() - mean[c]) * invstd[c] * scale[c] + bias[c];
+                v[c] = S::st(match gelu {
                     Gelu::Exp2Sigmoid => gelu_exp2(nrm),
                     Gelu::TanhRational => gelu_tanh(nrm),
-                };
+                });
             }
         }
     });
 }
 
-fn classify<const C: usize>(buf: &[f32], w: &[f32], b: &[f32], nclass: usize) -> Vec<u8> {
+fn classify<const C: usize, S: Act>(buf: &[S], w: &[f32], b: &[f32], nclass: usize) -> Vec<u8> {
     let mut labels = vec![0u8; NVOX];
     labels.par_chunks_mut(DIM).enumerate().for_each(|(r, lrow)| {
         let mut logit = vec![0f32; nclass];
@@ -410,7 +447,7 @@ fn classify<const C: usize>(buf: &[f32], w: &[f32], b: &[f32], nclass: usize) ->
             let v = &buf[(r * DIM + x) * C..(r * DIM + x + 1) * C];
             logit.copy_from_slice(b);
             for c in 0..C {
-                let vc = v[c];
+                let vc = v[c].ld();
                 let wr = &w[c * nclass..(c + 1) * nclass];
                 for k in 0..nclass {
                     logit[k] += vc * wr[k];
@@ -433,38 +470,48 @@ fn classify<const C: usize>(buf: &[f32], w: &[f32], b: &[f32], nclass: usize) ->
 /// Progress callback: (layer_index, total_layers)
 pub type Progress<'a> = &'a (dyn Fn(usize, usize) + Sync);
 
-fn run_typed<const C: usize>(net: &MeshNet, input: Vec<f32>, progress: Progress) -> Vec<u8> {
-    let mut a = vec![0f32; NVOX * C];
-    let mut b = vec![0f32; NVOX * C];
+fn run_typed<const C: usize, S: Act>(net: &MeshNet, input: Vec<f32>, progress: Progress) -> Vec<u8> {
+    let mut a = vec![S::default(); NVOX * C];
+    let mut b = vec![S::default(); NVOX * C];
     let nl = net.layers.len();
-    conv3d::<1, C>(&input, &mut a, &net.layers[0].kernel, net.layers[0].dilation);
+    conv3d::<1, C, f32, S>(&input, &mut a, &net.layers[0].kernel, net.layers[0].dilation);
     drop(input);
-    norm_gelu::<C>(&mut a, &net.layers[0].scale, &net.layers[0].bias, net.spec.gelu);
+    norm_gelu::<C, S>(&mut a, &net.layers[0].scale, &net.layers[0].bias, net.spec.gelu);
     progress(1, nl + 1);
     for l in 1..nl {
         let layer = &net.layers[l];
         if l % 2 == 1 {
-            conv3d::<C, C>(&a, &mut b, &layer.kernel, layer.dilation);
-            norm_gelu::<C>(&mut b, &layer.scale, &layer.bias, net.spec.gelu);
+            conv3d::<C, C, S, S>(&a, &mut b, &layer.kernel, layer.dilation);
+            norm_gelu::<C, S>(&mut b, &layer.scale, &layer.bias, net.spec.gelu);
         } else {
-            conv3d::<C, C>(&b, &mut a, &layer.kernel, layer.dilation);
-            norm_gelu::<C>(&mut a, &layer.scale, &layer.bias, net.spec.gelu);
+            conv3d::<C, C, S, S>(&b, &mut a, &layer.kernel, layer.dilation);
+            norm_gelu::<C, S>(&mut a, &layer.scale, &layer.bias, net.spec.gelu);
         }
         progress(l + 1, nl + 1);
     }
     let last = if (nl - 1) % 2 == 1 { &b } else { &a };
-    let out = classify::<C>(last, &net.cls_w, &net.cls_b, net.spec.nclass);
+    let out = classify::<C, S>(last, &net.cls_w, &net.cls_b, net.spec.nclass);
     progress(nl + 1, nl + 1);
     out
 }
 
 /// Run the network on a conformed 256^3 uint8 volume. Returns raw labels (before cleanup).
 pub fn infer(net: &MeshNet, conformed: &[u8], progress: Progress) -> Vec<u8> {
+    // half-precision storage on wasm32 (4 GB address space), or when FX_F16 is set
+    let f16 = cfg!(target_arch = "wasm32") || std::env::var("FX_F16").is_ok();
+    if f16 {
+        infer_typed::<half::f16>(net, conformed, progress)
+    } else {
+        infer_typed::<f32>(net, conformed, progress)
+    }
+}
+
+pub fn infer_typed<S: Act>(net: &MeshNet, conformed: &[u8], progress: Progress) -> Vec<u8> {
     let input = normalize_input(conformed, &net.spec.norm);
     match net.spec.chan {
-        15 => run_typed::<15>(net, input, progress),
-        16 => run_typed::<16>(net, input, progress),
-        24 => run_typed::<24>(net, input, progress),
+        15 => run_typed::<15, S>(net, input, progress),
+        16 => run_typed::<16, S>(net, input, progress),
+        24 => run_typed::<24, S>(net, input, progress),
         c => panic!("unsupported channel count {}", c),
     }
 }

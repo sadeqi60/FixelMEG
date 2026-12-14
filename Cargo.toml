@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/fxcore", "crates/fxcli", "crates/fxgpu"]
+members = ["crates/fxcore", "crates/fxcli", "crates/fxgpu", "crates/fxwasm"]
 
 [workspace.package]
 version = "0.1.0"

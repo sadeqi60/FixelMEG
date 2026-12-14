@@ -1,0 +1,24 @@
+[package]
+name = "fxwasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fxcore = { path = "../fxcore" }
+fxgpu = { path = "../fxgpu" }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+serde_json.workspace = true
+rayon.workspace = true
+console_error_panic_hook = "0.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-rayon = "1.3"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

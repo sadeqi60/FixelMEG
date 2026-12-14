@@ -12,3 +12,7 @@ rayon.workspace = true
 flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+half = "2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"

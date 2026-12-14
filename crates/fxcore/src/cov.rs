@@ -87,6 +87,23 @@ pub fn regularize(cov: &mut Covariance, blocks: &[(Vec<usize>, f64)]) {
 /// (or all, if `include_inactive`) projectors. Returns (P, n_components).
 pub fn make_projector(projs: &[Projector], ch_names: &[String], include_inactive: bool) -> (Mat, usize) {
     let n = ch_names.len();
+    let vt = projector_basis(projs, ch_names, include_inactive);
+    let nc = vt.rows;
+    let mut p = Mat::eye(n);
+    for k in 0..nc {
+        let v = vt.row(k);
+        for i in 0..n {
+            for j in 0..n {
+                p.data[i * n + j] -= v[i] * v[j];
+            }
+        }
+    }
+    (p, nc)
+}
+
+/// Orthonormal basis (k x n) of the SSP subspace for the given channels.
+pub fn projector_basis(projs: &[Projector], ch_names: &[String], include_inactive: bool) -> Mat {
+    let n = ch_names.len();
     let mut vecs: Vec<Vec<f64>> = vec![];
     for p in projs {
         if !p.active && !include_inactive {
@@ -115,21 +132,11 @@ pub fn make_projector(projs: &[Projector], ch_names: &[String], include_inactive
         }
     }
     if vecs.is_empty() {
-        return (Mat::eye(n), 0);
+        return Mat::zeros(0, n);
     }
     let m = Mat::from_vec(vecs.len(), n, vecs.concat());
     let (_u, s, vt) = svd_thin(&m, 1e-8);
-    let nc = s.len();
-    let mut p = Mat::eye(n);
-    for k in 0..nc {
-        let v = vt.row(k);
-        for i in 0..n {
-            for j in 0..n {
-                p.data[i * n + j] -= v[i] * v[j];
-            }
-        }
-    }
-    (p, nc)
+    Mat::from_vec(s.len(), n, vt.data[..s.len() * n].to_vec())
 }
 
 /// Prepared noise covariance with eigen decomposition per channel-type block

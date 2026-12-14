@@ -18,7 +18,7 @@ pub struct EpochParams {
 
 impl Default for EpochParams {
     fn default() -> Self {
-        EpochParams { tmin: -0.2, tmax: 0.5, baseline: Some((-0.2, 0.0)), reject: [Some(4000e-13), Some(4e-12), Some(150e-6), Some(250e-6)] }
+        EpochParams { tmin: -0.2, tmax: 0.5, baseline: Some((-0.2, 0.0)), reject: [Some(4000e-13), Some(4e-12), None, None] }
     }
 }
 
@@ -67,6 +67,7 @@ pub fn make_epochs(raw: &[f32], n_ch: usize, n_raw: usize, sfreq: f64, first_sam
                     if let Some(th) = p.reject[ty] {
                         let (mn, mx) = dst.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
                         if (mx - mn) as f64 > th {
+                            if std::env::var("FX_DEBUG").is_ok() { eprintln!("reject ev {} ch {} type {} ptp {:e}", ei, c, ty, mx - mn); }
                             return Some((usize::MAX, vec![]));
                         }
                     }
