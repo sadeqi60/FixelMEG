@@ -136,6 +136,41 @@ fn main() {
             eprintln!("total {:?}", t0.elapsed());
             println!("{}", serde_json::json!({"stats": r["stats"]["fractional_occupancy"], "lt": r["stats"]["mean_lifetime"], "n_iter": r["n_iter"], "ms": r["ms"], "freqs": r["freqs"].as_array().unwrap().len()}));
         }
+        "eegread" => {
+            // args: kind file [file2 [file3]] out.bin — read an EEG file, dump data (f32, ch x t) and print header JSON
+            let mut ses = session::Session::new();
+            let rd = |i: usize| std::fs::read(&args[i]).unwrap();
+            let r = match args[2].as_str() {
+                "edf" => ses.load_edf(&rd(3)).unwrap(),
+                "vhdr" => ses.load_brainvision(&String::from_utf8_lossy(&rd(3)), &rd(4), Some(&String::from_utf8_lossy(&rd(5)))).unwrap(),
+                "set" => { let f = if args.len() > 5 { Some(rd(4)) } else { None }; ses.load_set(&rd(3), f.as_deref()).unwrap() }
+                k => panic!("{k}"),
+            };
+            write_f32(args.last().unwrap(), &ses.data);
+            let ev: Vec<[i64; 3]> = ses.events.clone();
+            println!("{}", serde_json::json!({"sfreq": ses.sfreq, "n_times": ses.n_times, "names": ses.info.as_ref().unwrap().ch_names(),
+                "kinds": ses.info.as_ref().unwrap().chs.iter().map(|c| c.type_str()).collect::<Vec<_>>(), "events": ev, "notes": r["notes"]}));
+        }
+        "eegfwd" => {
+            // args: spec.json out.bin — 3-layer BEM EEG forward (validation vs MNE)
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&args[2]).unwrap()).unwrap();
+            let surfs: Vec<mesh::Surface> = spec["surfs"].as_array().unwrap().iter().map(|sv| {
+                let tris: Vec<[usize; 3]> = sv["tris"].as_array().unwrap().iter().map(|t| {
+                    let a = t.as_array().unwrap();
+                    [a[0].as_u64().unwrap() as usize, a[1].as_u64().unwrap() as usize, a[2].as_u64().unwrap() as usize]
+                }).collect();
+                mesh::Surface::new(v3s(&sv["rr"]), tris)
+            }).collect();
+            let sig: Vec<f64> = spec["sigma"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            let t0 = std::time::Instant::now();
+            let bem = forward::BemModel::new(surfs, &sig);
+            let t1 = t0.elapsed();
+            let els = v3s(&spec["els"]);
+            let sol = bem.specify_els(&els);
+            let g = bem.eeg_pot(&v3s(&spec["src"]), &sol);
+            eprintln!("bem {:?} total {:?}", t1, t0.elapsed());
+            write_f64(&args[3], &g.data);
+        }
         "filter" => {
             let buf = std::fs::read(&args[2]).unwrap();
             let t0 = std::time::Instant::now();
@@ -284,6 +319,62 @@ fn main() {
                     let _ = s.write_all(&body);
                 });
             }
+        }
+        "eege2e" => {
+            // args: raw.fif t1 labels.nii — EEG source imaging through the session
+            use fxcore::session::*;
+            let mut ss = Session::new();
+            let r = ss.load_fif(&std::fs::read(&args[2]).unwrap()).unwrap();
+            eprintln!("loaded: modality {} n_eeg {} with positions {}", r["modality"], r["n_eeg"], r["n_eeg_pos"]);
+            ss.filter(&FilterParams { l_freq: Some(1.0), h_freq: Some(40.0), notch: vec![] }).unwrap();
+            ss.make_epochs(&EpochRequest { conditions: vec![("aud".into(), vec![1, 2])], tmin: -0.2, tmax: 0.5, ..Default::default() }).unwrap();
+            ss.load_mri(&std::fs::read(&args[3]).unwrap()).unwrap();
+            let lab = nifti::read_volume(&std::fs::read(&args[4]).unwrap()).unwrap();
+            ss.set_labels(lab.data.iter().map(|&v| v as u8).collect(), false).unwrap();
+            ss.build_anatomy(5.0, &|_s: &str, _f: f64| {}).unwrap();
+            if let Ok(t) = std::env::var("FX_TRANS") {
+                eprintln!("trans {}", ss.load_trans(&std::fs::read(t).unwrap()).unwrap());
+            } else {
+                eprintln!("coreg {}", ss.coregister().unwrap());
+            }
+            {
+                let an = ss.anat.as_ref().unwrap();
+                let rad = |s: &fxcore::mesh::Surface| { let c = s.rr.iter().fold([0.0; 3], |a, p| geom::add(a, *p)); let c = geom::scale(c, 1.0 / s.rr.len() as f64); s.rr.iter().map(|p| geom::norm(geom::sub(*p, c))).sum::<f64>() / s.rr.len() as f64 };
+                eprintln!("BEM mean radii mm: inner {:.1} outer {:.1} scalp {:.1}", rad(&an.inner_skull), rad(&an.outer_skull), rad(&an.scalp));
+                let mut out = serde_json::json!({});
+                for (k, s) in [("inner", &an.inner_skull), ("outer", &an.outer_skull), ("scalp", &an.scalp)] {
+                    let s = fxcore::mri::ico_subset(s, 3);
+                    out[k] = serde_json::json!({"rr": s.rr, "tris": s.tris});
+                }
+                out["src"] = serde_json::json!(an.src.rr);
+                out["n_surf"] = serde_json::json!(an.src.n_surf);
+                out["trans"] = serde_json::json!(ss.head_mri.unwrap().m);
+                std::fs::write("/tmp/work/eeg_anat.json", out.to_string()).unwrap();
+            }
+            for m in ["meg", "eeg"] {
+                eprintln!("modality {}", ss.set_modality(m).unwrap());
+                eprintln!("forward {}", ss.forward().unwrap());
+                let g = ss.gain.as_ref().unwrap();
+                write_f64(&format!("/tmp/work/gain_{m}.bin"), &g.data);
+                let r = ss.inverse(&InverseRequest { method: "dSPM".into(), ..Default::default() }).unwrap();
+                eprintln!("inverse {} {}", m, r);
+                let stc = ss.stc_data().unwrap();
+                write_f32(&format!("/tmp/work/stc_{m}.bin"), stc);
+            }
+            let names: Vec<String> = ss.info.as_ref().unwrap().chs.iter().filter(|c| c.type_str() == "eeg").map(|c| c.name.clone()).collect();
+            std::fs::write("/tmp/work/eeg_names.json", serde_json::json!(names).to_string()).unwrap();
+            eprintln!("reference {}", ss.set_reference("average", &[]).unwrap());
+        }
+        "sleepdet" => {
+            // args: data.bin(f64 µV) sf out.json — spindles + slow waves (YASA validation)
+            let x = read_f64(&args[2]);
+            let sf: f64 = args[3].parse().unwrap();
+            let t0 = std::time::Instant::now();
+            let sp = fxcore::sleep::spindles_detect(&x, sf, None, &Default::default());
+            let t1 = t0.elapsed();
+            let sw = fxcore::sleep::sw_detect(&x, sf, None, &Default::default());
+            eprintln!("spindles {} in {:?}, slow waves {} in {:?}", sp.len(), t1, sw.len(), t0.elapsed() - t1);
+            std::fs::write(&args[4], serde_json::json!({"spindles": sp, "sw": sw}).to_string()).unwrap();
         }
         "e2e" => {
             // args: raw.fif t1.nii labels.nii(conformed, optional '-') model.bin
@@ -515,4 +606,8 @@ fn main() {
         }
         _ => panic!("unknown command"),
     }
+}
+
+fn read_f64(p: &str) -> Vec<f64> {
+    std::fs::read(p).unwrap().chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect()
 }

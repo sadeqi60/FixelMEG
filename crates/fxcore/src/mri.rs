@@ -413,6 +413,60 @@ pub fn shrinkwrap(mask: &[u8], grade: usize, smooth_iter: usize) -> Surface {
     ico
 }
 
+/// Outer skull and scalp shells for a 3-layer EEG BEM, sharing the inner skull's
+/// icosphere topology so the three surfaces are nested vertex by vertex.
+/// The scalp is found by casting rays from the inner-skull centre through each
+/// inner-skull vertex to the edge of the head mask; the outer skull sits midway
+/// (2–8 mm out from the inner skull, at least 3 mm inside the scalp).
+pub fn bem_shells(inner: &Surface, head_mask: &[u8]) -> (Surface, Surface) {
+    let n = inner.rr.len();
+    let mut c = [0.0; 3];
+    for r in &inner.rr {
+        c = add(c, *r);
+    }
+    let c = scale(c, 1.0 / n.max(1) as f64);
+    let inside = |p: V3| -> bool {
+        let v = tkr2vox(p);
+        let (x, y, z) = (v[0].round() as isize, v[1].round() as isize, v[2].round() as isize);
+        x >= 0 && y >= 0 && z >= 0 && (x as usize) < D && (y as usize) < D && (z as usize) < D && head_mask[vidx(x as usize, y as usize, z as usize)] != 0
+    };
+    let r_in: Vec<f64> = inner.rr.iter().map(|r| norm(sub(*r, c))).collect();
+    let mut r_sc: Vec<f64> = inner
+        .rr
+        .par_iter()
+        .zip(r_in.par_iter())
+        .map(|(r, &ri)| {
+            let d = scale(sub(*r, c), 1.0 / ri.max(1e-9));
+            // first exit from the head mask beyond the inner skull
+            let mut t = ri;
+            while t < ri + 40.0 && inside(add(c, scale(d, t))) {
+                t += 0.25;
+            }
+            t.clamp(ri + 6.0, ri + 25.0)
+        })
+        .collect();
+    let nb = inner.vertex_neighbors();
+    for _ in 0..6 {
+        let old = r_sc.clone();
+        for i in 0..n {
+            let m: f64 = nb[i].iter().map(|&j| old[j]).sum::<f64>() / nb[i].len().max(1) as f64;
+            r_sc[i] = (0.5 * old[i] + 0.5 * m).max(r_in[i] + 6.0);
+        }
+    }
+    let mut outer = inner.clone();
+    let mut scalp = inner.clone();
+    for i in 0..n {
+        let d = scale(sub(inner.rr[i], c), 1.0 / r_in[i].max(1e-9));
+        let gap = r_sc[i] - r_in[i];
+        let ro = r_in[i] + (0.5 * gap).clamp(2.0, 8.0).min(gap - 3.0);
+        outer.rr[i] = add(c, scale(d, ro));
+        scalp.rr[i] = add(c, scale(d, r_sc[i]));
+    }
+    outer.complete();
+    scalp.complete();
+    (outer, scalp)
+}
+
 // --------------------------------------------------------- spatial hashing
 pub struct PointGrid {
     cell: f64,
@@ -490,4 +544,18 @@ pub fn poisson_subsample(pts: &[V3], spacing: f64) -> Vec<usize> {
         }
     }
     chosen
+}
+
+/// Coarser icosphere-topology surface from one built on `icosphere(g)` with g >= grade:
+/// subdivision appends vertices, so the first 10·4^grade + 2 vertices are the
+/// vertices of `icosphere(grade)`.
+pub fn ico_subset(s: &Surface, grade: usize) -> Surface {
+    let ico = mesh::icosphere(grade);
+    let n = ico.rr.len();
+    if s.rr.len() < n {
+        return s.clone();
+    }
+    let mut out = Surface::new(s.rr[..n].to_vec(), ico.tris.clone());
+    orient_outward(&mut out);
+    out
 }

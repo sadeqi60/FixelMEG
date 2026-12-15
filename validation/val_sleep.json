@@ -1,0 +1,37 @@
+{
+ "spindles": {
+  "n_yasa": 38,
+  "n_fixelmeg": 38,
+  "Start": 0.0,
+  "Peak": 0.0,
+  "End": 0.0,
+  "Duration": 0.0,
+  "Amplitude": 5.095524156799172e-16,
+  "AmpFiltered": 1.0917373752974147e-15,
+  "RMS": 5.539229708478205e-16,
+  "AbsPower": 7.821951272311361e-16,
+  "RelPower": 3.9441041996382797e-16,
+  "Frequency": 1.9582489307291824e-15,
+  "Oscillations": 0.0,
+  "Symmetry": 0.0
+ },
+ "slow_waves": {
+  "n_yasa": 35,
+  "n_fixelmeg": 35,
+  "Start": 0.0,
+  "NegPeak": 0.0,
+  "MidCrossing": 0.0,
+  "PosPeak": 0.0,
+  "End": 0.0,
+  "Duration": 0.0,
+  "ValNegPeak": 1.552861145467639e-15,
+  "ValPosPeak": 1.92371172321226e-15,
+  "PTP": 1.6763142832319955e-15,
+  "Slope": 1.5480831111739106e-15,
+  "Frequency": 0.0
+ },
+ "yasa_seconds": {
+  "spindles": 0.09092998504638672,
+  "sw": 0.007386922836303711
+ }
+}

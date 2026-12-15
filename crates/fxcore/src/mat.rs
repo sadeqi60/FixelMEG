@@ -397,7 +397,7 @@ pub struct MatRecording {
     pub notes: Vec<String>,
 }
 
-fn guess_kind(name: &str, ft_type: Option<&str>) -> (i32, i32, i32) {
+pub(crate) fn guess_kind(name: &str, ft_type: Option<&str>) -> (i32, i32, i32) {
     // (kind, unit, coil_type)
     use fif::*;
     let n = name.to_ascii_uppercase();
@@ -454,7 +454,7 @@ fn unit_scale(u: Option<String>) -> f64 {
     }
 }
 
-fn mk_chan(name: &str, i: usize, kind: (i32, i32, i32)) -> ChannelInfo {
+pub(crate) fn mk_chan(name: &str, i: usize, kind: (i32, i32, i32)) -> ChannelInfo {
     ChannelInfo { name: name.to_string(), scan_no: i as i32 + 1, log_no: i as i32 + 1, kind: kind.0, range: 1.0, cal: 1.0, coil_type: kind.2, loc: [0.0; 12], unit: kind.1, unit_mul: 0 }
 }
 
@@ -628,6 +628,11 @@ fn find<'a>(vars: &'a [(String, MatValue)], names: &[&str]) -> Option<&'a MatVal
 
 /// Interpret the variables of a MAT file as a continuous recording.
 pub fn import(buf: &[u8]) -> Result<MatRecording, String> {
+    import_with(buf, None)
+}
+
+/// As [`import`], with the companion .fdt data file of an EEGLAB .set.
+pub fn import_with(buf: &[u8], fdt: Option<&[u8]>) -> Result<MatRecording, String> {
     let vars = read_mat(buf)?;
     if vars.is_empty() {
         return Err("the MAT file contains no variables".into());
@@ -638,7 +643,7 @@ pub fn import(buf: &[u8]) -> Result<MatRecording, String> {
             return import_fieldtrip(name, v, &vars);
         }
         if v.is_struct() && v.field("data").is_some() && v.field("srate").is_some() {
-            return import_eeglab(name, v);
+            return import_eeglab(name, v, fdt);
         }
     }
     // EEGLAB .set saved with fields at top level
@@ -648,7 +653,7 @@ pub fn import(buf: &[u8]) -> Result<MatRecording, String> {
             items.insert(k.clone(), v.clone());
         }
         let s = MatValue::Struct { dims: vec![1, 1], fields: items.keys().cloned().collect(), items: vec![items] };
-        return import_eeglab("EEG", &s);
+        return import_eeglab("EEG", &s, fdt);
     }
     // Brainstorm: F + Time
     if let (Some(f), Some(t)) = (find(&vars, &["F"]), find(&vars, &["Time"])) {
@@ -795,22 +800,29 @@ fn import_fieldtrip(var: &str, v: &MatValue, all: &[(String, MatValue)]) -> Resu
     Ok(rec)
 }
 
-fn import_eeglab(var: &str, v: &MatValue) -> Result<MatRecording, String> {
+fn import_eeglab(var: &str, v: &MatValue, fdt: Option<&[u8]>) -> Result<MatRecording, String> {
     let sfreq = v.field("srate").and_then(|s| s.scalar()).ok_or("EEGLAB: srate missing")?;
     let d = v.field("data").ok_or("EEGLAB: data missing")?;
-    if let MatValue::Char(f) = d {
-        return Err(format!("EEGLAB: the signal data is stored in a separate file ({f}); re-save the dataset as a single .set file"));
-    }
-    let dims = d.dims();
-    let x = d.f32s().ok_or("EEGLAB: data is not numeric")?;
-    let nch = dims[0];
-    let nt = dims.get(1).copied().unwrap_or(1) * dims.get(2).copied().unwrap_or(1);
-    let mut data = vec![0f32; nch * nt];
-    for c in 0..nch {
-        for t in 0..nt {
-            data[c * nt + t] = x[c + t * nch] * 1e-6; // EEGLAB stores microvolts
+    let (data, nch, nt) = if let MatValue::Char(f) = d {
+        let Some(fb) = fdt else {
+            return Err(format!("EEGLAB: the signal data are in a separate file ({f}); select the .set and the .fdt file together"));
+        };
+        let nch = v.field("nbchan").and_then(|x| x.scalar()).ok_or("EEGLAB: nbchan missing")? as usize;
+        let (d, nt) = crate::eegio::fdt_data(fb, nch);
+        (d, nch, nt)
+    } else {
+        let dims = d.dims();
+        let x = d.f32s().ok_or("EEGLAB: data is not numeric")?;
+        let nch = dims[0];
+        let nt = dims.get(1).copied().unwrap_or(1) * dims.get(2).copied().unwrap_or(1);
+        let mut data = vec![0f32; nch * nt];
+        for c in 0..nch {
+            for t in 0..nt {
+                data[c * nt + t] = x[c + t * nch] * 1e-6; // EEGLAB stores microvolts
+            }
         }
-    }
+        (data, nch, nt)
+    };
     let mut names: Vec<String> = (0..nch).map(|i| format!("EEG{:03}", i + 1)).collect();
     let mut chs: Vec<ChannelInfo>;
     let mut n_pos = 0;

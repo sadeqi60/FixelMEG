@@ -54,7 +54,8 @@
   <button data-view="source"><i>6</i><span>Source</span></button>
   <button data-view="conn"><i>7</i><span>Network</span></button>
   <button data-view="hmm"><i>8</i><span>States</span></button>
-  <button data-view="report"><i>9</i><span>Report</span></button>
+  <button data-view="sleep"><i>9</i><span>Sleep</span></button>
+  <button data-view="report"><i>10</i><span>Report</span></button>
   <div class="spacer"></div>
   <div id="joblog" title="Recent jobs"></div>
 </nav>
@@ -71,8 +72,8 @@
     <div class="drop glass-card" id="drop-meg">
       <div class="drop-ic"><svg viewBox="0 0 24 24"><path d="M2 12c2 0 2-5 4-5s2 10 4 10 2-14 4-14 2 9 4 9 2-4 4-4"/></svg></div>
       <h3>MEG / EEG recording</h3>
-      <p>.fif (MEGIN / MNE) · .mat (FieldTrip, Brainstorm, matrix) · .set (EEGLAB)</p>
-      <label class="btn small">Browse<input type="file" id="in-meg" accept=".fif,.mat,.set" hidden></label>
+      <p>.fif · .mat (FieldTrip, Brainstorm) · .set/.fdt (EEGLAB) · .edf/.bdf · .vhdr+.eeg+.vmrk (BrainVision)</p>
+      <label class="btn small">Browse<input type="file" id="in-meg" accept=".fif,.mat,.set,.fdt,.edf,.bdf,.vhdr,.eeg,.vmrk,.dat" multiple hidden></label>
       <div class="meta" id="meg-meta"></div>
     </div>
     <div class="drop glass-card" id="drop-mri">
@@ -123,7 +124,7 @@
   <div class="playerbar glass-card" id="pl-evoked" style="grid-area:pl"></div>
   <div class="fig" id="f-butterfly" style="grid-area:bf"></div><div class="fig" id="f-topo" style="grid-area:topo"></div>
   <div class="fig" id="f-toposeries" style="grid-area:ts"></div>
-  <div class="fig" id="f-gfp" style="grid-area:gfp"></div><div class="glass-card tablecard" style="grid-area:cond"><div class="card-head"><h3>Conditions</h3></div><div id="cond-table" class="scroll"></div></div>
+  <div class="fig" id="f-gfp" style="grid-area:gfp"></div><div class="glass-card tablecard" style="grid-area:cond"><div class="card-head"><h3>Conditions</h3><span class="note" id="erp-note"></span></div><div class="scroll"><div id="cond-table"></div><div id="erp-table"></div></div></div>
   </div>
 </section>
 
@@ -201,10 +202,26 @@
   </div>
 </section>
 
+<!-- ============================================================== SLEEP -->
+<section id="view-sleep" class="view" data-title="Sleep">
+  <div class="sec-head">
+    <div><div class="kicker">Step 9</div><h1>Sleep</h1><p class="lede">Hypnogram, whole-night spectrogram and band power, sleep spindles and slow waves (YASA algorithms, in Rust), event densities per stage and sleep statistics.</p></div>
+    <div class="sec-tools" data-section="sleep"></div>
+  </div>
+  <div class="dash">
+  <div class="fig" id="f-sl-hyp" style="grid-area:hy"></div>
+  <div class="fig" id="f-sl-spec" style="grid-area:sg"></div>
+  <div class="fig" id="f-sl-band" style="grid-area:bp"></div>
+  <div class="fig" id="f-sl-sp" style="grid-area:sa"></div>
+  <div class="fig" id="f-sl-sw" style="grid-area:sw"></div>
+  <div class="glass-card tablecard" style="grid-area:st"><div class="card-head"><h3>Sleep statistics &amp; events</h3><span class="note" id="sl-note"></span></div><div id="sl-table" class="scroll"></div></div>
+  </div>
+</section>
+
 <!-- ============================================================== REPORT -->
 <section id="view-report" class="view" data-title="Report">
   <div class="sec-head">
-    <div><div class="kicker">Step 9</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
+    <div><div class="kicker">Step 10</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
     <div class="sec-tools" data-section="report"></div>
   </div>
   <div class="dash">
@@ -249,6 +266,20 @@
           <div class="form"><label>types<div id="psd-types"></div></label><label>scale<select id="psd-scale"><option value="db">dB</option><option value="log">log10</option><option value="lin">linear</option></select></label>
             <label>show<select id="psd-show"><option value="sel">selection + mean</option><option value="all">all channels</option><option value="mean">mean ± SD</option></select></label><button id="psd-run" class="btn primary">Compute PSD</button></div>
           <div class="formula" data-formula="welch"></div>
+          <div id="eeg-block" hidden>
+          <h4>EEG</h4>
+          <div class="form">
+            <label>montage<select id="eeg-montage"></select></label>
+            <label>&nbsp;<button id="eeg-montage-apply" class="btn">Apply montage</button></label>
+            <label>reference<select id="eeg-ref"><option value="none">as recorded</option><option value="average" selected>average</option><option value="channels">channel(s)</option></select></label>
+            <label hidden>channels<input id="eeg-ref-ch" type="text" placeholder="M1,M2"></label>
+            <label>&nbsp;<button id="eeg-ref-apply" class="btn">Re-reference</button></label>
+            <label>source imaging<select id="eeg-modality"><option value="auto">auto (MEG if present)</option><option value="meg">MEG</option><option value="eeg">EEG (3-layer BEM)</option></select></label>
+          </div>
+          <label class="btn ghost small">Load electrode positions (electrodes.tsv, .txt)<input type="file" id="in-elec" accept=".tsv,.txt,.csv,.elc,.xyz" hidden></label>
+          <div class="out" id="eeg-status"></div>
+          <p class="hint">Electrodes are placed in the head frame from the montage fiducials and fitted to the scalp by coregistration. EEG source imaging always adds the average-reference projector, so the result does not depend on the recording reference.</p>
+          </div>
           <h4>Extra files</h4>
           <div class="form col">
             <label class="btn ghost small">Load BIDS events.tsv<input type="file" id="in-events" accept=".tsv,.txt" hidden></label>
@@ -278,6 +309,7 @@
             <label><span>t<sub>max</sub> (s)</span><input id="ep-tmax" type="number" value="0.6" step="0.05"></label>
             <label>reject grad (fT/cm)<input id="ep-rg" type="number" value="4000"></label>
             <label>reject mag (fT)<input id="ep-rm" type="number" value="4000"></label>
+            <label>reject EEG (µV, 0 = off)<input id="ep-re" type="number" value="0"></label>
           </div>
           <h4>Conditions</h4>
           <div id="cond-builder" class="condlist"><p class="hint">Load a recording with events.</p></div>
@@ -285,6 +317,15 @@
           <h4>Display</h4>
           <div class="form"><label>condition<select id="ev-cond"></select></label><label>sensors<select id="ev-type"><option>mag</option><option>grad</option><option>eeg</option></select></label></div>
           <div class="formula" data-formula="evoked"></div>
+          <h4>ERP / ERF measures</h4>
+          <div class="form">
+            <label>measure<select id="erp-measure"><option value="peak_neg">negative peak</option><option value="peak_pos">positive peak</option><option value="peak_abs">absolute peak</option><option value="mean">mean amplitude</option><option value="area50">50 % area latency</option></select></label>
+            <label>window (s)<span class="pair"><input id="erp-tmin" type="number" value="0.08" step="0.01"><input id="erp-tmax" type="number" value="0.12" step="0.01"></span></label>
+          </div>
+          <button id="erp-run" class="btn wide">Measure (current condition and sensors)</button>
+          <h4>Difference wave</h4>
+          <div class="form"><label>A<select id="diff-a"></select></label><label>B<select id="diff-b"></select></label></div>
+          <button id="diff-run" class="btn wide">Add A − B as a condition</button>
         </div>
         <!-- mri -->
         <div class="ctl" data-view="mri">
@@ -377,6 +418,34 @@
           <button id="hmm-run" class="btn primary wide">Fit brain-state model</button>
           <div class="progress"><div id="hmm-bar"></div></div><div class="out" id="hmm-out"></div>
           <div class="formula" data-formula="hmm"></div>
+        </div>
+        <div class="ctl" data-view="sleep">
+          <h4>Data</h4>
+          <div class="form">
+            <label>channels<input id="sl-ch" type="text" placeholder="auto: C3, C4, Cz…"></label>
+            <label>epoch (s)<input id="sl-epoch" type="number" value="30" min="4" step="1"></label>
+          </div>
+          <label class="btn ghost small">Load hypnogram (EDF+, .txt, .csv)<input type="file" id="in-hyp" accept=".edf,.txt,.csv,.tsv" hidden></label>
+          <div class="out" id="sl-hyp-out"></div>
+          <h4>Spindles</h4>
+          <div class="form">
+            <label>band (Hz)<span class="pair"><input id="sl-sp-lo" type="number" value="12" step="0.5"><input id="sl-sp-hi" type="number" value="15" step="0.5"></span></label>
+            <label>duration (s)<span class="pair"><input id="sl-sp-dmin" type="number" value="0.5" step="0.1"><input id="sl-sp-dmax" type="number" value="2" step="0.1"></span></label>
+            <label>relative power ≥<input id="sl-sp-rel" type="number" value="0.2" step="0.05"></label>
+            <label>correlation ≥<input id="sl-sp-corr" type="number" value="0.65" step="0.05"></label>
+            <label>RMS (SD above mean)<input id="sl-sp-rms" type="number" value="1.5" step="0.1"></label>
+            <label>stages<select id="sl-sp-stages"><option value="1,2,3">N1–N3</option><option value="2,3">N2–N3</option><option value="2">N2</option><option value="0,1,2,3,4">all</option></select></label>
+          </div>
+          <h4>Slow waves</h4>
+          <div class="form">
+            <label>band (Hz)<span class="pair"><input id="sl-sw-lo" type="number" value="0.3" step="0.1"><input id="sl-sw-hi" type="number" value="1.5" step="0.1"></span></label>
+            <label>peak-to-peak (µV)<span class="pair"><input id="sl-sw-pmin" type="number" value="75" step="5"><input id="sl-sw-pmax" type="number" value="350" step="10"></span></label>
+            <label>negative peak (µV)<span class="pair"><input id="sl-sw-nmin" type="number" value="40" step="5"><input id="sl-sw-nmax" type="number" value="200" step="10"></span></label>
+            <label>stages<select id="sl-sw-stages"><option value="2,3">N2–N3</option><option value="3">N3</option><option value="0,1,2,3,4">all</option></select></label>
+          </div>
+          <button id="sl-run" class="btn primary wide">Analyse sleep</button><div class="out" id="sl-out"></div>
+          <div class="formula" data-formula="spindle"></div>
+          <p class="hint">Spindles: Lacourse et al. (2018) — relative sigma power, sigma/broadband correlation and sigma RMS. Slow waves: Massimini et al. (2004), Carrier et al. (2011). Both reproduce YASA's detections exactly (validation/val_sleep.py). Stages apply when a hypnogram is loaded or the EDF+ file carries “Sleep stage” annotations.</p>
         </div>
         <!-- source -->
         <div class="ctl" data-view="source">

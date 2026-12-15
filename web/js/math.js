@@ -2,6 +2,12 @@
 // reports. Each entry keeps both notations side by side so they stay in sync.
 
 export const FORMULAS = {
+  spindle: { label: 'Sleep spindles (Lacourse et al. 2018) and slow waves',
+    tex: String.raw`\text{spindle}(t)\!:\;\frac{P_{\sigma}(t)}{P_{1\text{–}30}(t)}\ge 0.2\;\wedge\;\rho\big(x_\sigma,x_{1\text{–}30}\big)_{0.3\,\mathrm s}\ge 0.65\;\wedge\;\mathrm{RMS}_\sigma(t)\ge \bar r+1.5\,s_r`,
+    typ: String.raw`"spindle"(t): P_sigma(t) / P_(1-30)(t) >= 0.2 and rho(x_sigma, x_(1-30))_(0.3 s) >= 0.65 and "RMS"_sigma(t) >= macron(r) + 1.5 s_r` },
+  eegbem: { label: 'Three-layer BEM EEG forward model (linear collocation, isolated-problem approach)',
+    tex: String.raw`\frac{\sigma_k^-+\sigma_k^+}{2}V(\mathbf r)=\sigma_0V_\infty(\mathbf r)-\frac{1}{4\pi}\sum_{j}(\sigma_j^--\sigma_j^+)\!\int_{S_j}\!V(\mathbf r')\,d\Omega_{\mathbf r}(\mathbf r')`,
+    typ: String.raw`(sigma_k^- + sigma_k^+)/2 V(bold(r)) = sigma_0 V_oo (bold(r)) - 1/(4 pi) sum_j (sigma_j^- - sigma_j^+) integral_(S_j) V(bold(r)') d Omega_(bold(r))(bold(r)')` },
   hmm: { label: 'Hidden Markov model of brain states (Baum–Welch EM)',
     tex: String.raw`p(\mathbf x_t\mid s_t{=}k)=\mathcal N(\mathbf x_t;\boldsymbol\mu_k,\boldsymbol\Sigma_k),\quad P(s_t{=}j\mid s_{t-1}{=}i)=A_{ij},\quad \boldsymbol\Sigma_k=\frac{\sum_t\gamma_{tk}\,\tilde{\mathbf x}_t\tilde{\mathbf x}_t^{\!\top}}{\sum_t\gamma_{tk}}`,
     typ: String.raw`p(bold(x)_t | s_t = k) = cal(N)(bold(x)_t; bold(mu)_k, bold(Sigma)_k), quad P(s_t = j | s_(t-1) = i) = A_(i j), quad bold(Sigma)_k = (sum_t gamma_(t k) tilde(bold(x))_t tilde(bold(x))_t^top) / (sum_t gamma_(t k))` },

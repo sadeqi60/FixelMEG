@@ -95,6 +95,16 @@ pub struct Session {
     pub inv_mixed: bool,
     /// dynamic brain-state model (TDE-HMM / AE-HMM)
     pub hmm: Option<crate::session_hmm::HmmState>,
+    /// source-imaging modality: "auto" (MEG when present), "meg" or "eeg"
+    pub modality: String,
+    /// EEG reference applied to the data ("" = as recorded)
+    pub eeg_ref: String,
+    /// icosphere grade of the 3-layer EEG BEM (0 = default 3)
+    pub eeg_bem_grade: usize,
+    /// EDF+ annotations (onset s, duration s, text)
+    pub annotations: Vec<(f64, f64, String)>,
+    /// loaded hypnogram: (epoch length s, stage code per epoch)
+    pub hypnogram: Option<(f64, Vec<i8>)>,
 }
 
 /// A cropped u16 volume in conformed space.
@@ -324,6 +334,36 @@ impl Session {
         Ok(out)
     }
 
+    /// Install an imported recording (MAT, EDF/BDF, BrainVision, EEGLAB).
+    pub fn load_recording(&mut self, rec: crate::mat::MatRecording, t0: f64) -> Res<Value> {
+        let t1 = now_ms();
+        let ev = if rec.events.is_empty() { None } else { Some(rec.events.clone()) };
+        let mut out = self.install_raw(rec.info, rec.data, 0, rec.n_times, ev)?;
+        out["read_ms"] = json!(t1 - t0);
+        out["total_ms"] = json!(now_ms() - t0);
+        out["format"] = json!(rec.format);
+        out["notes"] = json!(rec.notes);
+        Ok(out)
+    }
+    pub fn load_edf(&mut self, buf: &[u8]) -> Res<Value> {
+        let t0 = now_ms();
+        let (rec, ann) = crate::eegio::read_edf(buf)?;
+        let mut out = self.load_recording(rec, t0)?;
+        self.annotations = ann.iter().map(|a| (a.onset, a.duration, a.desc.clone())).collect();
+        out["annotations"] = json!(ann.iter().take(5000).map(|a| json!({"onset": a.onset, "duration": a.duration, "description": a.desc})).collect::<Vec<_>>());
+        Ok(out)
+    }
+    pub fn load_brainvision(&mut self, vhdr: &str, eeg: &[u8], vmrk: Option<&str>) -> Res<Value> {
+        let t0 = now_ms();
+        let rec = crate::eegio::read_brainvision(vhdr, eeg, vmrk)?;
+        self.load_recording(rec, t0)
+    }
+    pub fn load_set(&mut self, set: &[u8], fdt: Option<&[u8]>) -> Res<Value> {
+        let t0 = now_ms();
+        let rec = crate::mat::import_with(set, fdt)?;
+        self.load_recording(rec, t0)
+    }
+
     /// Install a continuous recording (any source) and reset downstream state.
     pub fn install_raw(&mut self, info: MeasInfo, data: Vec<f32>, first_samp: i64, n_times: usize, events: Option<Vec<[i64; 3]>>) -> Res<Value> {
         if info.chs.is_empty() || n_times == 0 {
@@ -337,14 +377,11 @@ impl Session {
         self.n_times = n_times;
         self.n_ch = info.chs.len();
         self.data = data;
-        self.meg_picks = info
-            .chs
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.is_meg() && !info.bads.contains(&c.name))
-            .map(|(i, _)| i)
-            .collect();
         self.info = Some(info);
+        self.eeg_ref.clear();
+        self.annotations.clear();
+        self.hypnogram = None;
+        self.compute_picks();
         let n_ssp = self.apply_ssp();
         self.filter_desc = String::new();
         self.ica = None;
@@ -368,7 +405,8 @@ impl Session {
             }
             None => self.find_events(None),
         };
-        let has_geo = self.meg_picks.iter().any(|&c| { let l = self.info.as_ref().unwrap().chs[c].loc; l[0] != 0.0 || l[1] != 0.0 || l[2] != 0.0 });
+        let meg: Vec<usize> = self.info()?.chs.iter().enumerate().filter(|(_, c)| c.is_meg()).map(|(i, _)| i).collect();
+        let has_geo = meg.iter().any(|&c| { let l = self.info.as_ref().unwrap().chs[c].loc; l[0] != 0.0 || l[1] != 0.0 || l[2] != 0.0 });
         Ok(json!({
             "sfreq": self.sfreq, "n_times": self.n_times, "duration": self.n_times as f64 / self.sfreq,
             "n_channels": self.n_ch, "first_samp": self.first_samp,
@@ -380,7 +418,11 @@ impl Session {
             "bads": self.info()?.bads.clone(),
             "events": ev,
             "ssp_applied": n_ssp,
-            "n_meg": self.meg_picks.len(),
+            "n_meg": meg.len(),
+            "n_picks": self.meg_picks.len(),
+            "modality": self.active_modality(),
+            "n_eeg": self.info()?.chs.iter().filter(|c| c.type_str() == "eeg").count(),
+            "n_eeg_pos": self.info()?.chs.iter().filter(|c| c.type_str() == "eeg" && (c.loc[0] != 0.0 || c.loc[1] != 0.0 || c.loc[2] != 0.0)).count(),
         }))
     }
 
@@ -434,15 +476,11 @@ impl Session {
     pub fn set_bads(&mut self, bads: Vec<String>) -> Res<()> {
         let info = self.info.as_mut().ok_or("no data")?;
         info.bads = bads;
-        let info = self.info.as_ref().unwrap();
-        self.meg_picks = info.chs.iter().enumerate().filter(|(_, c)| c.is_meg() && !info.bads.contains(&c.name)).map(|(i, _)| i).collect();
-        self.gain = None;
-        self.inv = None;
-        self.build_topos();
+        self.after_channel_change();
         Ok(())
     }
 
-    fn build_topos(&mut self) {
+    pub(crate) fn build_topos(&mut self) {
         self.topos.clear();
         if let Some(info) = &self.info {
             for kind in ["mag", "grad", "eeg"] {
@@ -1164,7 +1202,9 @@ impl Session {
         let info = self.info()?;
         let t = self.head_mri.ok_or("no coregistration")?;
         let dig: Vec<Value> = info.dig.iter().map(|d| json!({"kind": d.kind, "r": scale(t.apply(d.r), 1e3)})).collect();
-        let dev = info.dev_head_t.ok_or("no dev_head_t")?;
+        let eye = Transform { from: 1, to: 4, m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]] };
+        // EEG positions are in the head frame already
+        let dev = if self.active_modality() == "eeg" { eye } else { info.dev_head_t.ok_or("no dev_head_t")? };
         let dm = t.compose(&dev);
         let sens: Vec<Value> = self
             .meg_picks
@@ -1181,6 +1221,9 @@ impl Session {
 
     // ---------------------------------------------------------- forward
     pub fn forward(&mut self) -> Res<Value> {
+        if self.active_modality() == "eeg" {
+            return self.eeg_forward();
+        }
         let t0 = now_ms();
         let info = self.info()?;
         let an = self.anat.as_ref().ok_or("no anatomy")?;
@@ -1210,6 +1253,9 @@ impl Session {
         }
         if self.gain.is_none() {
             self.forward()?;
+        }
+        if self.active_modality() == "eeg" {
+            self.ensure_avg_ref_proj();
         }
         let info = self.info()?;
         let an = self.anat.as_ref().unwrap();

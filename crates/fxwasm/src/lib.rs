@@ -56,6 +56,44 @@ impl Engine {
     pub fn load_mat(&mut self, buf: &[u8]) -> Result<String, JsValue> {
         self.s.load_mat(buf).map(js).map_err(jerr)
     }
+    pub fn load_edf(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.load_edf(buf).map(js).map_err(jerr)
+    }
+    pub fn load_brainvision(&mut self, vhdr: &str, eeg: &[u8], vmrk: Option<String>) -> Result<String, JsValue> {
+        self.s.load_brainvision(vhdr, eeg, vmrk.as_deref()).map(js).map_err(jerr)
+    }
+    pub fn load_set(&mut self, set: &[u8], fdt: Option<Vec<u8>>) -> Result<String, JsValue> {
+        self.s.load_set(set, fdt.as_deref()).map(js).map_err(jerr)
+    }
+    pub fn sleep_load_hypnogram(&mut self, buf: &[u8], epoch: f64) -> Result<String, JsValue> {
+        self.s.sleep_load_hypnogram(buf, epoch).map(js).map_err(jerr)
+    }
+    pub fn sleep_analyze(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_sleep::SleepRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.sleep_analyze(&r).map(js).map_err(jerr)
+    }
+    pub fn erp_measures(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_eeg::ErpRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.erp_measures(&r).map(js).map_err(jerr)
+    }
+    pub fn evoked_difference(&mut self, a: usize, b: usize) -> Result<String, JsValue> {
+        self.s.evoked_difference(a, b).map(js).map_err(jerr)
+    }
+    pub fn montage_list(&self) -> String {
+        fxcore::session::Session::montage_list().to_string()
+    }
+    /// name: standard montage, or "custom" with custom_json {names, pos, nasion, lpa, rpa}
+    pub fn set_montage(&mut self, name: &str, custom_json: Option<String>) -> Result<String, JsValue> {
+        let c: Option<serde_json::Value> = match custom_json { Some(s) => Some(serde_json::from_str(&s).map_err(|e| jerr(e.to_string()))?), None => None };
+        self.s.set_montage(name, c.as_ref()).map(js).map_err(jerr)
+    }
+    pub fn set_reference(&mut self, kind: &str, chans_json: &str) -> Result<String, JsValue> {
+        let ch: Vec<String> = serde_json::from_str(chans_json).unwrap_or_default();
+        self.s.set_reference(kind, &ch).map(js).map_err(jerr)
+    }
+    pub fn set_modality(&mut self, m: &str) -> Result<String, JsValue> {
+        self.s.set_modality(m).map(js).map_err(jerr)
+    }
     pub fn set_bads(&mut self, bads_json: &str) -> Result<(), JsValue> {
         let b: Vec<String> = serde_json::from_str(bads_json).map_err(|e| jerr(e.to_string()))?;
         self.s.set_bads(b).map_err(jerr)

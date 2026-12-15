@@ -146,6 +146,9 @@ pub struct Anatomy {
     /// finer scalp mesh for display (same as `head` unless an HD mesh was requested)
     pub head_display: Surface,
     pub inner_skull: Surface,
+    /// 3-layer EEG BEM shells (same topology as `inner_skull`)
+    pub outer_skull: Surface,
+    pub scalp: Surface,
     /// [lh, rh] pial (display) surfaces in mm
     pub pial: [Surface; 2],
     pub white: [Surface; 2],
@@ -221,7 +224,6 @@ pub fn build(t1: &[u8], labels: &[u8], p: &AnatomyParams, progress: &dyn Fn(&str
     let hm = head_mask(t1);
     let head = mask_to_surface(&hm, 3.0, 8);
     let head_display = if p.display_decim_mm < 1.2 { mask_to_surface(&hm, (p.display_decim_mm * 1.5).max(1.0), 12) } else { head.clone() };
-    drop(hm);
     lap("head surface", &mut timings);
 
     // ---- white / pial
@@ -289,6 +291,8 @@ pub fn build(t1: &[u8], labels: &[u8], p: &AnatomyParams, progress: &dyn Fn(&str
     let brain = fill_holes(&erode(&dilate(&largest_component(&brain), 6), 3));
     let inner_skull = shrinkwrap(&brain, p.bem_ico, 4);
     drop(brain);
+    let (outer_skull, scalp) = bem_shells(&inner_skull, &hm);
+    drop(hm);
     lap("inner skull", &mut timings);
 
     // ---- source space from white surfaces
@@ -399,7 +403,7 @@ pub fn build(t1: &[u8], labels: &[u8], p: &AnatomyParams, progress: &dyn Fn(&str
         lap("subcortical meshes", &mut timings);
     }
     progress("done", 1.0);
-    Anatomy { head, head_display, inner_skull, pial, white, src, pial_to_src, pial_dk, deep, timings }
+    Anatomy { head, head_display, inner_skull, outer_skull, scalp, pial, white, src, pial_to_src, pial_dk, deep, timings }
 }
 
 // ---------------------------------------------------------------- atlases

@@ -94,3 +94,30 @@ environment (no wheel for this Python), so each part is checked against the refe
 
 Browser: sensor-space TDE-HMM on the 20 s MNE sample (203 gradiometers → 40 PCs → 15 lags → 80 PCs, 150 Hz, K=5):
 data preparation 0.5 s, fit 14 s on WebGPU (SwiftShader software adapter in headless Chrome; a hardware GPU is much faster).
+
+## 6. EEG
+
+| Component | Script | Reference | Result |
+|---|---|---|---|
+| EDF, BDF (incl. mixed sampling rates and the BioSemi `Status` channel), BrainVision (INT_16, IEEE_FLOAT_32, nV export), EEGLAB `.set` + `.fdt` — 7 files from mne-testing-data | `val_eegio.py` | `mne.io.read_raw_*` | data ≤ 1.2e-7 relative per channel, sample counts and events identical |
+| 3-layer BEM EEG forward (linear collocation, isolated-problem approach), MNE sample 1280-vertex BEM, 60 electrodes, oct-4 sources | `val_eegfwd.py` | `mne.make_forward_solution` | 8.3e-5 relative after average reference, per-source correlation ≥ 0.99999995; 0.7 s vs 4.3 s |
+| Same, through the app session: BEM shells built by fixelMEG from the T1 (scalp ray-cast from the inner skull, outer skull between them; 3 × 642 vertices), electrodes projected onto the scalp, sample trans | `val_eegsession.py` (with `fxcli eege2e`) | MNE given the same three surfaces, sources and trans | 5e-14 relative after average reference |
+| EEG minimum-norm inverse (MNE, dSPM, sLORETA, eLORETA; free and normal orientation), average-reference projector, 59 EEG channels | `val_eeginv.py` | `mne.minimum_norm.apply_inverse` | ≤ 9.6e-8 relative; projector identical (3.5e-18) |
+
+EEG source imaging always adds the average-reference projector, as MNE requires, so results do not depend on the
+recording reference. Forward models are compared after average referencing because MNE and fixelMEG add different
+per-source constants to all electrodes (which the projector removes). The outer skull is estimated from the T1 (there is no
+skull segmentation in brainchop), so the head model is a template-quality approximation even though the numerics match MNE.
+
+## 7. Sleep
+
+`val_sleep.py` (results in `val_sleep.json`): 10 min of synthetic sleep EEG (1/f background, 60 sigma bursts, 80 slow
+oscillations) at 100 Hz, `fxcli sleepdet` against YASA 0.7 `spindles_detect` and `sw_detect` with default parameters.
+
+| Detector | Events (YASA / fixelMEG) | Timing (start, peak, end, duration) | Properties |
+|---|---|---|---|
+| Spindles (Lacourse et al. 2018) | 38 / 38 | identical | amplitude, RMS, absolute and relative power, frequency ≤ 2e-15; oscillations and symmetry identical |
+| Slow waves (Massimini 2004, Carrier 2011) | 35 / 35 | identical | negative / positive peak, PTP, slope ≤ 2e-15 |
+
+Browser: a synthetic 2 h, 3-channel EDF with a 240-epoch hypnogram — spectrogram, band power, both detectors on two
+channels, densities per stage and statistics in 0.9 s.

@@ -137,7 +137,7 @@ export function lines(ctx, w, h, pal, d) {
   const left = yw + (d.ylabel ? 26 : 12) * k;
   const L = mapper({ x: left, y: 10 * k, w: w - left - 12 * k, h: hh - 4 * k, xr, yr, kind: 'lines', full: { x: xr0, y: [lo - pad, hi + pad] }, yw });
   if (d.logx) L.logx = true;
-  axes(ctx, L, pal, { xlabel: d.xlabel, ylabel: d.ylabel, xfmt: d.xfmt });
+  axes(ctx, L, pal, { xlabel: d.xlabel, ylabel: d.ylabel, xfmt: d.xfmt, noy: d.noy });
   clipRect(ctx, L);
   if (d.bands) for (const b of d.bands) { ctx.fillStyle = b.color; ctx.fillRect(L.X(b.x0), L.y, L.X(b.x1) - L.X(b.x0), L.h); }
   if (d.zero && yr[0] < 0 && yr[1] > 0) { ctx.strokeStyle = pal.zero; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(L.x, L.Y(0)); ctx.lineTo(L.x + L.w, L.Y(0)); ctx.stroke(); }
@@ -436,5 +436,47 @@ export function bars(ctx, w, h, pal, d) {
     ctx.fillStyle = isHi ? pal.acc : pal.fg; ctx.font = font(pal, Math.min(11, bh * 0.75 / k), isHi ? 'bold' : '');
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(d.labels[i], L.x - 6 * k, y + bh / 2);
   }
+  return L;
+}
+
+// -------------------------------------------------------------- heatmap
+/** Time × frequency (or any x × y) image. d: {xs (n_x centres), ys (n_y centres),
+ *  Z (array of n_x columns, each n_y values), lo, hi, cmap, view, xlabel, ylabel, unit, xfmt, signed} */
+export function heatmap(ctx, w, h, pal, d) {
+  const k = K(pal), nx = d.xs.length, ny = d.ys.length;
+  if (!nx || !ny) return null;
+  const dx = nx > 1 ? d.xs[1] - d.xs[0] : 1, dy = ny > 1 ? d.ys[1] - d.ys[0] : 1;
+  const xr0 = [d.xs[0] - dx / 2, d.xs[nx - 1] + dx / 2], yr0 = [d.ys[0] - dy / 2, d.ys[ny - 1] + dy / 2];
+  const xr = d.view?.x || xr0, yr = d.view?.y || yr0;
+  const hh = h - (d.xlabel ? 46 : 30) * k - (d.unit != null ? 26 * k : 0);
+  const yw = yTickWidth(ctx, pal, yr, hh);
+  const left = yw + (d.ylabel ? 26 : 12) * k;
+  const L = mapper({ x: left, y: 10 * k, w: w - left - 12 * k, h: hh - 4 * k, xr, yr, kind: 'heatmap', full: { x: xr0, y: yr0 }, yw });
+  let lo = d.lo, hi = d.hi;
+  if (lo == null || hi == null) {
+    const vals = []; for (const col of d.Z) for (const v of col) if (isFinite(v)) vals.push(v);
+    vals.sort((a, b) => a - b);
+    const q = (p) => vals[Math.min(vals.length - 1, Math.floor(p * (vals.length - 1)))] ?? 0;
+    if (d.signed) { const m = Math.max(Math.abs(q(0.02)), Math.abs(q(0.98)), 1e-30); lo = -m; hi = m; } else { lo = q(0.02); hi = q(0.98); }
+    if (!(hi > lo)) hi = lo + 1;
+  }
+  const cmap = cmaps[d.cmap || (d.signed ? 'ufdiv' : 'magma')];
+  ctx.save(); ctx.beginPath(); ctx.rect(L.x, L.y, L.w, L.h); ctx.clip();
+  // at most one cell per pixel column
+  const i0 = Math.max(0, Math.floor((xr[0] - xr0[0]) / dx)), i1 = Math.min(nx, Math.ceil((xr[1] - xr0[0]) / dx));
+  const stepX = Math.max(1, Math.floor((i1 - i0) / Math.max(1, L.w)));
+  for (let i = i0; i < i1; i += stepX) {
+    const col = d.Z[i]; const xa = L.X(d.xs[i] - dx / 2), xb = L.X(d.xs[Math.min(nx - 1, i + stepX - 1)] + dx / 2);
+    for (let j = 0; j < ny; j++) {
+      const v = col[j]; if (!isFinite(v)) continue;
+      ctx.fillStyle = css(cmap(Math.min(1, Math.max(0, (v - lo) / (hi - lo)))));
+      const ya = L.Y(d.ys[j] + dy / 2), yb = L.Y(d.ys[j] - dy / 2);
+      ctx.fillRect(xa, ya, xb - xa + 0.6, yb - ya + 0.6);
+    }
+  }
+  ctx.restore();
+  axes(ctx, L, pal, { xlabel: d.xlabel, ylabel: d.ylabel, xfmt: d.xfmt });
+  if (d.unit != null) colorbar(ctx, L.x + L.w / 2 - 70 * k, L.y + L.h + (d.xlabel ? 42 : 26) * k, 140 * k, 6 * k, cmap, lo, hi, d.unit, pal);
+  L.lo = lo; L.hi = hi;
   return L;
 }
