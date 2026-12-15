@@ -17,10 +17,11 @@ jobs:
       - run: cargo install wasm-pack --locked
       - run: npm i -g binaryen
       - run: WASM_OPT=$(which wasm-opt) ./crates/fxwasm/build.sh
+      - run: WASM_OPT=$(which wasm-opt) ./crates/fxreport/build.sh
       - name: Assemble site
         run: |
           mkdir -p _site && cp -rL web/* _site/ && touch _site/.nojekyll
-          rm -f _site/pkg/.gitignore
+          rm -f _site/pkg/.gitignore _site/pkg-report/.gitignore
       - uses: actions/upload-pages-artifact@v3
         with: { path: _site }
   deploy:

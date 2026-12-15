@@ -1,116 +1,272 @@
-// fixelMEG UI controller. All processing happens in the Rust/WASM engine worker.
-import { EngineClient } from './rpc.js';
+// fixelMEG UI controller: app shell (theme, drawer, navigation, inspector,
+// notes) and the Data / Preprocessing / Evoked steps. MRI, coregistration,
+// source imaging and connectivity live in anat.js. All processing happens in
+// the Rust/WASM engine worker.
+import { $, S, eng, toast, fmtMs, kv, esc, job, busy, markDone, record, resetRecipeFrom, table, csvRows, onLog, closeModal } from './core.js';
 import * as P from './plots.js';
-import { Scene3D, meshFrom, convexity, atlasColors, sourceColors, points, connectome } from './brain3d.js';
-import { Slices } from './slices.js';
+import { bus, figures, Figure, Player, hooks } from './fig.js';
+import { palette } from './theme.js';
+import { typeset } from './math.js';
+import * as A from './anat.js';
+import * as IN from './inputs.js';
+import * as SES from './session.js';
+import * as EX from './exporter.js';
+import * as REP from './report.js';
 
-const $ = (id) => document.getElementById(id);
-const eng = new EngineClient();
-const S = { info: null, topo: [], log: [], conds: [], atlases: [], surf: {}, stc: null, conn: null, trans: null, cmap: null, evSummary: [] };
+// ================================================================ shell
+const THEME_KEY = 'fx-theme';
+$('theme-toggle').onclick = () => {
+  const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = t; try { localStorage.setItem(THEME_KEY, t); } catch (e) { }
+  figures.forEach(f => f.redraw());
+  A.themeChanged();
+};
 
-// ---------------------------------------------------------------- utilities
-function toast(msg, err = false) {
-  const d = document.createElement('div'); d.textContent = msg; if (err) d.className = 'err';
-  $('toast').appendChild(d); setTimeout(() => d.remove(), err ? 9000 : 4500);
+// drawer: hover to open, pin to keep open; main panel reflows
+const drawer = $('drawer');
+let closeT = 0;
+const openDrawer = () => { clearTimeout(closeT); document.body.classList.add('drawer-open'); };
+const closeDrawer = () => { clearTimeout(closeT); closeT = setTimeout(() => { if (!drawer.matches(':hover') && !drawer.contains(document.activeElement)) document.body.classList.remove('drawer-open'); }, 380); };
+drawer.addEventListener('mouseenter', openDrawer);
+drawer.addEventListener('mouseleave', closeDrawer);
+drawer.addEventListener('focusout', closeDrawer);
+drawer.querySelector('.drawer-handle').addEventListener('click', () => { document.body.classList.toggle('drawer-pinned'); syncPin(); });
+function syncPin() { $('drawer-pin').classList.toggle('on', document.body.classList.contains('drawer-pinned')); try { localStorage.setItem('fx-pin', document.body.classList.contains('drawer-pinned') ? '1' : '0'); } catch (e) { } }
+$('drawer-pin').onclick = () => { document.body.classList.toggle('drawer-pinned'); syncPin(); };
+try { if (localStorage.getItem('fx-pin') !== '0') document.body.classList.add('drawer-pinned'); } catch (e) { document.body.classList.add('drawer-pinned'); }
+syncPin();
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => showPane(b.dataset.pane));
+export function showPane(p) {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.pane === p));
+  document.querySelectorAll('.pane').forEach(x => x.classList.toggle('on', x.dataset.pane === p));
 }
-function logJob(name, ms, extra = '') {
-  S.log.push({ name, ms, extra, at: new Date().toISOString() });
-  $('joblog').textContent = S.log.slice(-14).map(j => `${j.name.padEnd(18)} ${fmtMs(j.ms)}`).join('\n');
-  renderReport();
-}
-const fmtMs = (ms) => ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : ms.toFixed(0) + ' ms';
-async function job(name, fn) {
-  const t0 = performance.now();
-  try { const r = await fn(); logJob(name, performance.now() - t0); return r; }
-  catch (e) {
-    console.error(e);
-    const crashed = /unreachable|recursive use|null pointer/.test(String(e.message || e));
-    toast(crashed ? `${name}: the engine crashed (${e.message}). Please reload the page.` : `${name}: ${e.message || e}`, true); logJob(name + ' ✗', performance.now() - t0); throw e; }
-}
-function busy(btn, on) { if (!btn) return; btn.disabled = on; btn.dataset.label ??= btn.textContent; btn.textContent = on ? 'working…' : btn.dataset.label; }
-function markDone(view) { document.querySelector(`nav button[data-view=${view}]`)?.classList.add('done'); }
-const kv = (k, v) => `<span class="kv">${k} <b>${v}</b></span>`;
 
-// ------------------------------------------------------------------- nav
-document.querySelectorAll('nav#steps button').forEach(b => b.addEventListener('click', () => {
-  document.querySelectorAll('nav#steps button').forEach(x => x.classList.toggle('active', x === b));
-  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + b.dataset.view));
-  window.dispatchEvent(new Event('resize'));
-  if (b.dataset.view === 'data') drawRaw();
-}));
+// navigation
+export let currentView = 'data';
+export function showView(v) {
+  currentView = v;
+  document.querySelectorAll('nav#steps button').forEach(x => x.classList.toggle('active', x.dataset.view === v));
+  document.querySelectorAll('.view').forEach(x => x.classList.toggle('active', x.id === 'view-' + v));
+  document.querySelectorAll('.ctl').forEach(x => x.classList.toggle('on', x.dataset.view === v));
+  requestAnimationFrame(() => figures.forEach(f => { if (f.section === v) f.redraw(); }));
+  EX.renderSectionExport(v);
+  if (v === 'report') REP.renderOptions();
+}
+document.querySelectorAll('nav#steps button').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
 
 eng.ready.then(r => {
   $('st-threads').textContent = `${r.threads} threads`; $('st-threads').classList.add('on');
-  $('st-gpu').textContent = r.gpu ? `WebGPU ✓` : 'WebGPU ✗ (CPU)'; $('st-gpu').classList.add(r.gpu ? 'on' : 'off');
+  $('st-gpu').textContent = r.gpu ? 'WebGPU ✓' : 'WebGPU ✗ CPU'; $('st-gpu').classList.add(r.gpu ? 'on' : 'off');
   if (r.gpu) $('st-gpu').title = r.gpu;
   $('st-mem').textContent = crossOriginIsolated ? 'isolated ✓' : 'not isolated'; $('st-mem').classList.add(crossOriginIsolated ? 'on' : 'off');
 }).catch(e => { console.error('engine start failed', e); toast('Engine failed to start: ' + e.message, true); });
 
-// --------------------------------------------------------------- file drop
-function dropzone(el, input, handler) {
-  el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('over'); });
-  el.addEventListener('dragleave', () => el.classList.remove('over'));
-  el.addEventListener('drop', e => { e.preventDefault(); el.classList.remove('over'); if (e.dataTransfer.files[0]) handler(e.dataTransfer.files[0]); });
-  input.addEventListener('change', () => input.files[0] && handler(input.files[0]));
+export function setDataset(name) {
+  S.dataset = name; $('dataset-name').textContent = name || 'No data loaded'; $('dataset').classList.toggle('on', !!name);
 }
-dropzone($('drop-fif'), $('in-fif'), loadFif);
-dropzone($('drop-mri'), $('in-mri'), loadMri);
-$('in-events').addEventListener('change', () => loadEventsTsv($('in-events').files[0]));
-$('in-trans').addEventListener('change', async () => {
-  const b = new Uint8Array(await $('in-trans').files[0].arrayBuffer());
-  const r = await job('load trans', () => eng.json('load_trans', [b], null, [b.buffer]));
-  toast(`trans loaded · median dig distance ${r.median_mm.toFixed(1)} mm`);
-  if (S.surf.head) showCoreg();
+
+// ------------------------------------------------------------ inspector
+const insHover = $('ins-hover'), insSel = $('ins-sel');
+export function inspectHover(html) { if (html) insHover.innerHTML = html; }
+export function inspectSelection(html) { insSel.innerHTML = html || '<p class="hint">Shift+drag on a plot to select a range.</p>'; }
+function renderLinked() {
+  const t = bus.get('time'), rt = bus.get('rawTime'), ch = bus.get('channel'), roi = bus.get('roi'), e = bus.get('edge');
+  const roiName = roi ? A.roiName(roi) : null;
+  $('ins-linked').innerHTML = [
+    ['time', t != null ? `${(t * 1000).toFixed(1)} ms` : '–'],
+    ['raw time', rt != null ? `${rt.toFixed(3)} s` : '–'],
+    ['channel', ch || '–'],
+    ['region', roiName || '–'],
+    ['edge', e && S.conn ? `${S.conn.labels[e.i]} ↔ ${S.conn.labels[e.j]}` : '–'],
+  ].map(([k, v]) => `<span>${k}</span><b>${esc(v)}</b>`).join('');
+}
+['time', 'rawTime', 'channel', 'roi', 'edge'].forEach(k => bus.on(k, renderLinked));
+renderLinked();
+
+// ---------------------------------------------------------------- notes
+function renderNotes() {
+  const items = [];
+  figures.forEach(f => f.annos.forEach(a => items.push({ f, a })));
+  $('n-notes').textContent = items.length ? items.length : '';
+  $('notes-list').innerHTML = items.length ? items.map(({ f, a }, k) => `<div class="note-item" data-k="${k}"><span>${esc(a.text).replace(/\n/g, '<br>')}</span><button data-del="${k}" title="Delete">✕</button><small>${esc(f.spec.title)} · ${f.section}</small></div>`).join('')
+    : '<p class="hint">No annotations yet.</p>';
+  $('notes-list').querySelectorAll('.note-item').forEach(el => {
+    const { f, a } = items[+el.dataset.k];
+    el.querySelector('[data-del]').onclick = (e) => { e.stopPropagation(); f.removeAnno(a.id); };
+    el.onclick = () => { showView(f.section); f.host.scrollIntoView({ behavior: 'smooth', block: 'center' }); f.host.animate([{ boxShadow: '0 0 0 3px #FA4616' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 1200 }); };
+  });
+}
+hooks.annotationsChanged = renderNotes;
+
+// =============================================================== DATA
+const TYPE_SCALE = { mag: 1.5e-12, grad: 3e-11, eeg: 60e-6, eog: 200e-6, ecg: 1e-3, stim: 5, misc: 1, emg: 1e-4 };
+S.raw = { mm: null, key: '', want: '', fetching: false };
+
+function rawPicks(type) {
+  let picks = S.info.channels.map((c, i) => [c, i]).filter(([c]) => c.kind === type).map(([, i]) => i);
+  const maxN = +$('raw-n').value;
+  const stride = Math.ceil(picks.length / maxN); picks = picks.filter((_, k) => k % stride === 0);
+  return picks;
+}
+function rawWindow(f) {
+  const dur = +$('raw-dur').value, D = S.info.duration;
+  return f.view.x ? [f.view.x[0], f.view.x[1]] : [0, Math.min(dur, D)];
+}
+async function fetchRaw(f) {
+  if (S.raw.fetching) { S.raw.again = true; return; }
+  const type = $('raw-type').value, [t0, t1] = rawWindow(f);
+  const picks = rawPicks(type);
+  const nout = Math.max(200, Math.min(2000, Math.floor(f.body.clientWidth)));
+  const key = `${type}|${t0.toFixed(4)}|${t1.toFixed(4)}|${nout}|${picks.length}`;
+  if (key === S.raw.key || !picks.length) { if (!picks.length) { S.raw.mm = null; S.raw.key = key; f.draw(); } return; }
+  S.raw.fetching = true;
+  try {
+    const mm = await eng.call('raw_window', [new Uint32Array(picks), Math.max(0, t0), t1 - t0, nout]);
+    for (let c = 0; c < picks.length; c++) {
+      let s = 0; for (let o = 0; o < nout * 2; o++) s += mm[c * nout * 2 + o];
+      const m = s / (nout * 2); for (let o = 0; o < nout * 2; o++) mm[c * nout * 2 + o] -= m;
+    }
+    Object.assign(S.raw, { mm, key, picks, nout, t0, dur: t1 - t0, type, names: picks.map(i => S.info.channels[i].name) });
+  } finally { S.raw.fetching = false; }
+  f.draw();
+  if (S.raw.again) { S.raw.again = false; fetchRaw(f); }
+}
+function eventTimes() {
+  if (!S.events || !S.info) return [];
+  return S.events.samples.map((s, k) => [(s - S.info.first_samp) / S.info.sfreq, S.events.ids[k]]);
+}
+const fRaw = new Figure($('f-raw'), {
+  id: 'raw', section: 'data', title: 'Raw recording', subtitle: 'min/max envelope, decimated in Rust', zoom: 'x', height: 440,
+  empty: 'Load a MEG/EEG recording to browse it here.',
+  ready: () => !!S.info,
+  render(ctx, w, h, f, pal) {
+    const [t0, t1] = rawWindow(f);
+    const want = `${$('raw-type').value}|${t0.toFixed(4)}|${t1.toFixed(4)}`;
+    if (!S.raw.key.startsWith(want)) fetchRaw(f);
+    if (!S.raw.mm) { ctx.fillStyle = pal.dim; ctx.font = `12px ${pal.font}`; ctx.fillText(S.raw.picks?.length === 0 ? 'No channels of this type' : 'loading…', 20, 30); return null; }
+    const r = S.raw, type = r.type;
+    const scale = 0.5 / (TYPE_SCALE[type] || 1) * Math.pow(10, +$('raw-scale').value);
+    const ch = bus.get('channel');
+    const colors = r.picks.map(i => S.info.channels[i].bad ? pal.bad : (type === 'grad' ? pal.trace2 : pal.trace));
+    const L = P.traces(ctx, w, h, pal, { mm: r.mm, nch: r.picks.length, nout: r.nout, names: r.names, t0: r.t0, dur: r.dur, scale, colors, hi: r.names.indexOf(ch), events: eventTimes() });
+    L.full = { x: [0, S.info.duration] };
+    return L;
+  },
+  hover(px, py, f) {
+    const L = f.L; if (!L || !S.raw.mm) return null;
+    const c = Math.floor((py - L.y) / L.dy), t = L.iX(px);
+    if (c < 0 || c >= S.raw.picks.length || px < L.x) return null;
+    const name = S.raw.names[c];
+    return { html: `<b>${esc(name)}</b> ${S.info.channels[S.raw.picks[c]].bad ? '(bad)' : ''}<br>t = ${t.toFixed(3)} s`, text: `${name}\nt = ${t.toFixed(3)} s`,
+      anchor: { space: 'data', x: t, y: c + 0.5 }, onHover: () => { bus.set('channel', name, 'raw'); inspectHover(`<b>${esc(name)}</b> · ${S.info.channels[S.raw.picks[c]].kind}<br>t = ${t.toFixed(3)} s`); } };
+  },
+  click(px, py, hit, f) { if (f.L) bus.set('rawTime', f.L.iX(px), 'raw'); },
+  wheelY(fac) { $('raw-scale').value = (+$('raw-scale').value - Math.log10(fac)).toFixed(2); fRaw.redraw(); },
+  select(r) { inspectSelection(r?.x ? `raw window ${r.x[0].toFixed(3)}–${r.x[1].toFixed(3)} s (${(r.x[1] - r.x[0]).toFixed(3)} s)` : null); },
+  viewChanged() { const [a] = rawWindow(fRaw); bus.set('rawWin', a, 'raw'); },
+  csv() {
+    if (!S.raw.mm) return null;
+    const r = S.raw, rows = [];
+    for (let o = 0; o < r.nout; o++) rows.push([(r.t0 + r.dur * (o + 0.5) / r.nout).toFixed(5), ...r.picks.map((_, c) => r.mm[(c * r.nout + o) * 2 + 1].toExponential(5))]);
+    return csvRows(['time_s', ...r.names.map(n => n + '_max')], rows);
+  },
+  json() { return S.raw.mm ? { t0: S.raw.t0, dur: S.raw.dur, channels: S.raw.names, note: 'per-pixel min/max envelope', nout: S.raw.nout } : null; },
+});
+fRaw.L = null;
+['raw-type', 'raw-n', 'raw-scale'].forEach(id => $(id).addEventListener('input', () => { S.raw.key = ''; fRaw.redraw(); fSensors.redraw(); }));
+$('raw-dur').addEventListener('change', () => { const [a] = rawWindow(fRaw); const d = +$('raw-dur').value; fRaw.view.x = [a, Math.min(S.info?.duration || d, a + d)]; S.raw.key = ''; fRaw.redraw(); });
+bus.on('channel', () => { fRaw.redraw(); fSensors.redraw(); fButterfly.redraw(); fTopo.redraw(); fPsd.redraw(); });
+bus.on('rawTime', (t) => { fRaw.markers.t = { x: t }; fRaw.drawOverlay(); fIca.markers.t = { x: t }; fIca.drawOverlay(); });
+const plRaw = new Player($('pl-raw'), {
+  get: () => S.info ? rawWindow(fRaw)[0] : null,
+  set: (v) => { const d = +$('raw-dur').value, D = S.info.duration; const a = Math.max(0, Math.min(v, D - d)); fRaw.view.x = [a, a + Math.min(d, D)]; fRaw.redraw(); fIca.view.x = fRaw.view.x; fIca.redraw(); },
+  range: () => S.info ? [0, Math.max(0, S.info.duration - +$('raw-dur').value)] : null,
+  rate: 1, speed: 1, speeds: [0.25, 0.5, 1, 2, 4, 8], loop: false,
+  label: (v) => `${v.toFixed(1)} s`,
 });
 
-async function loadFif(file) {
-  $('fif-meta').innerHTML = `<span class="note">reading ${file.name} (${(file.size / 1e6).toFixed(0)} MB)…</span>`;
-  const buf = new Uint8Array(await file.arrayBuffer());
-  const r = await job('load FIF', () => eng.json('load_fif', [buf], null, [buf.buffer]));
-  S.info = r; S.fileName = file.name;
-  const types = {}; r.channels.forEach(c => types[c.kind] = (types[c.kind] || 0) + 1);
-  $('fif-meta').innerHTML = kv('file', file.name) + kv('duration', r.duration.toFixed(1) + ' s') + kv('sfreq', (+r.sfreq.toFixed(2)) + ' Hz') +
-    Object.entries(types).map(([k, v]) => kv(k, v)).join('') + kv('dig points', r.n_dig) + kv('SSP', r.ssp_applied) +
-    kv('bads', r.bads.length) + kv('parsed in', fmtMs(r.total_ms));
-  S.topo = JSON.parse(await eng.call('topo_layout'));
-  S.rawPos = 0; $('raw-pos').value = 0;
-  renderEvents(r.events);
-  drawRaw(); markDone('data');
-  if (r.line_freq) $('f-notch').placeholder = `${r.line_freq},${2 * r.line_freq}`;
-}
+// sensor layout (linked with channels)
+const fSensors = new Figure($('f-sensors'), {
+  id: 'sensors', section: 'data', title: 'Sensor layout', subtitle: 'hover links to traces', zoom: 'px',
+  empty: 'Sensor positions appear after loading a recording with sensor geometry.',
+  ready: () => !!S.topo?.length,
+  render(ctx, w, h, f, pal) {
+    const type = $('raw-type').value;
+    const lay = S.topo.find(t => t.kind === type) || S.topo[0];
+    const n = 2, grid = new Float32Array(n * n).fill(NaN);
+    const L = P.topomap(ctx, w, h, pal, { grid, n, pos: lay.pos, names: lay.names, radius: lay.radius, small: false, hi: bus.get('channel'), unit: '' });
+    // erase colorbar region with sensor count label
+    ctx.fillStyle = pal.dim; ctx.font = `11px ${pal.font}`; ctx.textAlign = 'left'; ctx.fillText(`${lay.pos.length} ${lay.kind} sensor locations`, 10, h - 8);
+    L.lay = lay;
+    return L;
+  },
+  hover(px, py, f) {
+    const L = f.L; if (!L) return null;
+    let best = -1, bd = 14;
+    L.sens.forEach((s, i) => { const d = Math.hypot(s[0] - px, s[1] - py); if (d < bd) { bd = d; best = i; } });
+    if (best < 0) return null;
+    const names = String(L.lay.names[best]).split(/[ ,/]+/);
+    return { html: `<b>${esc(names.join(' · '))}</b>`, text: names.join(' / '), anchor: { space: 'px', x: L.sens[best][0], y: L.sens[best][1] }, onHover: () => bus.set('channel', names[0], 'sensors') };
+  },
+  csv() { const lay = S.topo.find(t => t.kind === $('raw-type').value) || S.topo[0]; return csvRows(['names', 'x', 'y'], lay.pos.map((p, i) => [lay.names[i], p[0], p[1]])); },
+});
 
-async function loadMri(file) {
-  $('mri-meta').innerHTML = `<span class="note">reading ${file.name}…</span>`;
-  const buf = new Uint8Array(await file.arrayBuffer());
-  const r = await job('load + conform MRI', () => eng.json('load_mri', [buf], null, [buf.buffer]));
-  $('mri-meta').innerHTML = kv('file', file.name) + kv('dims', r.dims_in.join('×')) + kv('voxel', r.pixdim.map(v => v.toFixed(2)).join('×') + ' mm') + kv('conformed in', fmtMs(r.ms));
-  slices.setT1(await eng.call('t1'));
-  slices.setLabels(null, null);
-  toast('MRI loaded and conformed to 256³ 1 mm. Run segmentation in step 4.');
+// PSD
+const fPsd = new Figure($('f-psd'), {
+  id: 'psd', section: 'data', title: 'Power spectral density', subtitle: 'Welch, all channels + mean', zoom: 'xy',
+  empty: 'Compute the spectrum from the controls panel.',
+  ready: () => !!S.psd,
+  render(ctx, w, h, f, pal) {
+    const r = S.psd, ch = bus.get('channel');
+    const hi = r.names ? r.names.indexOf(ch) : -1;
+    const ys = [...r.ys, r.mean];
+    const colors = [...r.ys.map(() => pal.mode === 'dark' ? 'rgba(120,160,255,0.16)' : 'rgba(0,33,165,0.12)'), pal.acc];
+    return P.lines(ctx, w, h, pal, { xs: r.freqs, ys, colors, lw: 1, view: f.view, xlabel: 'frequency (Hz)', ylabel: 'power (dB)', hi: hi >= 0 ? hi : null });
+  },
+  hover(px, py, f) {
+    const L = f.L, r = S.psd; if (!L || px < L.x) return null;
+    const fq = L.iX(px); let k = 0; while (k < r.freqs.length - 1 && r.freqs[k] < fq) k++;
+    const yv = L.iY(py); let best = -1, bd = Infinity;
+    r.ys.forEach((y, c) => { const d = Math.abs(y[k] - yv); if (d < bd) { bd = d; best = c; } });
+    const nm = r.names?.[best];
+    return { html: `<b>${r.freqs[k].toFixed(2)} Hz</b><br>mean ${r.mean[k].toFixed(1)} dB${nm ? `<br>${esc(nm)}: ${r.ys[best][k].toFixed(1)} dB` : ''}`, text: `${r.freqs[k].toFixed(1)} Hz · ${r.mean[k].toFixed(1)} dB`,
+      anchor: { space: 'data', x: r.freqs[k], y: r.mean[k] }, onHover: () => nm && bd < 3 && bus.set('channel', nm, 'psd') };
+  },
+  select(r) {
+    if (!r?.x || !S.psd) return inspectSelection(null);
+    const p = S.psd; let sum = 0, n = 0, pk = -Infinity, pf = 0;
+    p.freqs.forEach((fq, k) => { if (fq >= r.x[0] && fq <= r.x[1]) { sum += p.mean[k]; n++; if (p.mean[k] > pk) { pk = p.mean[k]; pf = fq; } } });
+    inspectSelection(`band ${r.x[0].toFixed(1)}–${r.x[1].toFixed(1)} Hz<br>mean ${(sum / Math.max(n, 1)).toFixed(1)} dB · peak ${pk.toFixed(1)} dB at ${pf.toFixed(1)} Hz`);
+  },
+  csv() { const p = S.psd; return csvRows(['freq_hz', 'mean_db', ...(p.names || p.ys.map((_, i) => 'ch' + i))], p.freqs.map((f, k) => [f, p.mean[k].toFixed(3), ...p.ys.map(y => y[k].toFixed(3))])); },
+  json() { return { type: S.psd.type, freqs: S.psd.freqs, mean_db: Array.from(S.psd.mean) }; },
+});
+export async function runPsd(type = $('psd-type').value) {
+  if (!S.info) return;
+  const fmax = Math.min(S.info.sfreq / 2 - 1, 120);
+  const r = await job('PSD', () => eng.json('psd', [0.5, fmax, type]));
+  const nf = r.nf, ys = [], mean = new Float64Array(nf);
+  for (let c = 0; c < r.n_ch; c++) { const y = r.psd_db.slice(c * nf, (c + 1) * nf); ys.push(y); for (let k = 0; k < nf; k++) mean[k] += y[k] / r.n_ch; }
+  const names = S.info.channels.filter(c => c.kind === type && !c.bad).map(c => c.name);
+  S.psd = { freqs: r.freqs, ys, mean, type, names: names.length === ys.length ? names : null, label: S.filterDesc || 'raw' };
+  S.psdHist = (S.psdHist || []).filter(x => x.label !== S.psd.label || x.type !== type).concat([{ label: S.psd.label, type, freqs: r.freqs, mean }]).slice(-4);
+  record('psd', { type });
+  fPsd.view = { x: null, y: null }; fPsd.redraw(); fPsd2.redraw();
 }
+$('psd-run').onclick = async () => { const b = $('psd-run'); busy(b, true); try { await runPsd(); } catch (e) { } finally { busy(b, false); } };
 
-async function loadEventsTsv(file) {
-  if (!S.info) return toast('Load the FIF first', true);
-  const lines = (await file.text()).trim().split(/\r?\n/), hdr = lines[0].split('\t');
-  const ci = n => hdr.indexOf(n);
-  const ev = [];
-  for (const l of lines.slice(1)) {
-    const c = l.split('\t');
-    const id = +(c[ci('value')] ?? c[ci('trigger')]);
-    const s = ci('sample') >= 0 ? +c[ci('sample')] : Math.round(+c[ci('onset')] * S.info.sfreq) + S.info.first_samp;
-    if (isFinite(id) && isFinite(s)) ev.push([s, id]);
-  }
-  const r = JSON.parse(await eng.call('set_events', [JSON.stringify(ev)]));
-  renderEvents(r); toast(`${r.n} events loaded from ${file.name}`);
-}
-
-// ----------------------------------------------------------------- events
-function renderEvents(ev) {
-  const counts = ev.counts || [];
-  $('events-table').innerHTML = counts.length ? `<table><tr><th>id</th><th>count</th></tr>${counts.map(c => `<tr><td>${c.id}</td><td class="num">${c.count}</td></tr>`).join('')}</table>`
-    : '<p class="note">No events found (resting state). Connectivity will use continuous data.</p>';
-  $('cond-builder').innerHTML = counts.length ? '<p class="note">Group event ids into conditions (same name = same condition; empty name = ignored):</p>' +
-    counts.map(c => `<span class="cond"><b>${c.id}</b> <span class="note">×${c.count}</span><input type="text" data-id="${c.id}" value="${c.count >= 5 && c.id < 256 ? 'event ' + c.id : ''}"></span>`).join('') : '';
+export function renderEvents(ev) {
+  S.events = ev && ev.samples ? { samples: ev.samples, ids: ev.ids } : S.events;
+  const counts = ev?.counts || [];
+  $('events-note').textContent = ev?.channel ? `from ${ev.channel}` : '';
+  $('events-table').innerHTML = counts.length ? table(['event id', 'label', 'count'], counts.map(c => [c.id, esc(S.eventLabels?.[c.id] || ''), c.count]), { num: [0, 2] })
+    : '<p class="hint">No events found (resting state). Connectivity will use continuous data.</p>';
+  $('cond-builder').innerHTML = counts.length ? counts.map(c => {
+    const lbl = S.eventLabels?.[c.id];
+    const def = lbl ? lbl : (c.count >= 5 && c.id < 256 ? 'event ' + c.id : '');
+    return `<span class="cond"><b>${c.id}</b><span class="note">×${c.count}</span><input type="text" data-id="${c.id}" value="${esc(def)}" placeholder="ignore"></span>`;
+  }).join('') + '<p class="hint">Same name = same condition; empty = ignored.</p>' : '<p class="hint">No events in this recording.</p>';
+  fRaw.redraw();
 }
 function conditions() {
   const m = new Map();
@@ -118,328 +274,372 @@ function conditions() {
   return [...m.entries()];
 }
 
-// --------------------------------------------------------------- raw view
-const TYPE_SCALE = { mag: 1.5e-12, grad: 3e-11, eeg: 60e-6, eog: 200e-6, ecg: 1e-3, stim: 5, misc: 1 };
-async function drawRaw() {
-  if (!S.info) return;
-  const type = $('raw-type').value, dur = +$('raw-dur').value;
-  let picks = S.info.channels.map((c, i) => [c, i]).filter(([c]) => c.kind === type).map(([, i]) => i);
-  if (!picks.length) { P.setup($('raw-canvas')); return; }
-  const stride = Math.ceil(picks.length / 50); picks = picks.filter((_, k) => k % stride === 0);
-  const start = S.rawPos = Math.min(+$('raw-pos').value * Math.max(0, S.info.duration - dur), S.info.duration - dur);
-  const nout = Math.max(200, Math.min(1600, Math.floor($('raw-canvas').clientWidth)));
-  const mm = await eng.call('raw_window', [new Uint32Array(picks), Math.max(0, start), dur, nout]);
-  const scale = 0.5 / TYPE_SCALE[type] * Math.pow(10, +$('raw-scale').value);
-  const names = picks.map(i => S.info.channels[i].name);
-  const colors = picks.map(i => S.info.channels[i].bad ? '#f87171' : type === 'grad' ? '#a5b4fc' : '#7dd3fc');
-  // remove per-channel offset for display
-  for (let c = 0; c < picks.length; c++) {
-    let s = 0; for (let o = 0; o < nout * 2; o++) s += mm[c * nout * 2 + o];
-    const m = s / (nout * 2); for (let o = 0; o < nout * 2; o++) mm[c * nout * 2 + o] -= m;
-  }
-  P.traces($('raw-canvas'), mm, picks.length, nout, names, Math.max(0, start), dur, scale, colors);
+/** Called by inputs.js after a recording is loaded into the engine. */
+export async function onRecordingLoaded(r, name) {
+  S.info = r; S.fileName = name; S.events = null; S.psd = null; S.psdHist = []; S.ica = null; S.conds = []; S.evSummary = []; S.evData = [];
+  S.filterDesc = '';
+  const types = {}; r.channels.forEach(c => types[c.kind] = (types[c.kind] || 0) + 1);
+  $('meg-meta').innerHTML = kv('file', esc(name)) + kv('format', r.format || 'FIF') + kv('duration', r.duration.toFixed(1) + ' s') + kv('sfreq', (+r.sfreq.toFixed(2)) + ' Hz') +
+    Object.entries(types).map(([k, v]) => kv(k, v)).join('') + kv('dig', r.n_dig) + (r.ssp_applied ? kv('SSP', r.ssp_applied) : '') + kv('bads', r.bads.length) +
+    (r.has_sensor_geometry === false && r.n_meg > 0 ? kv('MEG geometry', 'none') : '') + kv('parsed', fmtMs(r.total_ms || 0)) +
+    (r.notes?.length ? `<div class="note">${r.notes.map(esc).join(' · ')}</div>` : '');
+  $('drop-meg').classList.add('loaded');
+  S.topo = JSON.parse(await eng.call('topo_layout'));
+  const firstType = ['mag', 'grad', 'eeg', 'misc'].find(t => types[t]);
+  if (firstType && !types[$('raw-type').value]) $('raw-type').value = firstType;
+  if (!S.topo.find(t => t.kind === $('ev-type').value) && S.topo[0]) $('ev-type').value = S.topo[0].kind;
+  const dataKinds = ['mag', 'grad', 'eeg'].filter(t => types[t]);
+  $('psd-type').innerHTML = dataKinds.length ? dataKinds.map(t => `<option>${t}</option>`).join('') : '<option value="">no MEG/EEG channels</option>';
+  $('psd-run').disabled = !dataKinds.length;
+  fRaw.view = { x: null, y: null }; S.raw.key = ''; S.raw.mm = null;
+  renderEvents(r.events);
+  figures.forEach(f => f.redraw());
+  markDone('data');
+  if (r.line_freq) $('f-notch').placeholder = `${r.line_freq},${2 * r.line_freq}`;
+  setDataset(name);
+  renderHistory();
 }
-['raw-type', 'raw-dur', 'raw-scale', 'raw-pos'].forEach(id => $(id).addEventListener('input', drawRaw));
-$('raw-prev').onclick = () => { $('raw-pos').value = Math.max(0, +$('raw-pos').value - +$('raw-dur').value / S.info.duration); drawRaw(); };
-$('raw-next').onclick = () => { $('raw-pos').value = Math.min(1, +$('raw-pos').value + +$('raw-dur').value / S.info.duration); drawRaw(); };
 
-$('psd-run').onclick = async () => {
-  if (!S.info) return;
-  const type = $('psd-type').value, fmax = Math.min(S.info.sfreq / 2 - 1, 120);
-  const r = await job('PSD', () => eng.json('psd', [0.5, fmax, type]));
-  const nf = r.nf, ys = [];
-  const mean = new Float64Array(nf);
-  for (let c = 0; c < r.n_ch; c++) { const y = r.psd_db.slice(c * nf, (c + 1) * nf); ys.push(y); for (let k = 0; k < nf; k++) mean[k] += y[k] / r.n_ch; }
-  P.lines($('psd-canvas'), r.freqs, [...ys, mean], { xunit: 'Hz', colors: [...ys.map(() => 'rgba(125,211,252,0.18)'), '#e879f9'], lw: 1 });
-};
+// ========================================================= PREPROCESS
+function renderHistory() {
+  const rows = S.recipe.filter(r => ['load_meg', 'load_bids', 'filter', 'ica_fit', 'ica_apply', 'set_bads', 'set_events'].includes(r.op))
+    .map(r => [r.op.replace('_', ' '), esc(describeOp(r)), r.at.slice(11, 19)]);
+  $('pre-history').innerHTML = rows.length ? table(['step', 'details', 'at'], rows) : '<p class="hint">No processing yet.</p>';
+}
+function describeOp(r) {
+  const p = r.params || {};
+  switch (r.op) {
+    case 'load_meg': return p.file?.name || '';
+    case 'load_bids': return `${p.subject}${p.session ? ' / ' + p.session : ''} · ${p.run || ''}`;
+    case 'filter': return `${p.l_freq ?? 'DC'}–${p.h_freq ?? 'Nyq'} Hz${p.notch?.length ? ' · notch ' + p.notch.join(',') : ''}`;
+    case 'ica_fit': return `${p.n} components (seed ${p.seed})`;
+    case 'ica_apply': return `removed ${p.exclude.join(', ') || 'none'}`;
+    case 'set_bads': return p.bads.join(', ');
+    case 'set_events': return `${p.events.length} events`;
+    default: return JSON.stringify(p).slice(0, 80);
+  }
+}
+onLog(() => { renderHistory(); });
 
-// ------------------------------------------------------------- preprocess
+export async function runFilter(p) {
+  const r = await job('filter', () => eng.json('filter', [JSON.stringify(p)]));
+  S.filterDesc = r.desc;
+  $('f-out').textContent = `${r.desc} · ${r.taps} taps · ${fmtMs(r.ms)}`;
+  record('filter', p);
+  S.raw.key = ''; fRaw.redraw(); markDone('pre'); renderHistory();
+  if (S.psd) await runPsd(S.psd.type);
+}
 $('f-run').onclick = async () => {
   const b = $('f-run'); busy(b, true);
   try {
     const notch = $('f-notch').value.split(',').map(Number).filter(x => x > 0);
     const l = parseFloat($('f-l').value), h = parseFloat($('f-h').value);
-    const r = await job('filter', () => eng.json('filter', [JSON.stringify({ l_freq: isFinite(l) && l > 0 ? l : null, h_freq: isFinite(h) && h > 0 ? h : null, notch })]));
-    $('f-out').textContent = `${r.desc} · ${r.taps} taps · ${fmtMs(r.ms)}`;
-    drawRaw(); markDone('pre');
+    await runFilter({ l_freq: isFinite(l) && l > 0 ? l : null, h_freq: isFinite(h) && h > 0 ? h : null, notch });
   } finally { busy(b, false); }
 };
 
-S.icaEx = new Set();
-$('ica-run').onclick = async () => {
-  const b = $('ica-run'); busy(b, true);
-  try {
-    const r = await job('ICA fit', () => eng.json('ica_fit', [+$('ica-n').value, 97]));
-    S.ica = r; S.icaEx = new Set(r.scores.exclude);
-    $('ica-out').textContent = `${r.n_comp} components · ${r.iterations} iterations · ${fmtMs(r.fit_ms)} · auto-flagged: ${r.scores.exclude.join(', ') || 'none'}${r.has_eog ? '' : ' (no EOG channel)'}`;
-    const grid = $('ica-grid'); grid.innerHTML = '';
-    const mag = S.topo.find(t => t.kind === 'mag') || S.topo[0];
-    for (let c = 0; c < r.n_comp; c++) {
-      const d = document.createElement('div'); d.className = 'icacomp' + (S.icaEx.has(c) ? ' ex' : '');
-      d.innerHTML = `<b>IC${String(c).padStart(2, '0')}</b> <span class="sc">${(100 * r.explained[c]).toFixed(1)}%</span><canvas></canvas><div class="sc">EOG ${r.scores.eog[c].toFixed(2)} · ECG ${r.scores.ecg[c].toFixed(2)}</div>`;
-      d.onclick = () => { S.icaEx.has(c) ? S.icaEx.delete(c) : S.icaEx.add(c); d.classList.toggle('ex'); };
-      grid.appendChild(d);
-      const img = await eng.call('topomap', [mag.kind, -(c + 1), 0]);
-      P.topomap(d.querySelector('canvas'), img, mag.grid, null, mag.radius, { small: true });
+const fPsd2 = new Figure($('f-psd2'), {
+  id: 'psd-compare', section: 'pre', title: 'Spectrum before / after', subtitle: 'mean PSD per processing state', zoom: 'xy',
+  empty: 'Compute the PSD (Data step) before and after filtering to compare.',
+  ready: () => (S.psdHist || []).length > 0,
+  render(ctx, w, h, f, pal) {
+    const H = S.psdHist; const xs = H[H.length - 1].freqs;
+    return P.lines(ctx, w, h, pal, { xs, ys: H.map(x => x.mean), legend: H.map(x => `${x.type} · ${x.label}`), lw: 1.8, view: f.view, xlabel: 'frequency (Hz)', ylabel: 'power (dB)' });
+  },
+  hover(px, py, f) { const L = f.L; if (!L) return null; const H = S.psdHist, xs = H[H.length - 1].freqs; const fq = L.iX(px); let k = 0; while (k < xs.length - 1 && xs[k] < fq) k++; return { html: `<b>${xs[k].toFixed(2)} Hz</b><br>` + H.map(x => `${esc(x.label)}: ${x.mean[k]?.toFixed(1)} dB`).join('<br>'), anchor: { space: 'data', x: xs[k], y: H[H.length - 1].mean[k] } }; },
+  csv() { const H = S.psdHist, xs = H[H.length - 1].freqs; return csvRows(['freq_hz', ...H.map(x => x.label)], xs.map((f, k) => [f, ...H.map(x => x.mean[k]?.toFixed(3))])); },
+});
+
+const fIca = new Figure($('f-ica'), {
+  id: 'ica-sources', section: 'pre', title: 'ICA source time courses', subtitle: 'red = marked for removal', zoom: 'x', height: 440,
+  empty: 'Fit ICA from the controls panel.',
+  ready: () => !!S.ica,
+  render(ctx, w, h, f, pal) {
+    const [t0, t1] = f.view.x || rawWindow(fRaw);
+    const key = `${t0.toFixed(3)}|${t1.toFixed(3)}|${Math.floor(w)}`;
+    if (S.icaWin?.key !== key && !S.icaWin?.loading) {
+      S.icaWin = { ...(S.icaWin || {}), loading: true };
+      const nout = Math.max(200, Math.floor(w));
+      eng.call('ica_sources_window', [t0, t1 - t0, nout]).then(mm => {
+        let sd = 0; for (const v of mm) sd += v * v; sd = Math.sqrt(sd / mm.length) || 1;
+        S.icaWin = { key, mm, nout, t0, dur: t1 - t0, sd, loading: false }; f.draw();
+      }).catch(() => { S.icaWin.loading = false; });
     }
-    $('ica-apply').disabled = false;
-    const nout = Math.max(200, Math.floor($('ica-canvas').clientWidth));
-    const mm = await eng.call('ica_sources_window', [S.rawPos || 0, 10, nout]);
-    let sd = 0; for (const v of mm) sd += v * v; sd = Math.sqrt(sd / mm.length) || 1;
-    P.traces($('ica-canvas'), mm, r.n_comp, nout, [...Array(r.n_comp).keys()].map(c => 'IC' + c), S.rawPos || 0, 10, 0.18 / sd,
-      [...Array(r.n_comp).keys()].map(c => S.icaEx.has(c) ? '#f87171' : '#a7f3d0'));
-  } finally { busy(b, false); }
-};
-$('ica-apply').onclick = async () => {
-  const ex = [...S.icaEx].sort((a, b) => a - b);
+    const W = S.icaWin; if (!W?.mm) return null;
+    const n = S.ica.n_comp, hi = S.icaHi ?? -1;
+    const L = P.traces(ctx, w, h, pal, { mm: W.mm, nch: n, nout: W.nout, names: [...Array(n).keys()].map(c => 'IC' + String(c).padStart(2, '0')), t0: W.t0, dur: W.dur, scale: 0.18 / W.sd,
+      colors: [...Array(n).keys()].map(c => S.icaEx.has(c) ? pal.bad : pal.trace), hi });
+    L.full = { x: [0, S.info.duration] };
+    return L;
+  },
+  hover(px, py, f) {
+    const L = f.L; if (!L) return null;
+    const c = Math.floor((py - L.y) / L.dy); if (c < 0 || c >= S.ica.n_comp) return null;
+    return { html: `<b>IC${String(c).padStart(2, '0')}</b> · ${(100 * S.ica.explained[c]).toFixed(1)}% var<br>EOG r=${S.ica.scores.eog[c].toFixed(2)} · ECG r=${S.ica.scores.ecg[c].toFixed(2)}${S.icaEx.has(c) ? '<br><b>marked for removal</b>' : ''}`,
+      text: `IC${c}: EOG ${S.ica.scores.eog[c].toFixed(2)}, ECG ${S.ica.scores.ecg[c].toFixed(2)}`, anchor: { space: 'data', x: L.iX(px), y: c + 0.5 },
+      onHover: () => { if (S.icaHi !== c) { S.icaHi = c; document.querySelectorAll('.icacomp').forEach((d, k) => d.classList.toggle('hl', k === c)); } } };
+  },
+  click(px, py, hit, f) { const c = Math.floor((py - f.L.y) / f.L.dy); if (c >= 0 && c < S.ica.n_comp) toggleIc(c); },
+  viewChanged(f) { if (f.view.x) { fRaw.view.x = f.view.x; fRaw.redraw(); } },
+  csv() { const W = S.icaWin; if (!W?.mm) return null; const n = S.ica.n_comp, rows = []; for (let o = 0; o < W.nout; o++) rows.push([(W.t0 + W.dur * (o + 0.5) / W.nout).toFixed(5), ...[...Array(n).keys()].map(c => W.mm[(c * W.nout + o) * 2 + 1].toExponential(4))]); return csvRows(['time_s', ...[...Array(n).keys()].map(c => 'IC' + c)], rows); },
+  json() { return { n_comp: S.ica.n_comp, explained: S.ica.explained, scores: S.ica.scores, exclude: [...S.icaEx] }; },
+});
+function toggleIc(c) {
+  S.icaEx.has(c) ? S.icaEx.delete(c) : S.icaEx.add(c);
+  document.querySelectorAll('.icacomp')[c]?.classList.toggle('ex', S.icaEx.has(c));
+  fIca.redraw();
+}
+export async function runIcaFit(n, seed) {
+  const r = await job('ICA fit', () => eng.json('ica_fit', [n, seed]));
+  S.ica = r; S.icaEx = new Set(r.scores.exclude); S.icaWin = null;
+  $('ica-out').textContent = `${r.n_comp} components · ${r.iterations} iterations · ${fmtMs(r.fit_ms)} · auto-flagged: ${r.scores.exclude.join(', ') || 'none'}${r.has_eog ? '' : ' (no EOG channel)'}`;
+  resetRecipeFrom(['ica_fit', 'ica_apply']); record('ica_fit', { n, seed });
+  const grid = $('ica-grid'); grid.innerHTML = '';
+  const lay = S.topo.find(t => t.kind === 'mag') || S.topo[0];
+  S.icaTopos = [];
+  for (let c = 0; c < r.n_comp; c++) {
+    const d = document.createElement('div'); d.className = 'icacomp' + (S.icaEx.has(c) ? ' ex' : '');
+    d.innerHTML = `<b>IC${String(c).padStart(2, '0')}</b> <span class="sc">${(100 * r.explained[c]).toFixed(1)}%</span><canvas></canvas><div class="sc">EOG ${r.scores.eog[c].toFixed(2)} · ECG ${r.scores.ecg[c].toFixed(2)}</div>`;
+    d.onclick = () => toggleIc(c);
+    d.onmouseenter = () => { S.icaHi = c; fIca.redraw(); };
+    grid.appendChild(d);
+    if (lay) {
+      const img = await eng.call('topomap', [lay.kind, -(c + 1), 0]);
+      S.icaTopos.push(img);
+      const cv = d.querySelector('canvas'), dpr = devicePixelRatio || 1;
+      cv.width = cv.clientWidth * dpr; cv.height = cv.clientHeight * dpr;
+      const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr);
+      P.topomap(ctx, cv.clientWidth, cv.clientHeight, palette(), { grid: img, n: lay.grid, radius: lay.radius, small: true });
+    }
+  }
+  $('ica-apply').disabled = false;
+  fIca.redraw();
+}
+$('ica-run').onclick = async () => { const b = $('ica-run'); busy(b, true); try { await runIcaFit(+$('ica-n').value, +$('ica-seed').value); } finally { busy(b, false); } };
+export async function runIcaApply(ex) {
   const r = await job('ICA apply', () => eng.json('ica_apply', [new Uint32Array(ex)]));
-  toast(`Removed ${ex.length} components in ${fmtMs(r.ms)}`); drawRaw();
-};
+  record('ica_apply', { exclude: ex });
+  toast(`Removed ${ex.length} components in ${fmtMs(r.ms)}`, 'ok'); S.raw.key = ''; fRaw.redraw(); renderHistory();
+}
+$('ica-apply').onclick = () => runIcaApply([...S.icaEx].sort((a, b) => a - b));
 
-// ----------------------------------------------------------------- epochs
+// ============================================================= EVOKED
 const UNIT = { mag: [1e15, 'fT'], grad: [1e13, 'fT/cm'], eeg: [1e6, 'µV'] };
+const evCond = () => +$('ev-cond').value || 0;
+const evType = () => $('ev-type').value;
+function evTimes(sm) { return [...Array(sm.nt).keys()].map(t => sm.tmin + t / sm.sfreq); }
+function evIdx(sm, t) { return Math.max(0, Math.min(sm.nt - 1, Math.round((t - sm.tmin) * sm.sfreq))); }
+
+export async function runEpochs(req) {
+  const r = await job('epochs + evoked', () => eng.json('make_epochs', [JSON.stringify(req)]));
+  S.conds = r.conditions; S.epochReq = req;
+  $('ep-out').textContent = r.conditions.map(c => `${c.name}: ${c.nave} kept / ${c.rejected} rejected`).join(' · ') + ` · noise cov: ${r.noise_cov} · ${fmtMs(r.ms)}`;
+  for (const sel of [$('ev-cond'), $('src-cond')]) sel.innerHTML = r.conditions.map((c, i) => `<option value="${i}">${esc(c.name)} (n=${c.nave})</option>`).join('');
+  S.evSummary = []; S.evData = [];
+  for (let i = 0; i < r.conditions.length; i++) { S.evSummary.push(JSON.parse(await eng.call('evoked_summary', [i]))); S.evData.push(await eng.call('evoked', [i])); }
+  resetRecipeFrom(['epochs']); record('epochs', req);
+  $('cond-table').innerHTML = table(['condition', 'event ids', 'kept', 'rejected'], r.conditions.map((c, i) => [esc(c.name), (req.conditions[i]?.[1] || []).join(', '), c.nave, c.rejected]), { num: [2, 3] });
+  setPeakTime();
+  S.topoSeries = null;
+  $('pl-evoked').classList.add('on');
+  [fButterfly, fTopo, fGfp, fSeries].forEach(f => { f.view = { x: null, y: null }; f.redraw(); });
+  markDone('evoked');
+}
 $('ep-run').onclick = async () => {
-  if (!S.info) return toast('Load a FIF first', true);
+  if (!S.info) return toast('Load a recording first', true);
   const b = $('ep-run'); busy(b, true);
   try {
     const req = { conditions: conditions(), tmin: +$('ep-tmin').value, tmax: +$('ep-tmax').value, baseline: [+$('ep-tmin').value, 0],
       reject_grad: +$('ep-rg').value > 0 ? +$('ep-rg').value * 1e-13 : null, reject_mag: +$('ep-rm').value > 0 ? +$('ep-rm').value * 1e-15 : null };
-    const r = await job('epochs + evoked', () => eng.json('make_epochs', [JSON.stringify(req)]));
-    S.conds = r.conditions;
-    $('ep-out').textContent = r.conditions.map(c => `${c.name}: ${c.nave} kept / ${c.rejected} rejected`).join(' · ') + ` · noise cov: ${r.noise_cov} · ${fmtMs(r.ms)}`;
-    for (const sel of [$('ev-cond'), $('src-cond')]) sel.innerHTML = r.conditions.map((c, i) => `<option value="${i}">${c.name} (n=${c.nave})</option>`).join('');
-    S.evSummary = [];
-    for (let i = 0; i < r.conditions.length; i++) S.evSummary.push(JSON.parse(await eng.call('evoked_summary', [i])));
-    await drawEvoked(true); markDone('evoked');
+    if (!req.conditions.length) throw new Error('name at least one condition');
+    await runEpochs(req);
   } finally { busy(b, false); }
 };
-async function drawEvoked(resetTime) {
-  const ci = +$('ev-cond').value || 0, type = $('ev-type').value, sm = S.evSummary[ci];
-  if (!sm) return;
-  const data = await eng.call('evoked', [ci]);
+function setPeakTime() {
+  const sm = S.evSummary[evCond()]; if (!sm) return;
+  const g = sm.gfp[evType()] || Object.values(sm.gfp)[0]; if (!g) return;
+  const ts = evTimes(sm); let k = 0; for (let t = 0; t < g.length; t++) if (ts[t] > 0.05 && g[t] > g[k]) k = t;
+  bus.set('time', ts[k], 'auto');
+}
+['ev-cond', 'ev-type'].forEach(id => $(id).addEventListener('change', () => { S.topoSeries = null; [fButterfly, fTopo, fGfp, fSeries].forEach(f => f.redraw()); }));
+
+function evLines(sm) {
+  const type = evType(), data = S.evData[evCond()];
   const idx = S.info.channels.map((c, i) => [c, i]).filter(([c]) => c.kind === type && !c.bad).map(([, i]) => i);
   const [u, unit] = UNIT[type] || [1, ''];
-  const ts = [...Array(sm.nt).keys()].map(t => sm.tmin + t / sm.sfreq);
-  const ys = idx.map(c => Array.from(data.subarray(c * sm.nt, (c + 1) * sm.nt), v => v * u));
-  if (resetTime && sm.gfp[type]) { const g = sm.gfp[type]; let k = 0; for (let t = 0; t < g.length; t++) if (ts[t] > 0.05 && g[t] > g[k]) k = t; $('ev-time').max = sm.nt - 1; $('ev-time').value = k; }
-  const ti = +$('ev-time').value;
-  P.lines($('ev-canvas'), ts, ys, { xunit: 's', zero: true, vline: ts[ti], colors: ['rgba(125,211,252,0.45)'], lw: 1 });
-  const lay = S.topo.find(t => t.kind === type);
-  if (lay) {
-    const img = await eng.call('topomap', [type, ci, ti]);
-    P.topomap($('topo-canvas'), img.map(v => v * u), lay.grid, lay.pos, lay.radius, { unit: type === 'grad' ? 'fT/cm (RMS)' : unit });
-    $('topo-t').textContent = `${sm.name} · t = ${(ts[ti] * 1000).toFixed(0)} ms`;
-  }
+  return { idx, unit, u, ys: idx.map(c => Array.from(data.subarray(c * sm.nt, (c + 1) * sm.nt), v => v * u)), names: idx.map(c => S.info.channels[c].name) };
 }
-['ev-cond', 'ev-type'].forEach(id => $(id).addEventListener('change', () => drawEvoked(true)));
-$('ev-time').addEventListener('input', () => drawEvoked(false));
-
-// -------------------------------------------------------------------- MRI
-const slices = new Slices($('sl-ax'), $('sl-co'), $('sl-sa'), (l) => { $('sl-label').textContent = S.cmap ? `${S.cmap.labels?.[l] ?? l}` : ''; });
-$('sl-alpha').addEventListener('input', () => { slices.alpha = +$('sl-alpha').value; slices.draw(); });
-const anat3d = new Scene3D($('anat-3d'));
-$('seg-run').onclick = async () => {
-  const b = $('seg-run'); busy(b, true);
-  try {
-    const model = $('seg-model').value;
-    if (model !== 'mindsnap') toast('Atlases need the 104-region DK model (mindsnap); other models give tissue maps only.');
-    $('seg-bar').style.width = '0%';
-    const t0 = performance.now();
-    const r = await job('brainchop ' + model, () => eng.json('segment', [model, $('seg-dev').value], (a, n) => {
-      if (n === -2) { toast(a); return; }
-      $('seg-bar').style.width = `${(100 * a / n).toFixed(0)}%`;
-      $('seg-out').textContent = `layer ${a}/${n} · ${fmtMs(performance.now() - t0)}`;
-    }));
-    S.cmap = r.colormap;
-    $('seg-out').textContent = `segmented on ${r.device === 'webgpu' ? 'WebGPU (' + (r.adapter || 'GPU') + ')' : 'CPU threads'} in ${fmtMs(r.ms)}`;
-    slices.setLabels(await eng.call('labels'), S.cmap);
-    if (model === 'mindsnap') await buildAnatomy();
-    markDone('mri');
-  } finally { busy(b, false); }
-};
-async function buildAnatomy() {
-  $('seg-bar').style.width = '0%';
-  const r = await job('anatomy', () => eng.json('build_anatomy', [+$('src-spacing').value], (s, f) => { $('seg-bar').style.width = `${(100 * f).toFixed(0)}%`; $('anat-out').textContent = s; }));
-  S.atlases = r.atlases;
-  $('anat-out').innerHTML = kv('sources', r.n_src) + kv('pial vertices', r.pial_v.join(' + ')) + kv('BEM vertices', r.skull_v) + kv('built in', fmtMs(r.ms)) +
-    '<br>' + r.timings.map(([n, t]) => `${n} ${fmtMs(t)}`).join(' · ');
-  for (const sel of [$('atlas-sel'), $('cn-atlas')]) sel.innerHTML = r.atlases.map((a, i) => `<option value="${i}">${a.name}</option>`).join('');
-  for (const name of ['lh', 'rh', 'head', 'skull']) {
-    const [pos, nrm, idx] = await Promise.all([eng.call('surface_positions', [name]), eng.call('surface_normals', [name]), eng.call('surface_indices', [name])]);
-    S.surf[name] = { pos, nrm, idx };
-  }
-  for (const h of ['lh', 'rh']) {
-    S.surf[h].conv = convexity(S.surf[h].pos, S.surf[h].idx);
-    S.surf[h].map = await eng.call('pial_to_src', [h === 'lh' ? 0 : 1]);
-  }
-  S.atlasCache = {};
-  await showAtlas(0);
-  anat3d.view('lat-l');
-}
-async function atlasInfo(i) {
-  if (!S.atlasCache[i]) {
-    const a = JSON.parse(await eng.call('atlas', [i]));
-    a.vp = [await eng.call('atlas_vertex_parcels', [i, 0]), await eng.call('atlas_vertex_parcels', [i, 1])];
-    a.centroids = a.centroids.map(p => p.map(x => x * 1000));
-    S.atlasCache[i] = a;
-  }
-  return S.atlasCache[i];
-}
-async function showAtlas(i) {
-  const a = await atlasInfo(i);
-  const grp = new (await import('three')).Group();
-  ['lh', 'rh'].forEach((h, k) => grp.add(meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { colors: atlasColors(S.surf[h].conv, a.vp[k], a.colors) })));
-  anat3d.set('cortex', grp);
-}
-$('atlas-sel').addEventListener('change', () => showAtlas(+$('atlas-sel').value));
-
-// ------------------------------------------------------------------ coreg
-const coreg3d = new Scene3D($('coreg-3d'));
-$('co-run').onclick = async () => {
-  if (!S.surf.head) return toast('Run segmentation/anatomy first', true);
-  const r = await job('coregistration', () => eng.json('coregister'));
-  S.trans = r.trans;
-  $('co-out').textContent = `${r.n_points} digitized points · median distance ${r.median_mm.toFixed(2)} mm · RMS ${r.rms_mm.toFixed(2)} mm · ${fmtMs(r.ms)}`;
-  await showCoreg(); markDone('coreg');
-};
-document.querySelectorAll('[data-n]').forEach(btn => btn.onclick = async () => {
-  if (!S.trans) return;
-  const [ax, sg] = [btn.dataset.n.slice(0, 2), btn.dataset.n[2] === '+' ? 1 : -1];
-  const T = S.trans.map(r => r.slice());
-  let M;
-  if (ax[0] === 't') { M = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]; M['xyz'.indexOf(ax[1])][3] = sg * 0.001; }
-  else {
-    const a = sg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), i = 'xyz'.indexOf(ax[1]);
-    M = i === 0 ? [[1, 0, 0, 0], [0, c, -s, 0], [0, s, c, 0], [0, 0, 0, 1]] : i === 1 ? [[c, 0, s, 0], [0, 1, 0, 0], [-s, 0, c, 0], [0, 0, 0, 1]] : [[c, -s, 0, 0], [s, c, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
-  }
-  S.trans = M.map((r, i) => [0, 1, 2, 3].map(j => r.reduce((acc, _, k) => acc + M[i][k] * T[k][j], 0)));
-  const r = JSON.parse(await eng.call('set_trans', [JSON.stringify(S.trans)]));
-  $('co-out').textContent = `manual adjustment · median distance ${r.median_mm.toFixed(2)} mm`;
-  showCoreg();
+const fButterfly = new Figure($('f-butterfly'), {
+  id: 'butterfly', section: 'evoked', title: 'Evoked response', subtitle: 'butterfly + GFP', zoom: 'xy', height: 330,
+  empty: 'Make epochs in the controls panel to see evoked responses.',
+  ready: () => S.evSummary.length > 0,
+  render(ctx, w, h, f, pal) {
+    const sm = S.evSummary[evCond()], E = evLines(sm), ts = evTimes(sm);
+    const g = sm.gfp[evType()]?.map(v => v * E.u);
+    const hi = E.names.indexOf(bus.get('channel'));
+    f._E = E;
+    return P.lines(ctx, w, h, pal, { xs: ts, ys: E.ys, colors: [pal.trace], lw: 0.9, view: f.view, xlabel: 'time (s)', ylabel: `${evType()} (${E.unit})`, zero: true,
+      fill: g ? { y: g, color: 'rgba(250,70,22,0.30)', base: 0 } : null, hi: hi >= 0 ? hi : null, bands: [{ x0: sm.tmin, x1: 0, color: pal.mode === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.025)' }] });
+  },
+  hover(px, py, f) {
+    const L = f.L, E = f._E; if (!L || !E || px < L.x) return null;
+    const sm = S.evSummary[evCond()], t = L.iX(px), k = evIdx(sm, t), yv = L.iY(py);
+    let best = -1, bd = Infinity; E.ys.forEach((y, c) => { const d = Math.abs(y[k] - yv); if (d < bd) { bd = d; best = c; } });
+    const near = best >= 0 && Math.abs(L.Y(E.ys[best][k]) - py) < 12;
+    return { html: `<b>${(t * 1000).toFixed(1)} ms</b>${near ? `<br>${esc(E.names[best])}: ${P.fmt(E.ys[best][k])} ${E.unit}` : ''}<br>GFP ${P.fmt((sm.gfp[evType()]?.[k] || 0) * E.u)} ${E.unit}`,
+      text: near ? `${E.names[best]} · ${(t * 1000).toFixed(0)} ms\n${P.fmt(E.ys[best][k])} ${E.unit}` : `${(t * 1000).toFixed(0)} ms`,
+      anchor: near ? { space: 'data', x: evTimes(sm)[k], y: E.ys[best][k] } : { space: 'data', x: t, y: yv },
+      onHover: () => { bus.set('hoverTime', t, 'butterfly'); if (near) bus.set('channel', E.names[best], 'butterfly'); } };
+  },
+  leave() { bus.set('hoverTime', null); },
+  click(px, py, hit, f) { if (f.L) bus.set('time', f.L.iX(px), 'butterfly'); },
+  select(r) {
+    if (!r?.x) return inspectSelection(null);
+    const sm = S.evSummary[evCond()], g = sm.gfp[evType()], ts = evTimes(sm), u = (UNIT[evType()] || [1])[0];
+    let pk = 0, pt = 0, sum = 0, n = 0;
+    ts.forEach((t, k) => { if (t >= r.x[0] && t <= r.x[1]) { sum += g[k]; n++; if (g[k] > pk) { pk = g[k]; pt = t; } } });
+    inspectSelection(`window ${(r.x[0] * 1000).toFixed(0)}–${(r.x[1] * 1000).toFixed(0)} ms<br>GFP peak ${P.fmt(pk * u)} at ${(pt * 1000).toFixed(0)} ms · mean ${P.fmt(sum / Math.max(1, n) * u)}`);
+    bus.set('time', pt, 'select');
+  },
+  csv() { const sm = S.evSummary[evCond()], E = evLines(sm), ts = evTimes(sm); return csvRows(['time_s', ...E.names], ts.map((t, k) => [t.toFixed(5), ...E.ys.map(y => y[k].toPrecision(5))])); },
+  json() { const sm = S.evSummary[evCond()]; return { condition: sm.name, nave: sm.nave, tmin: sm.tmin, sfreq: sm.sfreq, type: evType(), unit: (UNIT[evType()] || [1, ''])[1], gfp: sm.gfp }; },
 });
-async function showCoreg() {
-  const THREE = await import('three');
-  const sd = JSON.parse(await eng.call('sensors_and_dig'));
-  const grp = new THREE.Group();
-  grp.add(meshFrom(S.surf.head.pos, S.surf.head.nrm, S.surf.head.idx, { color: 0xe8c4a8, opacity: 0.42 }));
-  ['lh', 'rh'].forEach(h => grp.add(meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { colors: atlasColors(S.surf[h].conv, new Uint32Array(S.surf[h].conv.length), [[200, 200, 200]], 0) })));
-  grp.add(meshFrom(S.surf.skull.pos, S.surf.skull.nrm, S.surf.skull.idx, { color: 0x88ccff, opacity: 0.12 }));
-  const kc = { 1: [1, 0.2, 0.3], 2: [0.2, 1, 0.4], 3: [0.95, 0.85, 0.2], 4: [0.35, 0.75, 1] };
-  grp.add(points(sd.dig.map(d => Object.assign([...d.r], { color: kc[d.kind] || [1, 1, 1] })), 0xffffff, 2.2));
-  grp.add(points(sd.sensors.filter(s => s.kind === 'mag').map(s => Object.assign([...s.r], { color: [0.75, 0.55, 1] })), 0xffffff, 3.2));
-  coreg3d.set('all', grp); coreg3d.view('lat-l', 520);
-}
 
-// ----------------------------------------------------------------- source
-const src3d = new Scene3D($('src-3d'));
-$('src-run').onclick = async () => {
-  if (!S.surf.lh) return toast('Build the anatomy first (step 4)', true);
-  if (!S.trans) { toast('Running automatic coregistration first'); await $('co-run').onclick(); }
-  const b = $('src-run'); busy(b, true);
+let topoBusy = false, topoAgain = false;
+async function loadTopo() {
+  if (topoBusy) { topoAgain = true; return; }
+  const sm = S.evSummary[evCond()]; if (!sm) return;
+  const type = evType(), lay = S.topo.find(t => t.kind === type); if (!lay) return;
+  const t = bus.get('hoverTime') ?? bus.get('time') ?? 0, ti = evIdx(sm, t);
+  const key = `${evCond()}|${type}|${ti}`;
+  if (S.topoCur?.key === key) return;
+  topoBusy = true;
   try {
-    const req = { method: $('src-method').value, snr: +$('src-snr').value, pick_ori: $('src-ori').value, condition: +$('src-cond').value || 0 };
-    const r = await job('inverse ' + req.method, () => eng.json('inverse', [JSON.stringify(req)]));
-    const data = await eng.call('stc');
-    let vmax = 0; for (const v of data) vmax = Math.max(vmax, Math.abs(v));
-    S.stc = { ...r, data, vmax };
-    $('src-out').textContent = `${r.n_src} sources · inverse ${fmtMs(r.make_inverse_ms)} · apply ${fmtMs(r.apply_ms)} · total ${fmtMs(r.ms)}`;
-    $('src-peak').innerHTML = `peak <b>${r.peak.label ?? ''}</b> at ${(r.peak.t * 1000).toFixed(0)} ms, value ${P.fmt(r.peak.value)}`;
-    $('src-time').max = r.nt - 1; $('src-time').value = Math.round((r.peak.t - r.tmin) / r.tstep);
-    if (!S.srcMeshes) {
-      const THREE = await import('three');
-      const grp = new THREE.Group();
-      S.srcMeshes = ['lh', 'rh'].map(h => { const c = new Float32Array(S.surf[h].conv.length * 3); const m = meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { colors: c }); grp.add(m); return m; });
-      src3d.set('cortex', grp); src3d.view(r.peak.pos[0] < 0 ? 'lat-l' : 'lat-r');
-    }
-    paintSource();
-    // region time courses: top DK parcels by peak
-    const tc = await eng.call('stc_parcels', [0]);
-    const a = await atlasInfo(0), n = a.labels.length, nt = r.nt;
-    const peaks = [...Array(n).keys()].map(l => { let m = 0; for (let t = 0; t < nt; t++) m = Math.max(m, Math.abs(tc[l * nt + t])); return [m, l]; }).sort((x, y) => y[0] - x[0]).slice(0, 6);
-    const ts = [...Array(nt).keys()].map(t => r.tmin + t * r.tstep);
-    S.srcTc = { ts, ys: peaks.map(([, l]) => Array.from(tc.subarray(l * nt, (l + 1) * nt))), labels: peaks.map(([, l]) => a.labels[l]), colors: peaks.map(([, l]) => P.css(a.colors[l])) };
-    drawTc(); markDone('source');
-  } finally { busy(b, false); }
-};
-function drawTc() {
-  const t = S.srcTc; if (!t) return;
-  P.lines($('src-tc'), t.ts, t.ys, { xunit: 's', colors: t.colors, legend: t.labels, lw: 1.6, vline: t.ts[+$('src-time').value], zero: true });
+    const img = await eng.call('topomap', [type, evCond(), ti]);
+    const u = (UNIT[type] || [1])[0];
+    S.topoCur = { key, img: img.map(v => v * u), lay, t: evTimes(sm)[ti], unit: type === 'grad' ? 'fT/cm (RMS)' : (UNIT[type] || [1, ''])[1] };
+    fTopo.draw();
+  } finally { topoBusy = false; }
+  if (topoAgain) { topoAgain = false; loadTopo(); }
 }
-function paintSource() {
-  const s = S.stc; if (!s || !S.srcMeshes) return;
-  const t = +$('src-time').value, thr = +$('src-thr').value;
-  ['lh', 'rh'].forEach((h, k) => {
-    const attr = S.srcMeshes[k].geometry.getAttribute('color');
-    sourceColors(attr.array, S.surf[h].conv, S.surf[h].map, s.data, s.nt, t, s.vmax, thr, s.signed);
-    attr.needsUpdate = true;
-  });
-  src3d.dirty = true;
-  $('src-tlabel').textContent = `${((s.tmin + t * s.tstep) * 1000).toFixed(0)} ms`;
-}
-$('src-time').addEventListener('input', () => { paintSource(); drawTc(); });
-$('src-thr').addEventListener('input', paintSource);
-$('src-view').addEventListener('change', () => src3d.view($('src-view').value));
-$('src-play').onclick = () => {
-  if (S.playing) { S.playing = false; $('src-play').textContent = '▶'; return; }
-  S.playing = true; $('src-play').textContent = '⏸';
-  const step = Math.max(1, Math.round(0.004 / (S.stc?.tstep || 0.001)));
-  const tick = () => {
-    if (!S.playing || !S.stc) return;
-    let t = +$('src-time').value + step; if (t >= S.stc.nt) t = 0;
-    $('src-time').value = t; paintSource(); if (t % (step * 6) === 0) drawTc();
-    requestAnimationFrame(tick);
-  };
-  tick();
-};
+const fTopo = new Figure($('f-topo'), {
+  id: 'topomap', section: 'evoked', title: 'Topography', subtitle: '', zoom: 'px', height: 330,
+  empty: 'Topographies follow the evoked time cursor.',
+  ready: () => S.evSummary.length > 0 && S.topo.some(t => t.kind === evType()),
+  render(ctx, w, h, f, pal) {
+    loadTopo();
+    const c = S.topoCur; if (!c) return null;
+    f.host.querySelector('.fig-title small').textContent = `${S.evSummary[evCond()]?.name || ''} · ${(c.t * 1000).toFixed(0)} ms${bus.get('hoverTime') != null ? ' (hover)' : ''}`;
+    const L = P.topomap(ctx, w, h, pal, { grid: c.img, n: c.lay.grid, pos: c.lay.pos, names: c.lay.names, radius: c.lay.radius, unit: c.unit, hi: bus.get('channel') });
+    L.lay = c.lay; return L;
+  },
+  hover(px, py, f) {
+    const L = f.L; if (!L) return null;
+    let best = -1, bd = 12; L.sens.forEach((s, i) => { const d = Math.hypot(s[0] - px, s[1] - py); if (d < bd) { bd = d; best = i; } });
+    if (best < 0) return null;
+    const names = String(L.lay.names[best]).split(/[ ,/]+/);
+    return { html: `<b>${esc(names.join(' · '))}</b>`, text: names[0], anchor: { space: 'px', x: L.sens[best][0], y: L.sens[best][1] }, onHover: () => bus.set('channel', names[0], 'topo') };
+  },
+  csv() { const c = S.topoCur; if (!c) return null; const n = c.lay.grid, rows = []; for (let r = 0; r < n; r++) rows.push([...c.img.slice(r * n, (r + 1) * n)].map(v => isFinite(v) ? v.toPrecision(5) : '')); return csvRows([...Array(n).keys()].map(i => 'col' + i), rows); },
+  json() { const c = S.topoCur; return c ? { time_s: c.t, unit: c.unit, grid_n: c.lay.grid, note: 'row 0 = posterior' } : null; },
+});
 
-// ----------------------------------------------------------- connectivity
-const cn3d = new Scene3D($('cn-3d'));
-$('cn-run').onclick = async () => {
-  if (!S.surf.lh) return toast('Build the anatomy first (step 4)', true);
-  if (!S.trans) { toast('Running automatic coregistration first'); await $('co-run').onclick(); }
-  const b = $('cn-run'); busy(b, true);
-  try {
-    const [fmin, fmax] = $('cn-band').value.split(',').map(Number);
-    const req = { atlas: +$('cn-atlas').value, method: $('cn-method').value, fmin, fmax, source: $('cn-src').value, density: +$('cn-dens').value,
-      tmin: 0, tmax: Math.min(S.info.duration, 300), sliding_win: $('cn-slide').checked ? 20 : null, sliding_step: 5 };
-    const r = await job(`connectivity ${req.method}`, () => eng.json('connectivity', [JSON.stringify(req)]));
-    S.conn = { ...r, req };
-    const a = await atlasInfo(req.atlas);
-    $('cn-out').textContent = `${r.n} regions · ${r.n_segments} ${r.source === 'raw' ? 'segments' : 'epochs'} · label time courses ${fmtMs(r.ms.label_ts)} · ${req.method} ${fmtMs(r.ms.connectivity)} · graph ${fmtMs(r.ms.graph)}`;
-    P.matrix($('cn-mat'), r.matrix, r.n, r.colors, { directed: r.directed });
-    P.chord($('cn-chord'), r.matrix, r.n, r.labels, r.colors, a.hemi, { directed: r.directed });
-    const THREE = await import('three');
-    const grp = new THREE.Group();
-    ['lh', 'rh'].forEach(h => grp.add(meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { color: 0x9fb4d8, opacity: 0.10 })));
-    grp.add(connectome(a.centroids, r.matrix, r.n, r.colors, r.graph.strength, Math.max(30, Math.round(r.n * 1.2)), r.directed));
-    cn3d.set('net', grp); cn3d.view('top', 400);
-    const g = r.graph, order = [...Array(r.n).keys()].sort((x, y) => g.strength[y] - g.strength[x]).slice(0, 15);
-    const nComm = Math.max(...g.communities) + 1;
-    $('cn-graph').innerHTML = `<p>${kv('global efficiency', g.global_efficiency.toFixed(3))}${kv('char. path length', g.char_path_length.toFixed(3))}${kv('modularity Q', g.modularity.toFixed(3))}${kv('communities', nComm)}${kv('density', g.density)}</p>
-      <table><tr><th>hub region</th><th>strength</th><th>betweenness</th><th>clustering</th><th>module</th></tr>${order.map(i => `<tr><td><span style="color:${P.css(r.colors[i])}">■</span> ${r.labels[i]}</td><td class="num">${g.strength[i].toFixed(2)}</td><td class="num">${g.betweenness[i].toFixed(3)}</td><td class="num">${g.clustering[i].toFixed(3)}</td><td class="num">${g.communities[i]}</td></tr>`).join('')}</table>`;
-    if (r.sliding && r.sliding.times) P.lines($('cn-dyn'), r.sliding.times, [r.sliding.mean], { xunit: 's', colors: ['#38bdf8'], lw: 2 });
-    else P.setup($('cn-dyn')).ctx.fillText('Enable "sliding window" with continuous data to see connectivity dynamics.', 16, 24);
-    markDone('conn');
-  } finally { busy(b, false); }
-};
+// topomap series at GFP peaks
+async function loadSeries() {
+  const sm = S.evSummary[evCond()], type = evType(), lay = S.topo.find(t => t.kind === type);
+  if (!sm || !lay) return;
+  const key = `${evCond()}|${type}`;
+  if (S.topoSeries?.key === key || S.topoSeries?.loading) return;
+  S.topoSeries = { key, loading: true };
+  const g = sm.gfp[type] || [], ts = evTimes(sm);
+  const peaks = [];
+  for (let k = 2; k < g.length - 2; k++) if (ts[k] > 0 && g[k] >= g[k - 1] && g[k] >= g[k + 1] && g[k] >= g[k - 2] && g[k] >= g[k + 2]) peaks.push([g[k], k]);
+  peaks.sort((a, b) => b[0] - a[0]);
+  let ks = peaks.slice(0, 6).map(p => p[1]).sort((a, b) => a - b);
+  if (ks.length < 4) ks = [...Array(6).keys()].map(i => Math.round((i + 0.5) / 6 * (sm.nt - 1)));
+  const u = (UNIT[type] || [1])[0];
+  const imgs = [];
+  for (const k of ks) imgs.push((await eng.call('topomap', [type, evCond(), k])).map(v => v * u));
+  let vmax = 0; for (const im of imgs) for (const v of im) if (isFinite(v)) vmax = Math.max(vmax, Math.abs(v));
+  S.topoSeries = { key, ks, ts: ks.map(k => ts[k]), imgs, lay, vmax, unit: (UNIT[type] || [1, ''])[1] };
+  fSeries.draw();
+}
+const fSeries = new Figure($('f-toposeries'), {
+  id: 'topo-series', section: 'evoked', title: 'Topographic sequence', subtitle: 'at global-field-power peaks, shared scale · click to jump', zoom: 'px', height: 190,
+  empty: '',
+  ready: () => S.evSummary.length > 0 && S.topo.some(t => t.kind === evType()),
+  render(ctx, w, h, f, pal) {
+    loadSeries();
+    const s = S.topoSeries; if (!s?.imgs) return null;
+    const n = s.imgs.length, cw = w / n, items = [];
+    s.imgs.forEach((im, i) => {
+      ctx.save(); ctx.translate(i * cw, 0);
+      P.topomap(ctx, cw, h - 22, pal, { grid: im, n: s.lay.grid, radius: s.lay.radius, small: true, vmax: s.vmax });
+      ctx.fillStyle = pal.fg; ctx.font = `600 11px ${pal.font}`; ctx.textAlign = 'center'; ctx.fillText(`${(s.ts[i] * 1000).toFixed(0)} ms`, cw / 2, h - 6);
+      ctx.restore(); items.push(i * cw);
+    });
+    ctx.fillStyle = pal.dim; ctx.font = `10px ${pal.font}`; ctx.textAlign = 'right'; ctx.fillText(`±${P.fmt(s.vmax)} ${s.unit}`, w - 6, 12);
+    return { kind: 'series', cw, n };
+  },
+  hover(px, py, f) { const s = S.topoSeries, L = f.L; if (!L || !s?.ts) return null; const i = Math.min(L.n - 1, Math.floor(px / L.cw)); return { html: `<b>${(s.ts[i] * 1000).toFixed(0)} ms</b>`, text: `${(s.ts[i] * 1000).toFixed(0)} ms`, anchor: { space: 'px', x: (i + 0.5) * L.cw, y: 20 } }; },
+  click(px, py, hit, f) { const s = S.topoSeries; if (!s?.ts || !f.L) return; bus.set('time', s.ts[Math.min(f.L.n - 1, Math.floor(px / f.L.cw))], 'series'); },
+  csv() { const s = S.topoSeries; return s?.ts ? csvRows(['time_s'], s.ts.map(t => [t])) : null; },
+});
 
-// ----------------------------------------------------------------- report
-function renderReport() {
-  $('rep-table').innerHTML = `<table><tr><th>step</th><th>time</th><th>at</th></tr>${S.log.map(j => `<tr><td>${j.name}</td><td class="num">${fmtMs(j.ms)}</td><td class="note">${j.at.slice(11, 19)}</td></tr>`).join('')}</table>`;
+const fGfp = new Figure($('f-gfp'), {
+  id: 'gfp', section: 'evoked', title: 'Global field power', subtitle: 'all conditions', zoom: 'x',
+  empty: '',
+  ready: () => S.evSummary.length > 0,
+  render(ctx, w, h, f, pal) {
+    const type = evType(), u = (UNIT[type] || [1])[0];
+    const sm0 = S.evSummary[0], ts = evTimes(sm0);
+    const ys = S.evSummary.map(sm => (sm.gfp[type] || []).map(v => v * u));
+    return P.lines(ctx, w, h, pal, { xs: ts, ys, legend: S.evSummary.map(s => `${s.name} (n=${s.nave})`), lw: 1.8, view: f.view, xlabel: 'time (s)', ylabel: `GFP (${(UNIT[type] || [1, ''])[1]})`, hi: evCond() });
+  },
+  hover(px, py, f) { const L = f.L; if (!L) return null; const t = L.iX(px), sm = S.evSummary[0], k = evIdx(sm, t), u = (UNIT[evType()] || [1])[0]; return { html: `<b>${(t * 1000).toFixed(1)} ms</b><br>` + S.evSummary.map(s => `${esc(s.name)}: ${P.fmt((s.gfp[evType()]?.[k] || 0) * u)}`).join('<br>'), anchor: { space: 'data', x: t, y: (S.evSummary[evCond()].gfp[evType()]?.[k] || 0) * u }, onHover: () => bus.set('hoverTime', t, 'gfp') }; },
+  leave() { bus.set('hoverTime', null); },
+  click(px, py, hit, f) { if (f.L) bus.set('time', f.L.iX(px), 'gfp'); },
+  csv() { const type = evType(), ts = evTimes(S.evSummary[0]); return csvRows(['time_s', ...S.evSummary.map(s => s.name)], ts.map((t, k) => [t.toFixed(5), ...S.evSummary.map(s => s.gfp[type]?.[k])])); },
+});
+
+bus.on('time', (t) => {
+  for (const f of [fButterfly, fGfp]) { f.markers.t = t == null ? null : { x: t }; f.drawOverlay(); }
+  S.topoCur = null; fTopo.redraw(); plEv.sync();
+});
+bus.on('hoverTime', (t) => {
+  for (const f of [fButterfly, fGfp]) { f.markers.hover = t == null ? null : { x: t }; f.drawOverlay(); }
+  fTopo.redraw();
+});
+const plEv = new Player($('pl-evoked'), {
+  get: () => bus.get('time'),
+  set: (v) => bus.set('time', v, 'player'),
+  range: () => { const sm = S.evSummary[evCond()]; return sm ? [sm.tmin, sm.tmin + (sm.nt - 1) / sm.sfreq] : null; },
+  rate: 1, speed: 0.1, speeds: [0.02, 0.05, 0.1, 0.25, 0.5, 1],
+  label: (v) => `${(v * 1000).toFixed(0)} ms`,
+});
+
+// ============================================================ report log
+function renderLogTable() {
+  $('rep-table').innerHTML = table(['step', 'time', 'at'], S.log.map(j => [esc(j.name), fmtMs(j.ms), j.at.slice(11, 19)]), { num: [1] });
 }
-function download(name, data, type) {
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; a.click();
-}
-$('rep-json').onclick = () => download('fixelmeg-session.json', JSON.stringify({ file: S.fileName, log: S.log, trans: S.trans, conditions: S.conds,
-  connectivity: S.conn && { method: S.conn.req, labels: S.conn.labels, matrix: Array.from(S.conn.matrix), graph: S.conn.graph } }, null, 1), 'application/json');
-$('rep-csv').onclick = () => {
-  if (!S.conn) return toast('Compute connectivity first', true);
-  const { n, labels, matrix } = S.conn;
-  download(`connectivity-${S.conn.req.method}.csv`, ',' + labels.join(',') + '\n' + labels.map((l, i) => l + ',' + Array.from(matrix.slice(i * n, (i + 1) * n)).map(v => v.toPrecision(6)).join(',')).join('\n'), 'text/csv');
+onLog(renderLogTable);
+
+// ============================================================ wiring
+export const sections = {
+  fRaw, fSensors, fPsd, fPsd2, fIca, fButterfly, fTopo, fSeries, fGfp, plEv, plRaw, conditions, evTimes, evIdx, evCond, evType, UNIT,
 };
-$('rep-png').onclick = () => {
-  const v = document.querySelector('.view.active .view3d');
-  const sc = [anat3d, coreg3d, src3d, cn3d].find(s => s.el === v) || src3d;
-  const a = document.createElement('a'); a.href = sc.png(); a.download = 'fixelmeg-3d.png'; a.click();
-};
-window.fixelmeg = { S, eng };
+A.init({ showView, inspectHover, inspectSelection });
+IN.init({ onRecordingLoaded, renderEvents, setDataset });
+SES.init({ showView, onRecordingLoaded });
+EX.init({ showView });
+REP.init({});
+$('btn-report').onclick = () => { showView('report'); REP.build(); };
+$('exp-report').onclick = () => { showView('report'); REP.build(); };
+$('modal-x').onclick = closeModal;
+$('modal').addEventListener('click', (e) => { if (e.target === $('modal')) closeModal(); });
+
+// typeset formulas once KaTeX has loaded
+const tryTypeset = () => window.katex ? typeset(document) : setTimeout(tryTypeset, 60);
+tryTypeset();
+showView('data');
+window.fixelmeg = { S, eng, bus, figures };

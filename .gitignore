@@ -4,3 +4,4 @@ web/dist/
 web/pkg/
 *.bin.tmp
 *.whl
+web/pkg-report/

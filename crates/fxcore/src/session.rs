@@ -82,6 +82,9 @@ pub struct Session {
     pub topos: Vec<(String, Topo)>,
     pub last_conn: Option<(ConnMatrix, usize)>,
     pub dk_colors: Vec<[u8; 3]>,
+    pub dicom: Option<crate::dicom::DicomSet>,
+    pub native_affine: Option<[[f64; 4]; 4]>,
+    pub ggseg_cache: Vec<(usize, Value)>,
 }
 
 #[derive(Deserialize, Default)]
@@ -199,9 +202,38 @@ impl Session {
         let data = raw.read_all(0, raw.n_times);
         let t1 = now_ms();
         let info = raw.info.clone();
+        let mut out = self.install_raw(info, data, raw.first_samp, raw.n_times, None)?;
+        out["read_ms"] = json!(t1 - t0);
+        out["total_ms"] = json!(now_ms() - t0);
+        out["format"] = json!("FIF");
+        Ok(out)
+    }
+
+    /// Load a MATLAB recording (FieldTrip / EEGLAB / Brainstorm / plain matrix).
+    pub fn load_mat(&mut self, buf: &[u8]) -> Res<Value> {
+        let t0 = now_ms();
+        let rec = crate::mat::import(buf)?;
+        let t1 = now_ms();
+        let ev = if rec.events.is_empty() { None } else { Some(rec.events.clone()) };
+        let mut out = self.install_raw(rec.info, rec.data, 0, rec.n_times, ev)?;
+        out["read_ms"] = json!(t1 - t0);
+        out["total_ms"] = json!(now_ms() - t0);
+        out["format"] = json!(rec.format);
+        out["notes"] = json!(rec.notes);
+        Ok(out)
+    }
+
+    /// Install a continuous recording (any source) and reset downstream state.
+    pub fn install_raw(&mut self, info: MeasInfo, data: Vec<f32>, first_samp: i64, n_times: usize, events: Option<Vec<[i64; 3]>>) -> Res<Value> {
+        if info.chs.is_empty() || n_times == 0 {
+            return Err("the recording has no channels or no samples".into());
+        }
+        if data.len() != info.chs.len() * n_times {
+            return Err("data size does not match channels x samples".into());
+        }
         self.sfreq = info.sfreq;
-        self.first_samp = raw.first_samp;
-        self.n_times = raw.n_times;
+        self.first_samp = first_samp;
+        self.n_times = n_times;
         self.n_ch = info.chs.len();
         self.data = data;
         self.meg_picks = info
@@ -215,6 +247,8 @@ impl Session {
         let n_ssp = self.apply_ssp();
         self.filter_desc = String::new();
         self.ica = None;
+        self.ica_scores = None;
+        self.ica_applied.clear();
         self.events.clear();
         self.epochs.clear();
         self.evokeds.clear();
@@ -222,18 +256,29 @@ impl Session {
         self.gain = None;
         self.inv = None;
         self.stc = None;
+        self.last_conn = None;
         self.build_topos();
-        let ev = self.find_events(None);
+        let ev = match events {
+            Some(e) => {
+                let pairs: Vec<(i64, i64)> = e.iter().map(|x| (x[0] + first_samp, x[2])).collect();
+                let mut v = self.set_events(pairs);
+                v["channel"] = json!("file");
+                v
+            }
+            None => self.find_events(None),
+        };
+        let has_geo = self.meg_picks.iter().any(|&c| { let l = self.info.as_ref().unwrap().chs[c].loc; l[0] != 0.0 || l[1] != 0.0 || l[2] != 0.0 });
         Ok(json!({
             "sfreq": self.sfreq, "n_times": self.n_times, "duration": self.n_times as f64 / self.sfreq,
             "n_channels": self.n_ch, "first_samp": self.first_samp,
             "channels": self.channels(), "n_dig": self.info()?.dig.len(),
             "has_dev_head": self.info()?.dev_head_t.is_some(),
+            "has_sensor_geometry": has_geo,
             "lowpass": self.info()?.lowpass, "highpass": self.info()?.highpass, "line_freq": self.info()?.line_freq,
             "projs": self.info()?.projs.iter().map(|p| p.desc.clone()).collect::<Vec<_>>(),
             "bads": self.info()?.bads.clone(),
             "events": ev,
-            "read_ms": t1 - t0, "total_ms": now_ms() - t0, "ssp_applied": n_ssp,
+            "ssp_applied": n_ssp,
             "n_meg": self.meg_picks.len(),
         }))
     }
@@ -631,12 +676,56 @@ impl Session {
     pub fn load_mri(&mut self, buf: &[u8]) -> Res<Value> {
         let t0 = now_ms();
         let vol = nifti::read_volume(buf)?;
+        let mut out = self.install_volume(vol)?;
+        out["ms"] = json!(now_ms() - t0);
+        out["format"] = json!("NIfTI/MGZ");
+        Ok(out)
+    }
+
+    /// Start collecting DICOM files for a volume.
+    pub fn dicom_begin(&mut self) {
+        self.dicom = Some(crate::dicom::DicomSet::default());
+    }
+    pub fn dicom_add(&mut self, name: &str, buf: &[u8]) -> Res<usize> {
+        let d = self.dicom.get_or_insert_with(Default::default);
+        d.add(name, buf);
+        Ok(d.frames.len())
+    }
+    pub fn dicom_series(&self) -> Value {
+        match &self.dicom {
+            Some(d) => json!({"series": d.series(), "best": d.best_series(), "errors": d.errors}),
+            None => json!({"series": [], "best": null, "errors": []}),
+        }
+    }
+    /// Assemble the chosen series (or the most T1-like one) and conform it.
+    pub fn dicom_finish(&mut self, uid: Option<&str>) -> Res<Value> {
+        let t0 = now_ms();
+        let d = self.dicom.take().ok_or("no DICOM files added")?;
+        let uid = uid.map(|s| s.to_string()).or_else(|| d.best_series()).ok_or_else(|| {
+            format!("no readable DICOM images{}", if d.errors.is_empty() { String::new() } else { format!(": {}", d.errors.join("; ")) })
+        })?;
+        let info = d.series().into_iter().find(|s| s.uid == uid);
+        let vol = d.volume(&uid)?;
+        let mut out = self.install_volume(vol)?;
+        out["ms"] = json!(now_ms() - t0);
+        out["format"] = json!("DICOM");
+        out["series"] = json!(info);
+        out["n_errors"] = json!(d.errors.len());
+        Ok(out)
+    }
+
+    fn install_volume(&mut self, vol: nifti::Volume) -> Res<Value> {
+        if vol.dims.iter().any(|&d| d < 8) {
+            return Err(format!("volume too small: {:?}", vol.dims));
+        }
         let c = conform::conform(&vol);
-        let out = json!({"dims_in": vol.dims, "pixdim": vol.pixdim, "ms": now_ms() - t0});
+        let out = json!({"dims_in": vol.dims, "pixdim": vol.pixdim});
+        self.native_affine = Some(vol.affine);
         self.conformed = Some(c);
         self.labels = None;
         self.anat = None;
         self.atlases.clear();
+        self.ggseg_cache.clear();
         self.gain = None;
         self.inv = None;
         Ok(out)
@@ -732,6 +821,53 @@ impl Session {
 
     pub fn pial_to_src(&self, h: usize) -> Res<Vec<u32>> {
         Ok(self.anat.as_ref().ok_or("no anatomy")?.pial_to_src[h].clone())
+    }
+
+    /// ggseg-style lateral/medial vector schematics for atlas i (cached).
+    pub fn ggseg(&mut self, i: usize) -> Res<Value> {
+        if let Some((_, v)) = self.ggseg_cache.iter().find(|(k, _)| *k == i) {
+            return Ok(v.clone());
+        }
+        let t0 = now_ms();
+        let n = self.atlases.get(i).ok_or("no atlas")?.labels.len();
+        let vl = [self.atlas_vertex_parcels(i, 0)?, self.atlas_vertex_parcels(i, 1)?];
+        let an = self.anat.as_ref().ok_or("no anatomy")?;
+        let views = crate::ggseg::build([(&an.pial[0].rr, &an.pial[0].tris), (&an.pial[1].rr, &an.pial[1].tris)], [&vl[0], &vl[1]], n, 2.0);
+        let v = json!({"atlas": i, "views": views, "ms": now_ms() - t0});
+        self.ggseg_cache.push((i, v.clone()));
+        Ok(v)
+    }
+
+    /// Head->MRI transform from anatomical landmarks given in native T1 voxel
+    /// coordinates (BIDS T1w.json AnatomicalLandmarkCoordinates) matched to the
+    /// digitized fiducials of the MEG file.
+    pub fn trans_from_landmarks(&mut self, lm: &Value) -> Res<Value> {
+        let aff = self.native_affine.ok_or("load the MRI first")?;
+        let conf = self.conformed.as_ref().ok_or("load the MRI first")?.affine;
+        let cinv = crate::geom::invert4(&conf);
+        let info = self.info()?;
+        let mut src = vec![];
+        let mut dst = vec![];
+        for (names, ident) in [(["LPA", "lpa"], 1), (["NAS", "Nasion"], 2), (["RPA", "rpa"], 3)] {
+            let v = names.iter().find_map(|n| lm.get(*n)).and_then(|v| v.as_array()).ok_or(format!("landmark {} missing", names[0]))?;
+            let p: Vec<f64> = v.iter().filter_map(|x| x.as_f64()).collect();
+            if p.len() != 3 {
+                return Err("landmarks must be [i, j, k] voxel coordinates".into());
+            }
+            let ras = apply4(&aff, [p[0], p[1], p[2]]);
+            let cv = apply4(&cinv, ras);
+            dst.push(crate::mri::vox2tkr(cv));
+            let d = info.dig.iter().find(|d| d.kind == fif::FIFFV_POINT_CARDINAL && d.ident == ident).ok_or("the MEG file has no digitized fiducials")?;
+            src.push(scale(d.r, 1e3));
+        }
+        let m = rigid_fit(&src, &dst);
+        let err: Vec<f64> = (0..3).map(|k| norm(sub(apply4(&m, src[k]), dst[k]))).collect();
+        let mut mm = m;
+        for r in 0..3 {
+            mm[r][3] *= 1e-3; // translation in metres for the head->MRI transform
+        }
+        let r = self.set_trans(mm)?;
+        Ok(json!({"trans": mm, "fiducial_error_mm": err, "median_mm": r["median_mm"]}))
     }
 
     // ------------------------------------------------------------- coreg
@@ -1102,4 +1238,33 @@ fn apply_rows(data: &mut [f32], nt: usize, rows: &[usize], f: &signal::FirFilter
             data[r * nt..(r + 1) * nt].copy_from_slice(&sub[k * nt..(k + 1) * nt]);
         }
     }
+}
+
+fn apply4(m: &[[f64; 4]; 4], p: V3) -> V3 {
+    [
+        m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2] + m[0][3],
+        m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2] + m[1][3],
+        m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + m[2][3],
+    ]
+}
+
+/// Least-squares rigid transform (Kabsch) mapping src points onto dst.
+fn rigid_fit(src: &[V3], dst: &[V3]) -> [[f64; 4]; 4] {
+    use nalgebra::{Matrix3, Vector3};
+    let n = src.len() as f64;
+    let cs = src.iter().fold(Vector3::zeros(), |a, p| a + Vector3::new(p[0], p[1], p[2])) / n;
+    let cd = dst.iter().fold(Vector3::zeros(), |a, p| a + Vector3::new(p[0], p[1], p[2])) / n;
+    let mut h = Matrix3::zeros();
+    for (s, d) in src.iter().zip(dst) {
+        h += (Vector3::new(s[0], s[1], s[2]) - cs) * (Vector3::new(d[0], d[1], d[2]) - cd).transpose();
+    }
+    let svd = h.svd(true, true);
+    let (u, vt) = (svd.u.unwrap(), svd.v_t.unwrap());
+    let mut d = Matrix3::identity();
+    if (vt.transpose() * u.transpose()).determinant() < 0.0 {
+        d[(2, 2)] = -1.0;
+    }
+    let r = vt.transpose() * d * u.transpose();
+    let t = cd - r * cs;
+    [[r[(0, 0)], r[(0, 1)], r[(0, 2)], t[0]], [r[(1, 0)], r[(1, 1)], r[(1, 2)], t[1]], [r[(2, 0)], r[(2, 1)], r[(2, 2)], t[2]], [0.0, 0.0, 0.0, 1.0]]
 }

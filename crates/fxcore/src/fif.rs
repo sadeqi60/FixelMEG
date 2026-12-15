@@ -79,6 +79,7 @@ pub const FIFFV_MISC_CH: i32 = 502;
 pub const FIFFV_REF_MEG_CH: i32 = 301;
 
 pub const FIFF_UNIT_T: i32 = 112;
+pub const FIFF_UNIT_V: i32 = 107;
 pub const FIFF_UNIT_T_M: i32 = 201;
 
 pub const FIFFV_COORD_DEVICE: i32 = 1;
