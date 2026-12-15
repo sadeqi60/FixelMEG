@@ -365,6 +365,17 @@ fn main() {
             std::fs::write("/tmp/work/eeg_names.json", serde_json::json!(names).to_string()).unwrap();
             eprintln!("reference {}", ss.set_reference("average", &[]).unwrap());
         }
+        "sleepdet" => {
+            // args: data.bin(f64 µV) sf out.json — spindles + slow waves (YASA validation)
+            let x = read_f64(&args[2]);
+            let sf: f64 = args[3].parse().unwrap();
+            let t0 = std::time::Instant::now();
+            let sp = fxcore::sleep::spindles_detect(&x, sf, None, &Default::default());
+            let t1 = t0.elapsed();
+            let sw = fxcore::sleep::sw_detect(&x, sf, None, &Default::default());
+            eprintln!("spindles {} in {:?}, slow waves {} in {:?}", sp.len(), t1, sw.len(), t0.elapsed() - t1);
+            std::fs::write(&args[4], serde_json::json!({"spindles": sp, "sw": sw}).to_string()).unwrap();
+        }
         "e2e" => {
             // args: raw.fif t1.nii labels.nii(conformed, optional '-') model.bin
             use fxcore::session::*;
@@ -595,4 +606,8 @@ fn main() {
         }
         _ => panic!("unknown command"),
     }
+}
+
+fn read_f64(p: &str) -> Vec<f64> {
+    std::fs::read(p).unwrap().chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect()
 }

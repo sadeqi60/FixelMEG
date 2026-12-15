@@ -90,14 +90,20 @@ pub struct FirFilter {
 /// Design an MNE-default FIR filter (zero-phase, hamming window, firwin design,
 /// "auto" transition bandwidths and length).
 pub fn design_filter(sfreq: f64, l_freq: Option<f64>, h_freq: Option<f64>) -> Option<FirFilter> {
+    design_filter_tb(sfreq, l_freq, h_freq, None, None)
+}
+
+/// As `design_filter`, with explicit transition bandwidths (MNE
+/// `l_trans_bandwidth` / `h_trans_bandwidth`; None = "auto").
+pub fn design_filter_tb(sfreq: f64, l_freq: Option<f64>, h_freq: Option<f64>, l_tb: Option<f64>, h_tb: Option<f64>) -> Option<FirFilter> {
     let nyq = sfreq / 2.0;
     let l_freq = l_freq.filter(|&f| f > 0.0);
     let h_freq = h_freq.filter(|&f| f < nyq);
     if l_freq.is_none() && h_freq.is_none() {
         return None;
     }
-    let l_trans = l_freq.map(|l| (0.25 * l).max(2.0).min(l));
-    let h_trans = h_freq.map(|h| (0.25 * h).max(2.0).min(nyq - h));
+    let l_trans = l_freq.map(|l| l_tb.unwrap_or((0.25 * l).max(2.0)).min(l));
+    let h_trans = h_freq.map(|h| h_tb.unwrap_or((0.25 * h).max(2.0)).min(nyq - h));
     let min_trans = l_trans.unwrap_or(f64::INFINITY).min(h_trans.unwrap_or(f64::INFINITY));
     let mut n = (LENGTH_FACTOR_HAMMING / min_trans * sfreq).ceil() as usize;
     n += (n - 1) % 2;
@@ -215,6 +221,50 @@ pub fn apply_fir_zero_phase(data: &mut [f32], n_times: usize, filt: &FirFilter) 
             row[k] = (buf[n_edge + k + delay].re * scale) as f32;
         }
     });
+}
+
+/// Zero-phase FIR filtering of one f64 signal (same edge handling as
+/// `apply_fir_zero_phase`: odd reflection by the filter length).
+pub fn fir_zero_phase_f64(row: &mut [f64], filt: &FirFilter) {
+    let n_times = row.len();
+    if n_times == 0 {
+        return;
+    }
+    let h = &filt.h;
+    let nh = h.len();
+    let n_edge = nh.min(n_times).saturating_sub(1);
+    let padded = n_times + 2 * n_edge;
+    let n_fft = next_fast_len(padded + nh - 1);
+    let mut planner = FftPlanner::<f64>::new();
+    let fwd = planner.plan_fft_forward(n_fft);
+    let inv = planner.plan_fft_inverse(n_fft);
+    let mut hf: Vec<Complex64> = vec![Complex64::new(0.0, 0.0); n_fft];
+    for (i, v) in h.iter().enumerate() {
+        hf[i].re = *v;
+    }
+    fwd.process(&mut hf);
+    let delay = (nh - 1) / 2;
+    let mut buf = vec![Complex64::new(0.0, 0.0); n_fft];
+    let (x0, x1) = (row[0], row[n_times - 1]);
+    for k in 0..n_edge {
+        buf[k].re = 2.0 * x0 - row[(n_edge - k).min(n_times - 1)];
+    }
+    for k in 0..n_times {
+        buf[n_edge + k].re = row[k];
+    }
+    for k in 0..n_edge {
+        let src = (n_times as isize - 2 - k as isize).max(0) as usize;
+        buf[n_edge + n_times + k].re = 2.0 * x1 - row[src];
+    }
+    fwd.process(&mut buf);
+    for (b, hh) in buf.iter_mut().zip(hf.iter()) {
+        *b *= hh;
+    }
+    inv.process(&mut buf);
+    let scale = 1.0 / n_fft as f64;
+    for k in 0..n_times {
+        row[k] = buf[n_edge + k + delay].re * scale;
+    }
 }
 
 pub fn next_fast_len(n: usize) -> usize {

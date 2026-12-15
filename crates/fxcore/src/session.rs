@@ -101,6 +101,10 @@ pub struct Session {
     pub eeg_ref: String,
     /// icosphere grade of the 3-layer EEG BEM (0 = default 3)
     pub eeg_bem_grade: usize,
+    /// EDF+ annotations (onset s, duration s, text)
+    pub annotations: Vec<(f64, f64, String)>,
+    /// loaded hypnogram: (epoch length s, stage code per epoch)
+    pub hypnogram: Option<(f64, Vec<i8>)>,
 }
 
 /// A cropped u16 volume in conformed space.
@@ -345,6 +349,7 @@ impl Session {
         let t0 = now_ms();
         let (rec, ann) = crate::eegio::read_edf(buf)?;
         let mut out = self.load_recording(rec, t0)?;
+        self.annotations = ann.iter().map(|a| (a.onset, a.duration, a.desc.clone())).collect();
         out["annotations"] = json!(ann.iter().take(5000).map(|a| json!({"onset": a.onset, "duration": a.duration, "description": a.desc})).collect::<Vec<_>>());
         Ok(out)
     }
@@ -374,6 +379,8 @@ impl Session {
         self.data = data;
         self.info = Some(info);
         self.eeg_ref.clear();
+        self.annotations.clear();
+        self.hypnogram = None;
         self.compute_picks();
         let n_ssp = self.apply_ssp();
         self.filter_desc = String::new();

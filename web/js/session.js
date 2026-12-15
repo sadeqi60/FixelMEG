@@ -3,6 +3,7 @@
 // zoom and annotations, linked selections, key results, and (optionally) the
 // brainchop segmentation so restoring skips the slowest step. Input data files
 // are referenced by name and size and re-selected on restore (they can be GBs).
+import * as SLP from './sleep.js';
 import * as EEG from './eeg.js';
 import { $, S, eng, toast, esc, modal, closeModal, job } from './core.js';
 import { bus, figures, download } from './fig.js';
@@ -133,6 +134,10 @@ async function restore(ses, req, got) {
             const companions = req.map((x, i) => x.op === R[k] && x.companion ? got.get(i) : null).filter(Boolean);
             await IN.loadMegFile(f, { noRecord: true, keepRecipe: true, companions }); haveMeg = true; break;
           }
+          case 'evoked_difference': if (haveMeg && S.conds.length) await APP.runDifference(p.a, p.b); break;
+          case 'erp': if (haveMeg && S.conds.length) await APP.runErp(p); break;
+          case 'sleep_hypnogram': if (haveMeg) { const blob = new Blob([p.hypnogram.map(c => ['W', 'N1', 'N2', 'N3', 'R'][c] ?? '?').join('\n')]); await SLP.loadHypnogram(new File([blob], p.file?.name || 'hypnogram.txt'), { noRecord: true }); } break;
+          case 'sleep': if (haveMeg) await SLP.runSleep(p.req); break;
           case 'set_montage': if (haveMeg) await EEG.applyMontage(p.name, p.custom, { noRecord: true }); break;
           case 'set_reference': if (haveMeg) await EEG.applyReference(p.kind, p.chans, { noRecord: true }); break;
           case 'set_modality': if (haveMeg) await EEG.setModality(p.modality, { noRecord: true }); break;

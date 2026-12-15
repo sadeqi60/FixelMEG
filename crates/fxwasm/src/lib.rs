@@ -65,6 +65,20 @@ impl Engine {
     pub fn load_set(&mut self, set: &[u8], fdt: Option<Vec<u8>>) -> Result<String, JsValue> {
         self.s.load_set(set, fdt.as_deref()).map(js).map_err(jerr)
     }
+    pub fn sleep_load_hypnogram(&mut self, buf: &[u8], epoch: f64) -> Result<String, JsValue> {
+        self.s.sleep_load_hypnogram(buf, epoch).map(js).map_err(jerr)
+    }
+    pub fn sleep_analyze(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_sleep::SleepRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.sleep_analyze(&r).map(js).map_err(jerr)
+    }
+    pub fn erp_measures(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_eeg::ErpRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.erp_measures(&r).map(js).map_err(jerr)
+    }
+    pub fn evoked_difference(&mut self, a: usize, b: usize) -> Result<String, JsValue> {
+        self.s.evoked_difference(a, b).map(js).map_err(jerr)
+    }
     pub fn montage_list(&self) -> String {
         fxcore::session::Session::montage_list().to_string()
     }

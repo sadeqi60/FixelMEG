@@ -149,6 +149,7 @@ main { grid-area: main; overflow: auto; padding: 12px 16px 12px; min-width: 0; m
 #view-coreg .dash { grid-template: "c3 tab" 1fr / 2.2fr 1fr; }
 #view-source .dash { grid-template: "pl pl pl pl" auto "s3 s3 tc roi" 1fr "s3 s3 gs sp" 1fr "rp sps bm gb" 1fr / 1fr 1fr 1fr 1fr; }
 #view-conn .dash { grid-template: "mx ch c3 tab" 1.25fr "pl pl pl tab" auto "gg dyn st tab" 1fr / 1fr 1fr 1fr .9fr; }
+#view-sleep .dash { grid-template: "hy hy hy st" .8fr "sg sg sg st" 1.3fr "bp bp sa sw" 1fr / 1fr 1fr 1fr 1fr; }
 #view-hmm .dash { grid-template: "tc tc tc tr" 1fr "pw pw coh st" 1.25fr "psd psd tab st" 1fr / 1fr 1fr 1fr 1fr; }
 #view-report .dash { grid-template: "tab pdf" 1fr "ab pdf" auto / 1fr 1.4fr; }
 @media (max-height: 700px) { .view.active { min-height: 700px; } }

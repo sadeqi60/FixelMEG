@@ -17,6 +17,7 @@ import './pubexport.js';
 import { MultiSelect } from './multisel.js';
 import { initLayout } from './layout.js';
 import './states.js';
+import './sleep.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';
@@ -529,7 +530,7 @@ export async function runEpochs(req) {
   const r = await job('epochs + evoked', () => eng.json('make_epochs', [JSON.stringify(req)]));
   S.conds = r.conditions; S.epochReq = req;
   $('ep-out').textContent = r.conditions.map(c => `${c.name}: ${c.nave} kept / ${c.rejected} rejected`).join(' · ') + ` · noise cov: ${r.noise_cov} · ${fmtMs(r.ms)}`;
-  for (const sel of [$('ev-cond'), $('src-cond')]) sel.innerHTML = r.conditions.map((c, i) => `<option value="${i}">${esc(c.name)} (n=${c.nave})</option>`).join('');
+  fillCondSelects(r.conditions);
   S.evSummary = []; S.evData = [];
   for (let i = 0; i < r.conditions.length; i++) { S.evSummary.push(JSON.parse(await eng.call('evoked_summary', [i]))); S.evData.push(await eng.call('evoked', [i])); }
   resetRecipeFrom(['epochs']); record('epochs', req);
@@ -545,11 +546,46 @@ $('ep-run').onclick = async () => {
   const b = $('ep-run'); busy(b, true);
   try {
     const req = { conditions: conditions(), tmin: +$('ep-tmin').value, tmax: +$('ep-tmax').value, baseline: [+$('ep-tmin').value, 0],
-      reject_grad: +$('ep-rg').value > 0 ? +$('ep-rg').value * 1e-13 : null, reject_mag: +$('ep-rm').value > 0 ? +$('ep-rm').value * 1e-15 : null };
+      reject_grad: +$('ep-rg').value > 0 ? +$('ep-rg').value * 1e-13 : null, reject_mag: +$('ep-rm').value > 0 ? +$('ep-rm').value * 1e-15 : null,
+      reject_eeg: +$('ep-re').value > 0 ? +$('ep-re').value * 1e-6 : null };
     if (!req.conditions.length) throw new Error('name at least one condition');
     await runEpochs(req);
   } finally { busy(b, false); }
 };
+function fillCondSelects(conds) {
+  for (const sel of [$('ev-cond'), $('src-cond'), $('diff-a'), $('diff-b')]) sel.innerHTML = conds.map((c, i) => `<option value="${i}">${esc(c.name)} (n=${c.nave})</option>`).join('');
+  if (conds.length > 1) $('diff-b').value = '1';
+  $('erp-table').innerHTML = '';
+}
+export async function runErp(req) {
+  const r = await job('ERP measures', () => eng.json('erp_measures', [JSON.stringify(req)]));
+  const sc = r.kind === 'eeg' ? [1e6, 'µV'] : r.kind === 'grad' ? [1e13, 'fT/cm'] : [1e15, 'fT'];
+  const isArea = r.measure === 'area50', isMean = r.measure === 'mean';
+  const rows = r.channels.map(c => [esc(c.name), (c.value * sc[0] * (isArea ? 1e3 : 1)).toFixed(2), c.latency == null ? '–' : (1000 * c.latency).toFixed(1)]);
+  const order = rows.map((_, i) => i).sort((a, b) => Math.abs(r.channels[b].value) - Math.abs(r.channels[a].value));
+  $('erp-table').innerHTML = `<p class="note">${esc(r.condition)} · ${esc($('erp-measure').selectedOptions[0]?.text || r.measure)} · ${(1000 * r.tmin).toFixed(0)}–${(1000 * r.tmax).toFixed(0)} ms</p>` +
+    table(['channel', isArea ? `area (${sc[1]}·ms)` : sc[1], isMean ? '' : 'latency (ms)'], order.map(i => rows[i]), { num: [1, 2] });
+  $('erp-note').textContent = `${r.channels.length} ${r.kind} channels measured`;
+  S.erp = r; record('erp', req);
+  return r;
+}
+$('erp-run').onclick = () => {
+  if (!S.conds.length) return toast('Make epochs first', true);
+  runErp({ condition: +$('ev-cond').value, kind: $('ev-type').value, tmin: +$('erp-tmin').value, tmax: +$('erp-tmax').value, measure: $('erp-measure').value }).catch(() => { });
+};
+export async function runDifference(a, b) {
+  const r = await job('difference wave', () => eng.json('evoked_difference', [a, b]));
+  S.conds.push({ name: r.name, nave: r.nave, rejected: 0, n_times: r.n_times, tmin: r.tmin });
+  S.evSummary.push(JSON.parse(await eng.call('evoked_summary', [r.index]))); S.evData.push(await eng.call('evoked', [r.index]));
+  fillCondSelects(S.conds);
+  $('ev-cond').value = String(r.index);
+  record('evoked_difference', { a, b });
+  $('cond-table').innerHTML = table(['condition', 'event ids', 'kept', 'rejected'], S.conds.map((c, i) => [esc(c.name), (S.epochReq?.conditions[i]?.[1] || []).join(', '), c.nave, c.rejected]), { num: [2, 3] });
+  [fButterfly, fTopo, fGfp, fSeries].forEach(f => f.redraw());
+  toast(`Added ${r.name} (effective n=${r.nave})`, 'ok');
+  return r;
+}
+$('diff-run').onclick = () => { const a = +$('diff-a').value, b = +$('diff-b').value; if (a === b) return toast('Pick two different conditions', true); runDifference(a, b).catch(() => { }); };
 function setPeakTime() {
   const sm = S.evSummary[evCond()]; if (!sm) return;
   const g = sm.gfp[evType()] || Object.values(sm.gfp)[0]; if (!g) return;

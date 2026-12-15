@@ -28,3 +28,5 @@ pub mod hmm;
 pub mod session;
 pub mod session_hmm;
 pub mod session_eeg;
+pub mod sleep;
+pub mod session_sleep;

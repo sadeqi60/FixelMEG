@@ -288,3 +288,90 @@ impl Session {
         Ok(json!({"ms": t3 - t0, "bem_ms": t2 - t1, "field_ms": t3 - t2, "n_src": an.src.rr.len(), "n_chan": self.meg_picks.len(), "bem_vertices": 3 * nv, "modality": "eeg", "layers": 3}))
     }
 }
+
+// ------------------------------------------------------------------ ERP tools
+
+#[derive(serde::Deserialize)]
+#[serde(default)]
+pub struct ErpRequest {
+    pub condition: usize,
+    /// channel type: "eeg", "mag", "grad"
+    pub kind: String,
+    pub tmin: f64,
+    pub tmax: f64,
+    /// "peak_pos", "peak_neg", "peak_abs", "mean", "area50" (fractional area latency)
+    pub measure: String,
+}
+impl Default for ErpRequest {
+    fn default() -> Self {
+        ErpRequest { condition: 0, kind: "eeg".into(), tmin: 0.08, tmax: 0.12, measure: "peak_neg".into() }
+    }
+}
+
+impl Session {
+    /// ERP/ERF measures per channel in a time window: peak amplitude and latency
+    /// (MNE `get_peak` semantics: positive, negative or absolute), mean amplitude,
+    /// or 50 % fractional area latency (Luck 2014; area of the rectified signal).
+    pub fn erp_measures(&self, req: &ErpRequest) -> Res<Value> {
+        let info = self.info.as_ref().ok_or("no recording")?;
+        let ev = self.evokeds.get(req.condition).ok_or("make epochs first")?;
+        let dt = 1.0 / self.sfreq;
+        let t = |i: usize| ev.tmin + i as f64 * dt;
+        let i0 = (0..ev.nt).find(|&i| t(i) >= req.tmin - 1e-9).ok_or("window outside the epoch")?;
+        let i1 = (0..ev.nt).rev().find(|&i| t(i) <= req.tmax + 1e-9).ok_or("window outside the epoch")?;
+        if i1 < i0 {
+            return Err("empty time window".into());
+        }
+        let picks: Vec<usize> = info.pick_str(&req.kind).into_iter().filter(|&c| !info.bads.contains(&info.chs[c].name)).collect();
+        if picks.is_empty() {
+            return Err(format!("no good {} channels", req.kind));
+        }
+        let mut rows = vec![];
+        for &c in &picks {
+            let x = &ev.data[c * ev.nt..(c + 1) * ev.nt];
+            let (val, lat) = match req.measure.as_str() {
+                "mean" => ((i0..=i1).map(|i| x[i] as f64).sum::<f64>() / (i1 - i0 + 1) as f64, f64::NAN),
+                "area50" => {
+                    let tot: f64 = (i0..=i1).map(|i| (x[i] as f64).abs()).sum();
+                    let mut acc = 0.0;
+                    let mut k = i1;
+                    for i in i0..=i1 {
+                        acc += (x[i] as f64).abs();
+                        if acc >= 0.5 * tot {
+                            k = i;
+                            break;
+                        }
+                    }
+                    (tot * dt, t(k))
+                }
+                m => {
+                    let score = |v: f64| match m {
+                        "peak_pos" => v,
+                        "peak_neg" => -v,
+                        _ => v.abs(),
+                    };
+                    let k = (i0..=i1).max_by(|&a, &b| score(x[a] as f64).partial_cmp(&score(x[b] as f64)).unwrap()).unwrap();
+                    (x[k] as f64, t(k))
+                }
+            };
+            rows.push(json!({"name": info.chs[c].name, "value": val, "latency": if lat.is_nan() { Value::Null } else { json!(lat) }}));
+        }
+        Ok(json!({"condition": ev.name, "measure": req.measure, "kind": req.kind, "tmin": t(i0), "tmax": t(i1), "unit": if req.kind == "eeg" { "V" } else if req.kind == "grad" { "T/m" } else { "T" }, "channels": rows}))
+    }
+
+    /// Difference wave a − b, added as a new condition (nave combined as in MNE
+    /// `combine_evoked(weights=[1, -1])`: 1 / (1/na + 1/nb)).
+    pub fn evoked_difference(&mut self, a: usize, b: usize) -> Res<Value> {
+        let ea = self.evokeds.get(a).ok_or("no such condition")?;
+        let eb = self.evokeds.get(b).ok_or("no such condition")?;
+        if ea.nt != eb.nt || (ea.tmin - eb.tmin).abs() > 1e-9 {
+            return Err("conditions have different time axes".into());
+        }
+        let data: Vec<f32> = ea.data.iter().zip(&eb.data).map(|(x, y)| x - y).collect();
+        let nave = (1.0 / (1.0 / ea.nave as f64 + 1.0 / eb.nave as f64)).round().max(1.0) as usize;
+        let name = format!("{} − {}", ea.name, eb.name);
+        let (nt, tmin) = (ea.nt, ea.tmin);
+        self.evokeds.push(crate::session::Evoked { name: name.clone(), data, nave, n_rejected: 0, nt, tmin });
+        Ok(json!({"index": self.evokeds.len() - 1, "name": name, "nave": nave, "n_times": nt, "tmin": tmin}))
+    }
+}
