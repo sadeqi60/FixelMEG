@@ -27,3 +27,4 @@ pub mod atlas;
 pub mod hmm;
 pub mod session;
 pub mod session_hmm;
+pub mod session_eeg;

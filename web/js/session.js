@@ -3,6 +3,7 @@
 // zoom and annotations, linked selections, key results, and (optionally) the
 // brainchop segmentation so restoring skips the slowest step. Input data files
 // are referenced by name and size and re-selected on restore (they can be GBs).
+import * as EEG from './eeg.js';
 import { $, S, eng, toast, esc, modal, closeModal, job } from './core.js';
 import { bus, figures, download } from './fig.js';
 import * as APP from './app.js';
@@ -78,7 +79,10 @@ export async function saveSession(opts = {}) {
 function requiredInputs(ses) {
   const req = [];
   for (const r of ses.recipe) {
-    if (r.op === 'load_meg') req.push({ kind: 'file', op: r, name: r.params.file.name, size: r.params.file.size, label: 'recording' });
+    if (r.op === 'load_meg') {
+      req.push({ kind: 'file', op: r, name: r.params.file.name, size: r.params.file.size, label: 'recording' });
+      for (const c of r.params.companions || []) req.push({ kind: 'file', op: r, companion: true, name: c.name, size: c.size, label: 'recording (companion)' });
+    }
     if (r.op === 'load_mri') req.push({ kind: 'file', op: r, name: r.params.file.name, size: r.params.file.size, label: 'MRI' });
     if (r.op === 'load_dicom') req.push({ kind: 'dicom', op: r, name: r.params.description || r.params.first, label: `DICOM series (${r.params.n_files} files)` });
     if (r.op === 'load_bids') req.push({ kind: 'bids', op: r, name: r.params.dataset, label: 'BIDS dataset folder' });
@@ -124,7 +128,14 @@ async function restore(ses, req, got) {
       const { op, params: p } = R[k];
       try {
         switch (op) {
-          case 'load_meg': { const f = inputOf(R[k]); if (!f) { skip.add('meg'); break; } await IN.loadMegFile(f, { noRecord: true, keepRecipe: true }); haveMeg = true; break; }
+          case 'load_meg': {
+            const f = inputOf(R[k]); if (!f) { skip.add('meg'); break; }
+            const companions = req.map((x, i) => x.op === R[k] && x.companion ? got.get(i) : null).filter(Boolean);
+            await IN.loadMegFile(f, { noRecord: true, keepRecipe: true, companions }); haveMeg = true; break;
+          }
+          case 'set_montage': if (haveMeg) await EEG.applyMontage(p.name, p.custom, { noRecord: true }); break;
+          case 'set_reference': if (haveMeg) await EEG.applyReference(p.kind, p.chans, { noRecord: true }); break;
+          case 'set_modality': if (haveMeg) await EEG.setModality(p.modality, { noRecord: true }); break;
           case 'load_bids': {
             const items = inputOf(R[k]); if (!items) { skip.add('meg'); skip.add('mri'); break; }
             S.bids = null;

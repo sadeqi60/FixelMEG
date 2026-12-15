@@ -1,15 +1,16 @@
 // Input routing: FIF / MAT / EEGLAB recordings, NIfTI / MGZ / DICOM MRI, and
 // BIDS datasets (folder pick or drag-and-drop of a folder).
+import * as EEG from './eeg.js';
 import { $, S, eng, toast, kv, esc, job, record, resetRecipeFrom, modal, closeModal } from './core.js';
 import * as A from './anat.js';
 
 let UI = {};
 export function init(ui) {
   UI = ui;
-  dropzone($('drop-meg'), (items) => loadMegFile(items[0].file));
+  dropzone($('drop-meg'), (items) => loadRecordingFiles(items.map(i => i.file)));
   dropzone($('drop-mri'), (items) => items.length === 1 && /\.(nii|nii\.gz|mgz|gz)$/i.test(items[0].file.name) ? loadMriFile(items[0].file) : loadDicom(items));
   dropzone($('drop-bids'), (items) => openBids(items));
-  $('in-meg').addEventListener('change', (e) => e.target.files[0] && loadMegFile(e.target.files[0]));
+  $('in-meg').addEventListener('change', (e) => e.target.files.length && loadRecordingFiles([...e.target.files]));
   $('in-mri').addEventListener('change', (e) => e.target.files[0] && loadMriFile(e.target.files[0]));
   $('in-dicom').addEventListener('change', (e) => loadDicom([...e.target.files].map(f => ({ path: f.name, file: f }))));
   $('in-dicom-dir').addEventListener('change', (e) => loadDicom([...e.target.files].map(f => ({ path: f.webkitRelativePath || f.name, file: f }))));
@@ -56,18 +57,45 @@ function dropzone(el, handler) {
 const fileRef = (f) => ({ name: f.name, size: f.size, modified: f.lastModified });
 
 // ----------------------------------------------------------- recordings
+const PRIMARY = ['vhdr', 'set', 'edf', 'bdf', 'fif', 'mat'];
+const extOf = (f) => f.name.toLowerCase().split('.').pop();
+/** Pick the main recording file among several (BrainVision and EEGLAB come in sets). */
+export function loadRecordingFiles(files, opts = {}) {
+  const main = PRIMARY.map(e => files.find(f => extOf(f) === e)).find(Boolean);
+  if (!main) return toast('Choose a .fif, .mat, .set, .edf, .bdf or .vhdr file', true);
+  return loadMegFile(main, { ...opts, companions: files.filter(f => f !== main) });
+}
+
 export async function loadMegFile(file, opts = {}) {
-  const ext = file.name.toLowerCase().split('.').pop();
+  const ext = extOf(file);
+  const comp = opts.companions || [];
+  const stem = file.name.replace(/\.[^.]+$/, '');
+  const find = (...exts) => comp.find(f => exts.includes(extOf(f)) && f.name.replace(/\.[^.]+$/, '') === stem) || comp.find(f => exts.includes(extOf(f)));
   $('meg-meta').innerHTML = `<span class="note">reading ${esc(file.name)} (${(file.size / 1e6).toFixed(0)} MB)…</span>`;
   const buf = new Uint8Array(await file.arrayBuffer());
-  const method = ext === 'fif' ? 'load_fif' : (ext === 'mat' || ext === 'set') ? 'load_mat' : null;
-  if (!method) throw toast(`Unsupported recording format .${ext}`, true);
+  let method, args, used = [];
+  if (ext === 'fif') { method = 'load_fif'; args = [buf]; }
+  else if (ext === 'mat') { method = 'load_mat'; args = [buf]; }
+  else if (ext === 'edf' || ext === 'bdf') { method = 'load_edf'; args = [buf]; }
+  else if (ext === 'set') {
+    const fdt = find('fdt', 'dat');
+    method = 'load_set'; args = [buf, fdt ? new Uint8Array(await fdt.arrayBuffer()) : null]; if (fdt) used.push(fdt);
+  } else if (ext === 'vhdr') {
+    const hdr = new TextDecoder('latin1').decode(buf);
+    const named = (key) => (hdr.match(new RegExp('^' + key + '\\s*=\\s*(.+)$', 'mi')) || [])[1]?.trim();
+    const df = named('DataFile'), mf = named('MarkerFile');
+    const eeg = comp.find(f => f.name === df) || find('eeg', 'dat');
+    if (!eeg) { $('meg-meta').innerHTML = `<span class="note">BrainVision needs the data file${df ? ' ' + esc(df) : ''} too: select or drop the .vhdr, .eeg and .vmrk files together.</span>`; throw toast('Select the .vhdr, .eeg and .vmrk files together', true); }
+    const vm = comp.find(f => f.name === mf) || find('vmrk');
+    used.push(eeg); if (vm) used.push(vm);
+    method = 'load_brainvision'; args = [hdr, new Uint8Array(await eeg.arrayBuffer()), vm ? new TextDecoder('latin1').decode(await vm.arrayBuffer()) : null];
+  } else throw toast(`Unsupported recording format .${ext}`, true);
   let r;
-  try { r = await job(`load ${ext.toUpperCase()}`, () => eng.json(method, [buf], null, [buf.buffer])); }
+  try { r = await job(`load ${ext.toUpperCase()}`, () => eng.json(method, args, null, args.filter(a => a instanceof Uint8Array).map(a => a.buffer))); }
   catch (e) { $('meg-meta').innerHTML = `<span class="note">${esc(e.message || e)}</span>`; throw e; }
   if (!opts.keepRecipe) { S.recipe = S.recipe.filter(x => ['load_mri', 'load_dicom', 'segment', 'build_anatomy'].includes(x.op)); }
   S.eventLabels = opts.eventLabels || null;
-  if (!opts.noRecord) record('load_meg', { file: fileRef(file), format: ext });
+  if (!opts.noRecord) record('load_meg', { file: fileRef(file), format: ext, companions: used.map(fileRef) });
   await UI.onRecordingLoaded(r, file.name);
   if (r.has_sensor_geometry === false && r.n_meg > 0) toast('This MAT file has no MEG sensor geometry: sensor-level analysis works, source imaging needs a FieldTrip grad structure.', true);
   return r;
@@ -167,14 +195,16 @@ export function scanBids(items) {
   const files = items.map((x, i) => ({ ...x, rel: paths[i].startsWith(root) ? paths[i].slice(root.length) : paths[i] }));
   const by = (re) => files.filter(f => re.test(f.rel));
   const runs = [];
-  for (const f of by(/(^|\/)(meg|eeg)\/[^/]+_(meg|eeg)\.(fif|mat|set)$/i)) {
-    const base = f.rel.replace(/_(meg|eeg)\.(fif|mat|set)$/i, '');
+  for (const f of by(/(^|\/)(meg|eeg)\/[^/]+_(meg|eeg)\.(fif|mat|set|edf|bdf|vhdr)$/i)) {
+    const base = f.rel.replace(/_(meg|eeg)\.(fif|mat|set|edf|bdf|vhdr)$/i, '');
     const e = entities(f.rel.split('/').pop());
     if (e.split && e.split !== '01') continue;
     const dir = f.rel.slice(0, f.rel.lastIndexOf('/') + 1);
     const baseNoSplit = base.replace(/_split-\d+/, '');
     const find = (suffix) => files.find(x => x.rel === baseNoSplit + suffix) || files.find(x => x.rel.startsWith(dir) && x.rel.endsWith(suffix) && entities(x.rel).run === e.run && entities(x.rel).task === e.task);
-    runs.push({ ...e, data: f, events: find('_events.tsv'), channels: find('_channels.tsv'), coords: files.find(x => x.rel.startsWith(dir) && x.rel.endsWith('_coordsystem.json')), label: f.rel });
+    const stem = f.rel.replace(/\.[^.]+$/, '');
+    const companions = files.filter(x => x !== f && x.rel.startsWith(stem + '.') && /\.(eeg|vmrk|fdt|dat)$/i.test(x.rel));
+    runs.push({ ...e, data: f, companions, events: find('_events.tsv'), channels: find('_channels.tsv'), electrodes: files.find(x => x.rel.startsWith(dir) && x.rel.endsWith('_electrodes.tsv')), coords: files.find(x => x.rel.startsWith(dir) && x.rel.endsWith('_coordsystem.json')), label: f.rel });
   }
   const anats = by(/(^|\/)anat\/[^/]+_T1w\.(nii|nii\.gz|mgz)$/i).map(f => ({ ...entities(f.rel.split('/').pop()), file: f, json: files.find(x => x.rel === f.rel.replace(/\.(nii|nii\.gz|mgz)$/i, '.json')) }));
   const dicoms = files.filter(f => /(^|\/)(dicom|sourcedata)\//i.test(f.rel) && /\.(dcm|ima)$/i.test(f.rel));
@@ -214,7 +244,7 @@ export async function loadBidsSelection(sel) {
   const run = B.runs.find(r => r.label === sel.run);
   S.recipe = [];
   if (run) {
-    await loadMegFile(run.data.file, { noRecord: true, keepRecipe: true });
+    await loadMegFile(run.data.file, { noRecord: true, keepRecipe: true, companions: (run.companions || []).map(c => c.file) });
     record('load_bids', { dataset: S.bids.name, ...sel, subject: 'sub-' + run.sub, session: run.ses ? 'ses-' + run.ses : '', task: run.task, run: run.run ? 'run-' + run.run : '', meg: run.data.rel, size: run.data.file.size });
     if (sel.bads && run.channels) {
       const txt = await run.channels.file.text(), lines = txt.trim().split(/\r?\n/), hdr = lines[0].split('\t');
@@ -223,6 +253,13 @@ export async function loadBidsSelection(sel) {
       if (bads.length) { await eng.call('set_bads', [JSON.stringify(bads)]); S.info.bads = bads; bads.forEach(b => { const c = S.info.channels.find(x => x.name === b); if (c) c.bad = true; }); record('set_bads', { bads }); toast(`${bads.length} bad channels from channels.tsv`); }
     }
     if (sel.events && run.events) await loadEventsTsv(run.events.file, { quiet: true });
+    if (run.electrodes && S.info?.n_eeg) {
+      try {
+        let fid = null, unit = null;
+        if (run.coords) { const j = JSON.parse(await run.coords.file.text()); fid = j.AnatomicalLandmarkCoordinates || null; unit = j.EEGCoordinateUnits || null; }
+        await EEG.loadElectrodes(run.electrodes.file, { fiducials: fid, unit });
+      } catch (e) { console.warn('electrodes.tsv not applied', e); }
+    }
     UI.setDataset(`${S.bids.name} · sub-${run.sub}${run.ses ? ' · ses-' + run.ses : ''} · ${run.task || ''}${run.run ? ' · run-' + run.run : ''}`);
   }
   if (sel.t1) {

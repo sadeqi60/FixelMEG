@@ -2,6 +2,7 @@
 // notes) and the Data / Preprocessing / Evoked steps. MRI, coregistration,
 // source imaging and connectivity live in anat.js. All processing happens in
 // the Rust/WASM engine worker.
+import * as EEG from './eeg.js';
 import { $, S, eng, toast, fmtMs, kv, esc, job, busy, markDone, record, resetRecipeFrom, table, csvRows, onLog, closeModal } from './core.js';
 import * as P from './plots.js';
 import { bus, figures, Figure, Player, hooks } from './fig.js';
@@ -383,6 +384,7 @@ export async function onRecordingLoaded(r, name) {
   $('psd-run').disabled = !dataKinds.length;
   fRaw.view = { x: null, y: null }; S.raw.key = ''; S.raw.mm = null;
   renderEvents(r.events);
+  EEG.onRecording({ ...r, restoring: S.restoring });
   figures.forEach(f => f.redraw());
   markDone('data');
   if (r.line_freq) $('f-notch').placeholder = `${r.line_freq},${2 * r.line_freq}`;
@@ -392,14 +394,17 @@ export async function onRecordingLoaded(r, name) {
 
 // ========================================================= PREPROCESS
 function renderHistory() {
-  const rows = S.recipe.filter(r => ['load_meg', 'load_bids', 'filter', 'ica_fit', 'ica_apply', 'set_bads', 'set_events'].includes(r.op))
+  const rows = S.recipe.filter(r => ['load_meg', 'load_bids', 'filter', 'ica_fit', 'ica_apply', 'set_bads', 'set_events', 'set_montage', 'set_reference', 'set_modality'].includes(r.op))
     .map(r => [r.op.replace('_', ' '), esc(describeOp(r)), r.at.slice(11, 19)]);
   $('pre-history').innerHTML = rows.length ? table(['step', 'details', 'at'], rows) : '<p class="hint">No processing yet.</p>';
 }
 function describeOp(r) {
   const p = r.params || {};
   switch (r.op) {
-    case 'load_meg': return p.file?.name || '';
+    case 'load_meg': return (p.file?.name || '') + (p.companions?.length ? ' + ' + p.companions.map(c => c.name).join(', ') : '');
+    case 'set_montage': return p.name === 'custom' ? `custom (${p.custom?.names?.length || 0} electrodes)` : p.name;
+    case 'set_reference': return p.kind === 'average' ? 'average' : p.chans.join(', ');
+    case 'set_modality': return p.modality;
     case 'load_bids': return `${p.subject}${p.session ? ' / ' + p.session : ''} · ${p.run || ''}`;
     case 'filter': return `${p.l_freq ?? 'DC'}–${p.h_freq ?? 'Nyq'} Hz${p.notch?.length ? ' · notch ' + p.notch.join(',') : ''}`;
     case 'ica_fit': return `${p.n} components (seed ${p.seed})`;
@@ -733,6 +738,16 @@ export const sections = {
 };
 A.init({ showView, inspectHover, inspectSelection });
 IN.init({ onRecordingLoaded, renderEvents, setDataset });
+EEG.init({
+  refreshSensors: async () => {
+    const cur = layType.value;
+    layType.innerHTML = S.topo.map(t => `<option value="${t.kind}">${t.kind}</option>`).join('');
+    if (S.topo.find(t => t.kind === cur)) layType.value = cur;
+    if (!S.topo.find(t => t.kind === $('ev-type').value) && S.topo[0]) $('ev-type').value = S.topo[0].kind;
+    figures.forEach(f => f.redraw());
+  },
+  refreshData: async () => { S.raw.key = ''; S.psd = null; figures.forEach(f => f.redraw()); renderHistory(); },
+});
 SES.init({ showView, onRecordingLoaded });
 EX.init({ showView });
 REP.init({});

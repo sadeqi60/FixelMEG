@@ -71,8 +71,8 @@
     <div class="drop glass-card" id="drop-meg">
       <div class="drop-ic"><svg viewBox="0 0 24 24"><path d="M2 12c2 0 2-5 4-5s2 10 4 10 2-14 4-14 2 9 4 9 2-4 4-4"/></svg></div>
       <h3>MEG / EEG recording</h3>
-      <p>.fif (MEGIN / MNE) · .mat (FieldTrip, Brainstorm, matrix) · .set (EEGLAB)</p>
-      <label class="btn small">Browse<input type="file" id="in-meg" accept=".fif,.mat,.set" hidden></label>
+      <p>.fif · .mat (FieldTrip, Brainstorm) · .set/.fdt (EEGLAB) · .edf/.bdf · .vhdr+.eeg+.vmrk (BrainVision)</p>
+      <label class="btn small">Browse<input type="file" id="in-meg" accept=".fif,.mat,.set,.fdt,.edf,.bdf,.vhdr,.eeg,.vmrk,.dat" multiple hidden></label>
       <div class="meta" id="meg-meta"></div>
     </div>
     <div class="drop glass-card" id="drop-mri">
@@ -249,6 +249,20 @@
           <div class="form"><label>types<div id="psd-types"></div></label><label>scale<select id="psd-scale"><option value="db">dB</option><option value="log">log10</option><option value="lin">linear</option></select></label>
             <label>show<select id="psd-show"><option value="sel">selection + mean</option><option value="all">all channels</option><option value="mean">mean ± SD</option></select></label><button id="psd-run" class="btn primary">Compute PSD</button></div>
           <div class="formula" data-formula="welch"></div>
+          <div id="eeg-block" hidden>
+          <h4>EEG</h4>
+          <div class="form">
+            <label>montage<select id="eeg-montage"></select></label>
+            <label>&nbsp;<button id="eeg-montage-apply" class="btn">Apply montage</button></label>
+            <label>reference<select id="eeg-ref"><option value="none">as recorded</option><option value="average" selected>average</option><option value="channels">channel(s)</option></select></label>
+            <label hidden>channels<input id="eeg-ref-ch" type="text" placeholder="M1,M2"></label>
+            <label>&nbsp;<button id="eeg-ref-apply" class="btn">Re-reference</button></label>
+            <label>source imaging<select id="eeg-modality"><option value="auto">auto (MEG if present)</option><option value="meg">MEG</option><option value="eeg">EEG (3-layer BEM)</option></select></label>
+          </div>
+          <label class="btn ghost small">Load electrode positions (electrodes.tsv, .txt)<input type="file" id="in-elec" accept=".tsv,.txt,.csv,.elc,.xyz" hidden></label>
+          <div class="out" id="eeg-status"></div>
+          <p class="hint">Electrodes are placed in the head frame from the montage fiducials and fitted to the scalp by coregistration. EEG source imaging always adds the average-reference projector, so the result does not depend on the recording reference.</p>
+          </div>
           <h4>Extra files</h4>
           <div class="form col">
             <label class="btn ghost small">Load BIDS events.tsv<input type="file" id="in-events" accept=".tsv,.txt" hidden></label>

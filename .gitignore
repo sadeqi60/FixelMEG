@@ -5,3 +5,4 @@ web/pkg/
 *.bin.tmp
 *.whl
 web/pkg-report/
+web/tmp-*
