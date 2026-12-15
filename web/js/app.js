@@ -14,6 +14,7 @@ import * as EX from './exporter.js';
 import * as REP from './report.js';
 import './pubexport.js';
 import { MultiSelect } from './multisel.js';
+import { initLayout } from './layout.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';
@@ -742,5 +743,6 @@ $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) close
 // typeset formulas once KaTeX has loaded
 const tryTypeset = () => window.katex ? typeset(document) : setTimeout(tryTypeset, 60);
 tryTypeset();
+initLayout();
 showView('data');
 window.fixelmeg = { S, eng, bus, figures };

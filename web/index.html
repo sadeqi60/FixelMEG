@@ -65,7 +65,8 @@
     <div><div class="kicker">Step 1</div><h1>Data &amp; inputs</h1><p class="lede">Load a MEG/EEG recording and a T1 MRI, or a whole BIDS dataset. Everything stays in this browser tab.</p></div>
     <div class="sec-tools" data-section="data"></div>
   </div>
-  <div class="inputs">
+  <div class="dash">
+  <div class="inputs" style="grid-area:in">
     <div class="drop glass-card" id="drop-meg">
       <div class="drop-ic"><svg viewBox="0 0 24 24"><path d="M2 12c2 0 2-5 4-5s2 10 4 10 2-14 4-14 2 9 4 9 2-4 4-4"/></svg></div>
       <h3>MEG / EEG recording</h3>
@@ -90,11 +91,10 @@
       <div class="meta" id="bids-meta"></div>
     </div>
   </div>
-  <div class="grid g-1"><div class="fig tall" id="f-raw"></div></div>
-  <div class="grid g-3">
-    <div class="fig" id="f-psd"></div>
-    <div class="fig" id="f-sensors"></div>
-    <div class="glass-card tablecard"><div class="card-head"><h3>Events</h3><span class="note" id="events-note"></span></div><div id="events-table" class="scroll"></div></div>
+  <div class="fig" id="f-raw" style="grid-area:raw"></div>
+  <div class="fig" id="f-psd" style="grid-area:psd"></div>
+  <div class="fig" id="f-sensors" style="grid-area:sens"></div>
+  <div class="glass-card tablecard" style="grid-area:ev"><div class="card-head"><h3>Events</h3><span class="note" id="events-note"></span></div><div id="events-table" class="scroll"></div></div>
   </div>
 </section>
 
@@ -104,9 +104,12 @@
     <div><div class="kicker">Step 2</div><h1>Preprocessing</h1><p class="lede">Zero-phase FIR filtering identical to MNE, and FastICA with automatic EOG/ECG component detection.</p></div>
     <div class="sec-tools" data-section="pre"></div>
   </div>
-  <div class="glass-card"><div class="card-head"><h3>ICA components</h3><span class="note" id="ica-out">Fit ICA from the controls panel.</span></div><div id="ica-grid" class="icagrid"></div></div>
-  <div class="grid g-1"><div class="fig tall" id="f-ica"></div></div>
-  <div class="grid g-2"><div class="fig" id="f-psd2"></div><div class="glass-card tablecard"><div class="card-head"><h3>Processing history</h3></div><div id="pre-history" class="scroll"></div></div></div>
+  <div class="dash">
+  <div class="glass-card tablecard" style="grid-area:icag"><div class="card-head"><h3>ICA components</h3><span class="note" id="ica-out">Fit ICA from the controls panel.</span></div><div id="ica-grid" class="icagrid scroll"></div></div>
+  <div class="fig" id="f-ica" style="grid-area:ts"></div>
+  <div class="fig" id="f-psd2" style="grid-area:psd"></div>
+  <div class="glass-card tablecard" style="grid-area:hist"><div class="card-head"><h3>Processing history</h3></div><div id="pre-history" class="scroll"></div></div>
+  </div>
 </section>
 
 <!-- ============================================================== EVOKED -->
@@ -115,10 +118,12 @@
     <div><div class="kicker">Step 3</div><h1>Epochs &amp; evoked fields</h1><p class="lede">Hover the butterfly plot to scan topographies; click to fix a time; play to animate.</p></div>
     <div class="sec-tools" data-section="evoked"></div>
   </div>
-  <div class="playerbar glass-card" id="pl-evoked"></div>
-  <div class="grid g-21"><div class="fig" id="f-butterfly"></div><div class="fig" id="f-topo"></div></div>
-  <div class="grid g-1"><div class="fig short" id="f-toposeries"></div></div>
-  <div class="grid g-2"><div class="fig" id="f-gfp"></div><div class="glass-card tablecard"><div class="card-head"><h3>Conditions</h3></div><div id="cond-table" class="scroll"></div></div></div>
+  <div class="dash">
+  <div class="playerbar glass-card" id="pl-evoked" style="grid-area:pl"></div>
+  <div class="fig" id="f-butterfly" style="grid-area:bf"></div><div class="fig" id="f-topo" style="grid-area:topo"></div>
+  <div class="fig" id="f-toposeries" style="grid-area:ts"></div>
+  <div class="fig" id="f-gfp" style="grid-area:gfp"></div><div class="glass-card tablecard" style="grid-area:cond"><div class="card-head"><h3>Conditions</h3></div><div id="cond-table" class="scroll"></div></div>
+  </div>
 </section>
 
 <!-- ================================================================= MRI -->
@@ -127,12 +132,14 @@
     <div><div class="kicker">Step 4</div><h1>MRI · brainchop · atlases</h1><p class="lede">MeshNet segmentation in Rust on WebGPU or CPU threads, an interactive slice + 3D viewer, surfaces, a mixed cortical/subcortical/cerebellar source space and 20+ atlases.</p></div>
     <div class="sec-tools" data-section="mri"></div>
   </div>
-  <div class="grid g-31"><div class="fig" id="f-slices"></div>
-    <div class="glass-card tablecard"><div class="card-head"><h3>Labels</h3><span class="note" id="mv-lab-note"></span></div>
+  <div class="dash">
+  <div class="fig" id="f-slices" style="grid-area:sl"></div>
+    <div class="glass-card tablecard" style="grid-area:lab"><div class="card-head"><h3>Labels</h3><span class="note" id="mv-lab-note"></span></div>
       <div class="labtools"><input id="mv-lab-q" type="search" placeholder="search labels…"><button class="btn small" id="mv-lab-all">all</button><button class="btn small" id="mv-lab-none">none</button><button class="btn small" id="mv-lab-inv">invert</button><button class="btn small" id="mv-lab-reset" title="Restore atlas colours">colours</button></div>
-      <div id="mv-labels" class="scroll xtall"></div></div></div>
-  <div class="grid g-2"><div class="fig" id="f-anat3d"></div><div class="fig" id="f-deep"></div></div>
-  <div class="grid g-21"><div class="fig" id="f-ggseg-atlas"></div><div class="glass-card tablecard"><div class="card-head"><h3>Atlas regions</h3><span class="note" id="atlas-note"></span></div><div id="atlas-table" class="scroll tall"></div></div></div>
+      <div id="mv-labels" class="scroll"></div></div>
+  <div class="fig" id="f-anat3d" style="grid-area:a3"></div><div class="fig" id="f-deep" style="grid-area:dp"></div>
+  <div class="fig" id="f-ggseg-atlas" style="grid-area:gg"></div><div class="glass-card tablecard" style="grid-area:at"><div class="card-head"><h3>Atlas regions</h3><span class="note" id="atlas-note"></span></div><div id="atlas-table" class="scroll"></div></div>
+  </div>
 </section>
 
 <!-- =============================================================== COREG -->
@@ -141,7 +148,9 @@
     <div><div class="kicker">Step 5</div><h1>MEG ↔ MRI coregistration</h1><p class="lede">Robust point-to-plane ICP on the digitized head shape, BIDS landmarks, or a -trans.fif file.</p></div>
     <div class="sec-tools" data-section="coreg"></div>
   </div>
-  <div class="grid g-21"><div class="fig xtall" id="f-coreg3d"></div><div class="glass-card tablecard"><div class="card-head"><h3>Fit quality</h3></div><div id="coreg-table"></div></div></div>
+  <div class="dash">
+  <div class="fig" id="f-coreg3d" style="grid-area:c3"></div><div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Fit quality</h3></div><div id="coreg-table" class="scroll"></div></div>
+  </div>
 </section>
 
 <!-- ============================================================== SOURCE -->
@@ -150,13 +159,14 @@
     <div><div class="kicker">Step 6</div><h1>Source imaging</h1><p class="lede">BEM forward model and minimum-norm / beamformer inverses. All panels share one time cursor.</p></div>
     <div class="sec-tools" data-section="source"></div>
   </div>
-  <div class="playerbar glass-card" id="pl-source"></div>
-  <div class="grid g-21"><div class="fig xtall" id="f-src3d"></div><div class="fig" id="f-srctc"></div></div>
-  <div class="grid g-21"><div class="fig" id="f-ggseg-src"></div><div class="glass-card tablecard"><div class="card-head"><h3>Active regions</h3><span class="note" id="roi-note"></span></div><div id="roi-table" class="scroll tall"></div></div></div>
-  <div class="sec-sub"><h2>Power spectra of regions and sources</h2><p class="lede">Welch spectra of atlas-region time courses and band-power maps of every source (cortical, subcortical and cerebellar). Set them up under “Spectra” in the controls panel.</p></div>
-  <div class="grid g-21"><div class="fig" id="f-rpsd"></div><div class="glass-card tablecard"><div class="card-head"><h3>Band power by region</h3><span class="note" id="sp-note"></span></div><div id="sp-table" class="scroll tall"></div></div></div>
-  <div class="grid g-2"><div class="fig" id="f-bandmap"></div><div class="fig" id="f-ggband"></div></div>
-  <div class="grid g-1"><div class="fig" id="f-srcpsd"></div></div>
+  <div class="dash">
+  <div class="playerbar glass-card" id="pl-source" style="grid-area:pl"></div>
+  <div class="fig" id="f-src3d" style="grid-area:s3"></div><div class="fig" id="f-srctc" style="grid-area:tc"></div>
+  <div class="fig" id="f-ggseg-src" style="grid-area:gs"></div><div class="glass-card tablecard" style="grid-area:roi"><div class="card-head"><h3>Active regions</h3><span class="note" id="roi-note"></span></div><div id="roi-table" class="scroll"></div></div>
+  <div class="fig" id="f-rpsd" style="grid-area:rp"></div><div class="glass-card tablecard" style="grid-area:sp"><div class="card-head"><h3>Band power by region</h3><span class="note" id="sp-note"></span></div><div id="sp-table" class="scroll"></div></div>
+  <div class="fig" id="f-bandmap" style="grid-area:bm"></div><div class="fig" id="f-ggband" style="grid-area:gb"></div>
+  <div class="fig" id="f-srcpsd" style="grid-area:sps"></div>
+  </div>
 </section>
 
 <!-- ================================================================ CONN -->
@@ -165,10 +175,12 @@
     <div><div class="kicker">Step 7</div><h1>Functional connectivity</h1><p class="lede">Label time courses → spectral, amplitude and directed coupling → graph theory. Hover a region anywhere to follow it everywhere.</p></div>
     <div class="sec-tools" data-section="conn"></div>
   </div>
-  <div class="grid g-3"><div class="fig square" id="f-matrix"></div><div class="fig square" id="f-chord"></div><div class="fig square" id="f-cn3d"></div></div>
-  <div class="playerbar glass-card" id="pl-conn"></div>
-  <div class="grid g-21"><div class="fig" id="f-ggseg-conn"></div><div class="glass-card tablecard"><div class="card-head"><h3>Graph metrics &amp; hubs</h3></div><div id="cn-graph" class="scroll tall"></div></div></div>
-  <div class="grid g-2"><div class="fig" id="f-dyn"></div><div class="fig" id="f-strength"></div></div>
+  <div class="dash">
+  <div class="fig" id="f-matrix" style="grid-area:mx"></div><div class="fig" id="f-chord" style="grid-area:ch"></div><div class="fig" id="f-cn3d" style="grid-area:c3"></div>
+  <div class="playerbar glass-card" id="pl-conn" style="grid-area:pl"></div>
+  <div class="fig" id="f-ggseg-conn" style="grid-area:gg"></div><div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Graph metrics &amp; hubs</h3></div><div id="cn-graph" class="scroll"></div></div>
+  <div class="fig" id="f-dyn" style="grid-area:dyn"></div><div class="fig" id="f-strength" style="grid-area:st"></div>
+  </div>
 </section>
 
 <!-- ============================================================== REPORT -->
@@ -177,13 +189,13 @@
     <div><div class="kicker">Step 8</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
     <div class="sec-tools" data-section="report"></div>
   </div>
-  <div class="grid g-12">
-    <div class="glass-card"><div class="card-head"><h3>Processing log &amp; timings</h3></div><div id="rep-table" class="scroll tall"></div></div>
-    <div class="glass-card pdfcard"><div class="card-head"><h3>PDF preview</h3><span class="note" id="rep-status">Build the report from the controls panel.</span></div><iframe id="rep-frame" title="Report preview"></iframe></div>
-  </div>
-  <div class="glass-card about"><h3>About</h3><p class="note">Every computation in fixelMEG (FIF / MAT / DICOM parsing, filtering, ICA, epoching, covariance, MRI conform, brainchop MeshNet inference,
+  <div class="dash">
+    <div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Processing log &amp; timings</h3></div><div id="rep-table" class="scroll"></div></div>
+    <div class="glass-card pdfcard tablecard" style="grid-area:pdf"><div class="card-head"><h3>PDF preview</h3><span class="note" id="rep-status">Build the report from the controls panel.</span></div><iframe id="rep-frame" title="Report preview"></iframe></div>
+  <div class="glass-card about" style="grid-area:ab"><h3>About</h3><p class="note">Every computation in fixelMEG (FIF / MAT / DICOM parsing, filtering, ICA, epoching, covariance, MRI conform, brainchop MeshNet inference,
   surface extraction, BEM forward model, minimum-norm and beamformer inverses, connectivity, graph theory, ggseg-style atlas maps and the Typst report) runs in Rust compiled to WebAssembly
   (multithreaded, SIMD) with WebGPU acceleration where available. Numerical results are validated against MNE-Python and MNE-Connectivity; segmentation against the reference brainchop implementation.</p></div>
+  </div>
 </section>
 </main>
 
