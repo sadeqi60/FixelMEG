@@ -121,3 +121,25 @@ oscillations) at 100 Hz, `fxcli sleepdet` against YASA 0.7 `spindles_detect` and
 
 Browser: a synthetic 2 h, 3-channel EDF with a 240-epoch hypnogram — spectrogram, band power, both detectors on two
 channels, densities per stage and statistics in 0.9 s.
+
+## 8. Time-frequency, beamformers, cluster statistics and decoding
+
+`val_analyses.py` (results in `val_analyses.json`, `fxcli anaval`) on synthetic data, and `val_beam.py` (`val_beam.json`,
+`fxcli inv`) on the MNE sample recording with the oct-4 MEG forward model.
+
+| Component | Reference | Result |
+|---|---|---|
+| Morlet power and inter-trial coherence (20 epochs × 4 channels, 6–30 Hz, f/2 cycles) | `mne.time_frequency.tfr_array_morlet(output="avg_power_itc")` | power 1.1e-15 relative, ITC 1.1e-14 |
+| One-sample spatio-temporal cluster test (8 observations, 40 times × 10 channels, exact sign-flip enumeration) | `mne.stats.permutation_cluster_1samp_test` with the same adjacency | 18 clusters identical, p-values identical, H0 2.8e-14 |
+| Two-group F cluster test (4 + 4 observations, 2000 permutations) | `mne.stats.permutation_cluster_test` | F 4.3e-14, threshold 1e-14, clusters identical, p within 5e-4 (Monte Carlo) |
+| Time-resolved decoding (60 trials × 12 channels × 30 times; StandardScaler + LDA lsqr with Ledoit–Wolf shrinkage, 5-fold stratified CV, ROC AUC) | MNE `SlidingEstimator` + scikit-learn | AUC 3.3e-16 |
+| LCMV (unit-noise-gain, max-power orientation, reg 0.05, rank from info) | `mne.beamformer.make_lcmv` / `apply_lcmv` | filters 1.3e-12, source time courses 1.3e-10 relative |
+| Morlet cross-spectral density (15–25 Hz, 3 cycles, 0.05–0.35 s) | `mne.time_frequency.csd_morlet` | 1.1e-8 relative (float32 data) |
+| DICS source power (real filters, unit-noise-gain, max-power, noise-CSD whitening) | `mne.beamformer.make_dics` / `apply_dics_csd` | 2.5e-8 relative, same peak source |
+
+The LCMV validation exposed an orientation bug in the earlier fixelMEG LCMV (power iteration on the non-symmetric 3 × 3
+orientation matrix converged to the wrong eigenvector for a few percent of sources); the orientation is now the exact
+generalized eigenvector, and the regularized covariance is inverted with the data rank as MNE does.
+
+Browser (MNE sample, 6 + 6 trials, 305 MEG channels): time-frequency 0.6 s, F cluster test with 500 permutations 0.2 s,
+decoding over 150 time points 0.8 s, group statistics 11 ms; DICS on 5273 cortical sources 1.1 s after the forward model.

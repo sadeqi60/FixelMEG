@@ -49,7 +49,7 @@ export function markDone(view) { document.querySelector(`nav#steps button[data-v
 export function record(op, params = {}) {
   if (S.restoring) return;
   // collapse repeated non-cumulative ops (keep the last one)
-  const replaceable = new Set(['set_trans', 'psd', 'inverse', 'connectivity', 'set_bads']);
+  const replaceable = new Set(['set_trans', 'psd', 'inverse', 'connectivity', 'set_bads', 'tfr', 'cluster', 'decode']);
   if (replaceable.has(op)) S.recipe = S.recipe.filter(r => r.op !== op);
   S.recipe.push({ op, params, at: new Date().toISOString() });
 }

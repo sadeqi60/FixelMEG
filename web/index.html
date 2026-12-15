@@ -55,7 +55,8 @@
   <button data-view="conn"><i>7</i><span>Network</span></button>
   <button data-view="hmm"><i>8</i><span>States</span></button>
   <button data-view="sleep"><i>9</i><span>Sleep</span></button>
-  <button data-view="report"><i>10</i><span>Report</span></button>
+  <button data-view="ana"><i>10</i><span>Analyses</span></button>
+  <button data-view="report"><i>11</i><span>Report</span></button>
   <div class="spacer"></div>
   <div id="joblog" title="Recent jobs"></div>
 </nav>
@@ -218,10 +219,28 @@
   </div>
 </section>
 
+<!-- =========================================================== ANALYSES -->
+<section id="view-ana" class="view" data-title="Analyses">
+  <div class="sec-head">
+    <div><div class="kicker">Step 10</div><h1>Analyses</h1><p class="lede">Morlet time-frequency power and inter-trial coherence, spatio-temporal cluster permutation tests, time-resolved decoding (MVPA), and group statistics across subjects.</p></div>
+    <div class="sec-tools" data-section="ana"></div>
+  </div>
+  <div class="dash">
+  <div class="fig" id="f-an-tf" style="grid-area:tf"></div>
+  <div class="fig" id="f-an-itc" style="grid-area:itc"></div>
+  <div class="fig" id="f-an-dec" style="grid-area:dec"></div>
+  <div class="fig" id="f-an-cl" style="grid-area:cs"></div>
+  <div class="fig" id="f-an-ct" style="grid-area:ct"></div>
+  <div class="fig" id="f-an-gr" style="grid-area:gr"></div>
+  <div class="fig" id="f-an-gd" style="grid-area:gd"></div>
+  <div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Clusters &amp; group</h3><span class="note" id="an-note"></span></div><div id="an-table" class="scroll"></div></div>
+  </div>
+</section>
+
 <!-- ============================================================== REPORT -->
 <section id="view-report" class="view" data-title="Report">
   <div class="sec-head">
-    <div><div class="kicker">Step 10</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
+    <div><div class="kicker">Step 11</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
     <div class="sec-tools" data-section="report"></div>
   </div>
   <div class="dash">
@@ -447,12 +466,61 @@
           <div class="formula" data-formula="spindle"></div>
           <p class="hint">Spindles: Lacourse et al. (2018) — relative sigma power, sigma/broadband correlation and sigma RMS. Slow waves: Massimini et al. (2004), Carrier et al. (2011). Both reproduce YASA's detections exactly (validation/val_sleep.py). Stages apply when a hypnogram is loaded or the EDF+ file carries “Sleep stage” annotations.</p>
         </div>
+        <div class="ctl" data-view="ana">
+          <h4>Time-frequency</h4>
+          <div class="form">
+            <label>condition<select id="an-tf-cond" class="an-cond"></select></label>
+            <label>channels<select id="an-tf-kind" class="an-kind"><option value="all">all</option><option>grad</option><option>mag</option><option>eeg</option></select></label>
+            <label>frequencies (Hz)<span class="pair"><input id="an-tf-fmin" type="number" value="4" step="1" min="0.5"><input id="an-tf-fmax" type="number" value="40" step="1"></span></label>
+            <label>number of frequencies<input id="an-tf-nf" type="number" value="25" min="2" max="80"></label>
+            <label>cycles (0 = f/2)<input id="an-tf-cyc" type="number" value="0" step="0.5" min="0"></label>
+            <label>baseline (s)<span class="pair"><input id="an-tf-b0" type="number" value="-0.2" step="0.05"><input id="an-tf-b1" type="number" value="0" step="0.05"></span></label>
+            <label>baseline mode<select id="an-tf-mode"><option>logratio</option><option>percent</option><option>ratio</option><option>zscore</option><option>mean</option><option>none</option></select></label>
+          </div>
+          <button id="an-tf-run" class="btn primary wide">Compute time-frequency</button><div class="out" id="an-tf-out"></div>
+          <div class="formula" data-formula="morlet"></div>
+          <h4>Cluster permutation test</h4>
+          <div class="form">
+            <label>condition A<select id="an-cl-a" class="an-cond"></select></label>
+            <label>condition B<select id="an-cl-b" class="an-cond" data-none="against zero"></select></label>
+            <label>channels<select id="an-cl-kind" class="an-kind"><option value="">auto</option><option>grad</option><option>mag</option><option>eeg</option></select></label>
+            <label>window (s)<span class="pair"><input id="an-cl-t0" type="number" value="0" step="0.05"><input id="an-cl-t1" type="number" value="0.5" step="0.05"></span></label>
+            <label>permutations<input id="an-cl-np" type="number" value="1000" min="100" step="100"></label>
+            <label>cluster threshold (blank = p 0.05)<input id="an-cl-thr" type="number" step="0.5" placeholder="auto"></label>
+          </div>
+          <button id="an-cl-run" class="btn primary wide">Run cluster test</button><div class="out" id="an-cl-out"></div>
+          <div class="formula" data-formula="cluster"></div>
+          <h4>Decoding (MVPA)</h4>
+          <div class="form">
+            <label>classes<span class="pair"><select id="an-dc-a" class="an-cond"></select><select id="an-dc-b" class="an-cond"></select></span></label>
+            <label>channels<select id="an-dc-kind" class="an-kind"><option value="all">all</option><option>grad</option><option>mag</option><option>eeg</option></select></label>
+            <label>folds<input id="an-dc-k" type="number" value="5" min="2" max="10"></label>
+          </div>
+          <button id="an-dc-run" class="btn primary wide">Decode over time</button><div class="out" id="an-dc-out"></div>
+          <div class="formula" data-formula="decoding"></div>
+          <h4>Group</h4>
+          <div class="form">
+            <label>subject name<input id="an-gr-name" type="text" placeholder="from the file name"></label>
+          </div>
+          <div class="row"><button id="an-gr-add" class="btn small">Add current recording</button><label class="btn small" title="Load more recordings and run this pipeline's sensor-level steps (montage, reference, filter, epochs, decoding) on each">Batch recordings…<input type="file" id="an-gr-files" multiple hidden accept=".fif,.edf,.bdf,.vhdr,.set,.mat,.eeg,.vmrk,.fdt"></label></div>
+          <div class="out" id="an-gr-list"></div>
+          <div class="form">
+            <label>contrast<span class="pair"><input id="an-gr-a" type="text" placeholder="condition A"><input id="an-gr-b" type="text" placeholder="B (blank: vs 0)"></span></label>
+            <label>channels<select id="an-gr-kind" class="an-kind"><option value="">auto</option><option>grad</option><option>mag</option><option>eeg</option></select></label>
+            <label>window (s)<span class="pair"><input id="an-gr-t0" type="number" value="0" step="0.05"><input id="an-gr-t1" type="number" value="0.5" step="0.05"></span></label>
+            <label>permutations<input id="an-gr-np" type="number" value="1024" min="100" step="100"></label>
+          </div>
+          <button id="an-gr-run" class="btn primary wide">Group statistics</button><div class="out" id="an-gr-out"></div>
+        </div>
         <!-- source -->
         <div class="ctl" data-view="source">
           <h4>Inverse solution</h4>
           <div class="form">
             <label>condition<select id="src-cond"></select></label>
-            <label>method<select id="src-method"><option>dSPM</option><option>sLORETA</option><option>eLORETA</option><option>MNE</option><option value="lcmv">LCMV</option></select></label>
+            <label>method<select id="src-method"><option>dSPM</option><option>sLORETA</option><option>eLORETA</option><option>MNE</option><option value="lcmv">LCMV</option><option value="dics">DICS (band power)</option></select></label>
+            <label class="dics-only" hidden>DICS band (Hz)<span class="pair"><input id="src-dics-fmin" type="number" value="8" step="1"><input id="src-dics-fmax" type="number" value="12" step="1"></span></label>
+            <label class="dics-only" hidden>active (s)<span class="pair"><input id="src-dics-a0" type="number" value="0.1" step="0.05"><input id="src-dics-a1" type="number" value="0.5" step="0.05"></span></label>
+            <label class="dics-only" hidden>baseline (s)<span class="pair"><input id="src-dics-b0" type="number" value="-0.4" step="0.05"><input id="src-dics-b1" type="number" value="0" step="0.05"></span></label>
             <label>SNR<input id="src-snr" type="number" value="3" step="0.5"></label>
             <label>orientation<select id="src-ori"><option value="norm">free (norm)</option><option value="normal">normal (signed)</option></select></label>
           </div>

@@ -589,9 +589,12 @@ export async function runInverse(req) {
 }
 $('src-run').onclick = async () => {
   const b = $('src-run'); busy(b, true);
-  try { await runInverse({ method: $('src-method').value, snr: +$('src-snr').value, pick_ori: $('src-ori').value, condition: +$('src-cond').value || 0, mixed: !!S.volSrc && ($('src-mixed').checked || S.atlases[srcAtlas()]?.kind !== 'cortical') }); }
+  const req = { method: $('src-method').value, snr: +$('src-snr').value, pick_ori: $('src-ori').value, condition: +$('src-cond').value || 0, mixed: !!S.volSrc && ($('src-mixed').checked || S.atlases[srcAtlas()]?.kind !== 'cortical') };
+  if (req.method === 'dics') Object.assign(req, { dics_fmin: +$('src-dics-fmin').value, dics_fmax: +$('src-dics-fmax').value, dics_active: [+$('src-dics-a0').value, +$('src-dics-a1').value], dics_baseline: [+$('src-dics-b0').value, +$('src-dics-b1').value] });
+  try { await runInverse(req); }
   finally { busy(b, false); }
 };
+$('src-method').addEventListener('change', () => document.querySelectorAll('.dics-only').forEach(l => l.hidden = $('src-method').value !== 'dics'));
 async function loadParcels(i) {
   if (!S.stc) return;
   await atlasInfo(i); await ggsegFor(i);

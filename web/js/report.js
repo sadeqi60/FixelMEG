@@ -8,9 +8,9 @@ import { printPalette } from './theme.js';
 import { FORMULAS } from './math.js';
 import { domTables, sectionFigures } from './exporter.js';
 
-const ORDER = ['data', 'pre', 'evoked', 'mri', 'coreg', 'source', 'conn', 'hmm', 'sleep'];
-const TITLES = { data: 'Recording and data quality', pre: 'Preprocessing', evoked: 'Epochs and evoked responses', mri: 'Anatomy, segmentation and atlases', coreg: 'MEG–MRI coregistration', source: 'Source imaging', conn: 'Functional connectivity', hmm: 'Brain-state dynamics (HMM)', sleep: 'Sleep architecture, spindles and slow waves' };
-const EQS = { data: ['welch'], pre: ['fir', 'ica'], evoked: ['evoked'], mri: ['meshnet'], coreg: ['icp'], source: ['mne', 'dspm', 'lcmv', 'eegbem'], conn: ['wpli', 'coh', 'aec', 'graph'], hmm: ['hmm'], sleep: ['spindle'] };
+const ORDER = ['data', 'pre', 'evoked', 'mri', 'coreg', 'source', 'conn', 'hmm', 'sleep', 'ana'];
+const TITLES = { data: 'Recording and data quality', pre: 'Preprocessing', evoked: 'Epochs and evoked responses', mri: 'Anatomy, segmentation and atlases', coreg: 'MEG–MRI coregistration', source: 'Source imaging', conn: 'Functional connectivity', hmm: 'Brain-state dynamics (HMM)', sleep: 'Sleep architecture, spindles and slow waves', ana: 'Time-frequency, cluster statistics, decoding and group analysis' };
+const EQS = { data: ['welch'], pre: ['fir', 'ica'], evoked: ['evoked'], mri: ['meshnet'], coreg: ['icp'], source: ['mne', 'dspm', 'lcmv', 'dics', 'eegbem'], conn: ['wpli', 'coh', 'aec', 'graph'], hmm: ['hmm'], sleep: ['spindle'], ana: ['morlet', 'cluster', 'decoding'] };
 
 let worker = null, seq = 0, lastPdf = null;
 const pending = new Map();
@@ -78,6 +78,10 @@ function lead(sec) {
     case 'coreg': return S.coreg ? `MEG head coordinates were aligned with MRI coordinates by ${S.coreg.method || 'the chosen method'}.` : '';
     case 'source': { const q = S.stc?.req; return q ? `Single-layer BEM forward model and ${q.method} inverse solution${q.snr ? ` (SNR = ${q.snr}, λ² = ${(1 / (q.snr * q.snr)).toFixed(3)})` : ''}${q.loose != null ? `, loose orientation ${q.loose}` : ''}${q.depth != null ? `, depth weighting ${q.depth}` : ''}. Region values are summarised with the selected atlas.` : ''; }
     case 'conn': { const q = S.conn?.req; return q ? `Atlas-region time courses (${q.atlas != null ? (S.atlases?.[q.atlas]?.name || 'atlas ' + q.atlas) : ''}) were extracted from the source estimate and ${q.method} was computed in ${q.fmin}–${q.fmax} Hz. Graph measures use the thresholded weighted network.` : ''; }
+    case 'ana': { const A = S.analyses || {}; return [A.tf ? `Time-frequency power from complex Morlet wavelets (${A.tf.freqs[0].toFixed(1)}–${A.tf.freqs[A.tf.freqs.length - 1].toFixed(1)} Hz, ${A.tfReq.n_cycles > 0 ? A.tfReq.n_cycles + ' cycles' : 'f/2 cycles'}, ${A.tf.mode} baseline) averaged over ${A.tf.n_chan} channels, with inter-trial coherence.` : '',
+      A.cl ? `Spatio-temporal cluster permutation test (${A.cl.test}, cluster-forming threshold ${A.cl.threshold.toFixed(2)}, ${A.cl.n_perm} permutations${A.cl.exact ? ', exact' : ''}).` : '',
+      A.dc ? `Time-resolved decoding of ${A.dc.label} with standardised Ledoit–Wolf shrinkage LDA, ${A.dc.n_splits}-fold stratified cross-validation and ROC AUC (peak ${A.dc.peak.auc.toFixed(3)} at ${(A.dc.peak.t * 1000).toFixed(0)} ms).` : '',
+      A.gr ? `Group analysis of ${A.gr.n_subjects} subjects: paired cluster permutation test of ${A.gr.cond_a}${A.gr.cond_b ? ' − ' + A.gr.cond_b : ' against zero'} across subjects.` : ''].join(' ').trim(); }
   }
   return '';
 }

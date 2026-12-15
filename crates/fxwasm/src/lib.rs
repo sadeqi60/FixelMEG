@@ -72,6 +72,31 @@ impl Engine {
         let r: fxcore::session_sleep::SleepRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.sleep_analyze(&r).map(js).map_err(jerr)
     }
+    pub fn tfr(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_analysis::TfrRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.tfr(&r).map(js).map_err(jerr)
+    }
+    pub fn cluster_test(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_analysis::ClusterRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.cluster_test(&r).map(js).map_err(jerr)
+    }
+    pub fn decode(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_analysis::DecodeRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.decode(&r).map(js).map_err(jerr)
+    }
+    pub fn group_add(&mut self, name: &str) -> Result<String, JsValue> {
+        self.s.group_add(name).map(js).map_err(jerr)
+    }
+    pub fn group_list(&self) -> String {
+        self.s.group_list().to_string()
+    }
+    pub fn group_remove(&mut self, i: usize) -> String {
+        self.s.group_remove(i).to_string()
+    }
+    pub fn group_analyze(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_analysis::GroupRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.group_analyze(&r).map(js).map_err(jerr)
+    }
     pub fn erp_measures(&self, json: &str) -> Result<String, JsValue> {
         let r: fxcore::session_eeg::ErpRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.erp_measures(&r).map(js).map_err(jerr)

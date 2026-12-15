@@ -31,9 +31,9 @@ export const K = (pal) => pal.fscale || 1;
 const LW = (pal) => pal.lwscale || 1;
 function font(pal, size, weight = '') { return `${weight ? weight + ' ' : ''}${+(size * K(pal)).toFixed(2)}px ${pal.font}`; }
 /** Width of the widest y tick label for a range (for automatic margins). */
-function yTickWidth(ctx, pal, yr, h) {
+function yTickWidth(ctx, pal, yr, h, f = fmt) {
   ctx.save(); ctx.font = font(pal, 10.5);
-  let m = 0; for (const v of ticks(yr[0], yr[1], Math.max(2, Math.round(h / 55)))) m = Math.max(m, ctx.measureText(fmt(v)).width);
+  let m = 0; for (const v of ticks(yr[0], yr[1], Math.max(2, Math.round(h / 55)))) m = Math.max(m, ctx.measureText(f(v)).width);
   ctx.restore(); return m;
 }
 
@@ -57,7 +57,7 @@ export function axes(ctx, L, pal, o = {}) {
       const y = Y(v); if (y < L.y - 0.5 || y > L.y + L.h + 0.5) continue;
       if (!pal.nogrid) { ctx.beginPath(); ctx.moveTo(L.x, y); ctx.lineTo(L.x + L.w, y); ctx.stroke(); }
       if (pal.ticks) { ctx.save(); ctx.strokeStyle = pal.axis; ctx.beginPath(); ctx.moveTo(L.x - 3 * k, y); ctx.lineTo(L.x, y); ctx.stroke(); ctx.restore(); }
-      ctx.fillText(fmt(v), L.x - 6 * k, y);
+      ctx.fillText(o.yfmt ? o.yfmt(v) : fmt(v), L.x - 6 * k, y);
     }
   }
   ctx.strokeStyle = pal.axis; ctx.lineWidth = 1 * LW(pal);
@@ -449,7 +449,7 @@ export function heatmap(ctx, w, h, pal, d) {
   const xr0 = [d.xs[0] - dx / 2, d.xs[nx - 1] + dx / 2], yr0 = [d.ys[0] - dy / 2, d.ys[ny - 1] + dy / 2];
   const xr = d.view?.x || xr0, yr = d.view?.y || yr0;
   const hh = h - (d.xlabel ? 46 : 30) * k - (d.unit != null ? 26 * k : 0);
-  const yw = yTickWidth(ctx, pal, yr, hh);
+  const yw = yTickWidth(ctx, pal, yr, hh, d.yfmt || fmt);
   const left = yw + (d.ylabel ? 26 : 12) * k;
   const L = mapper({ x: left, y: 10 * k, w: w - left - 12 * k, h: hh - 4 * k, xr, yr, kind: 'heatmap', full: { x: xr0, y: yr0 }, yw });
   let lo = d.lo, hi = d.hi;
@@ -475,7 +475,7 @@ export function heatmap(ctx, w, h, pal, d) {
     }
   }
   ctx.restore();
-  axes(ctx, L, pal, { xlabel: d.xlabel, ylabel: d.ylabel, xfmt: d.xfmt });
+  axes(ctx, L, pal, { xlabel: d.xlabel, ylabel: d.ylabel, xfmt: d.xfmt, yfmt: d.yfmt });
   if (d.unit != null) colorbar(ctx, L.x + L.w / 2 - 70 * k, L.y + L.h + (d.xlabel ? 42 : 26) * k, 140 * k, 6 * k, cmap, lo, hi, d.unit, pal);
   L.lo = lo; L.hi = hi;
   return L;

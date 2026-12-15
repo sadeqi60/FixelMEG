@@ -2,6 +2,18 @@
 // reports. Each entry keeps both notations side by side so they stay in sync.
 
 export const FORMULAS = {
+  morlet: { label: 'Morlet time-frequency power and inter-trial coherence',
+    tex: String.raw`w_f(t)=A\,e^{2\pi i f t}e^{-t^2/2\sigma_t^2},\;\sigma_t=\frac{n_c}{2\pi f};\quad P(f,t)=\frac1N\sum_n|x_n * w_f|^2,\quad \mathrm{ITC}(f,t)=\Big|\frac1N\sum_n\frac{x_n*w_f}{|x_n*w_f|}\Big|`,
+    typ: String.raw`w_f (t) = A e^(2 pi i f t) e^(-t^2 \/ 2 sigma_t^2), sigma_t = n_c / (2 pi f); P(f,t) = 1/N sum_n |x_n * w_f|^2, "ITC"(f,t) = |1/N sum_n (x_n * w_f) / (|x_n * w_f|)|` },
+  cluster: { label: 'Cluster-based permutation test (Maris & Oostenveld 2007)',
+    tex: String.raw`S_c=\sum_{(t,ch)\in c}T(t,ch),\;|T|>T_{\text{thr}};\quad p_c=\frac{\#\{\pi:\max_{c'}|S_{c'}^{\pi}|\ge|S_c|\}}{N_\pi}`,
+    typ: String.raw`S_c = sum_((t,"ch") in c) T(t,"ch"), |T| > T_"thr"; p_c = (\#{pi: max_(c') |S_(c')^pi| >= |S_c|}) / N_pi` },
+  decoding: { label: 'Time-resolved decoding (shrinkage LDA, cross-validated ROC AUC)',
+    tex: String.raw`\mathbf w=\hat\Sigma_{\text{LW}}^{-1}(\boldsymbol\mu_1-\boldsymbol\mu_0),\quad \hat\Sigma_{\text{LW}}=(1-\alpha)S+\alpha\,\tfrac{\operatorname{tr}S}{p}I,\quad \mathrm{AUC}(t)=P\big(\mathbf w^\top\mathbf x_1(t)>\mathbf w^\top\mathbf x_0(t)\big)`,
+    typ: String.raw`bold(w) = hat(Sigma)_"LW"^(-1) (bold(mu)_1 - bold(mu)_0), hat(Sigma)_"LW" = (1-alpha) S + alpha ("tr" S)/p I, "AUC"(t) = P(bold(w)^T bold(x)_1 (t) > bold(w)^T bold(x)_0 (t))` },
+  dics: { label: 'DICS beamformer (unit-noise-gain, max-power orientation)',
+    tex: String.raw`\mathbf w_r=\frac{C^{-1}\mathbf l_r}{\sqrt{\mathbf l_r^\top C^{-2}\mathbf l_r}},\;C=\operatorname{Re}\,\mathrm{CSD}(f)+\lambda I;\quad \Delta P_r=10\log_{10}\frac{\mathbf w_r^\top C_{\text{act}}\mathbf w_r}{\mathbf w_r^\top C_{\text{base}}\mathbf w_r}`,
+    typ: String.raw`bold(w)_r = (C^(-1) bold(l)_r) / sqrt(bold(l)_r^T C^(-2) bold(l)_r), C = "Re" "CSD"(f) + lambda I; Delta P_r = 10 log_10 (bold(w)_r^T C_"act" bold(w)_r) / (bold(w)_r^T C_"base" bold(w)_r)` },
   spindle: { label: 'Sleep spindles (Lacourse et al. 2018) and slow waves',
     tex: String.raw`\text{spindle}(t)\!:\;\frac{P_{\sigma}(t)}{P_{1\text{–}30}(t)}\ge 0.2\;\wedge\;\rho\big(x_\sigma,x_{1\text{–}30}\big)_{0.3\,\mathrm s}\ge 0.65\;\wedge\;\mathrm{RMS}_\sigma(t)\ge \bar r+1.5\,s_r`,
     typ: String.raw`"spindle"(t): P_sigma(t) / P_(1-30)(t) >= 0.2 and rho(x_sigma, x_(1-30))_(0.3 s) >= 0.65 and "RMS"_sigma(t) >= macron(r) + 1.5 s_r` },

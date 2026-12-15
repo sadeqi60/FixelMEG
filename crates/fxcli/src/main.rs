@@ -250,6 +250,41 @@ fn main() {
                 let s = k.apply(&d32, data.cols);
                 write_f32(&format!("{}_{}_normal.bin", args[3], m), &s);
             }
+            if spec.get("data_cov").is_some() {
+                let dc = fmat(&spec["data_cov"]);
+                let w = cov::whitener(&pc).matmul(&proj);
+                let lrank = spec["lcmv_rank"].as_u64().unwrap() as usize;
+                let t0 = std::time::Instant::now();
+                let f = inverse::lcmv(&gain, &dc, &w, Some(&nn), 0.05, Some(lrank));
+                eprintln!("lcmv {:?}", t0.elapsed());
+                write_f64(&format!("{}_lcmv_w.bin", args[3]), &f.data);
+            }
+            if let Some(eb) = spec.get("epochs_bin").and_then(|v| v.as_str()) {
+                // DICS: CSD (Morlet) of the active and baseline windows, noise CSD whitening
+                let (ne, nt) = (spec["n_epochs"].as_u64().unwrap() as usize, spec["n_times"].as_u64().unwrap() as usize);
+                let x: Vec<f32> = read_f64(eb).iter().map(|&v| v as f32).collect();
+                let eps: Vec<&[f32]> = x.chunks(n * nt).collect();
+                assert_eq!(eps.len(), ne);
+                let fq: Vec<f64> = spec["freqs"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+                let ncy: Vec<f64> = spec["n_cycles"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+                let (sf, t0) = (spec["sfreq"].as_f64().unwrap(), spec["t0"].as_f64().unwrap());
+                let win = |k: &str| (spec[k][0].as_f64().unwrap(), spec[k][1].as_f64().unwrap());
+                let mean = |v: Vec<linalg::Mat>| { let mut m = linalg::Mat::zeros(n, n); for c in &v { for i in 0..n * n { m.data[i] += c.data[i] / v.len() as f64; } } m };
+                let tm = std::time::Instant::now();
+                let (a0, a1) = win("active");
+                let (b0, b1) = win("baseline");
+                let ca = mean(fxcore::tfr::csd_morlet_real(&eps, n, nt, sf, t0, a0, a1, &fq, &ncy).unwrap());
+                let cb = mean(fxcore::tfr::csd_morlet_real(&eps, n, nt, sf, t0, b0, b1, &fq, &ncy).unwrap());
+                eprintln!("csd {:?}", tm.elapsed());
+                write_f64(&format!("{}_csd_active.bin", args[3]), &ca.data);
+                let drank = spec["dics_rank"].as_u64().unwrap() as usize;
+                let pcn = cov::prepare_noise_cov(&cb, &proj, &blocks, &[drank]);
+                let w = cov::whitener(&pcn).matmul(&proj);
+                let f = inverse::lcmv(&gain, &ca, &w, Some(&nn), 0.05, Some(drank));
+                let pw = inverse::beam_power(&f, &ca);
+                eprintln!("dics total {:?}", tm.elapsed());
+                write_f64(&format!("{}_dics_power.bin", args[3]), &pw);
+            }
         }
         "info" => {
             let buf = std::fs::read(&args[2]).unwrap();
@@ -364,6 +399,48 @@ fn main() {
             let names: Vec<String> = ss.info.as_ref().unwrap().chs.iter().filter(|c| c.type_str() == "eeg").map(|c| c.name.clone()).collect();
             std::fs::write("/tmp/work/eeg_names.json", serde_json::json!(names).to_string()).unwrap();
             eprintln!("reference {}", ss.set_reference("average", &[]).unwrap());
+        }
+        "anaval" => {
+            // args: dir — validation of Morlet TFR, cluster permutation tests and decoding
+            let d = &args[2];
+            let m: Value = serde_json::from_str(&std::fs::read_to_string(format!("{d}/meta.json")).unwrap()).unwrap();
+            let u = |k: &str| m[k].as_u64().unwrap() as usize;
+            let fv = |k: &str| -> Vec<f64> { m[k].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+            let mut out = serde_json::Map::new();
+            // TFR
+            let (ne, nc, nt) = (u("tfr_e"), u("tfr_c"), u("tfr_t"));
+            let x: Vec<f32> = read_f64(&format!("{d}/tfr_x.bin")).iter().map(|&v| v as f32).collect();
+            let eps: Vec<&[f32]> = x.chunks(nc * nt).collect();
+            let t0 = std::time::Instant::now();
+            let r = fxcore::tfr::tfr_morlet(&eps, nc, nt, m["sfreq"].as_f64().unwrap(), &fv("freqs"), &fv("n_cycles"), true, true).unwrap();
+            eprintln!("tfr {:?}", t0.elapsed());
+            let _ = ne;
+            write_f64(&format!("{d}/out_tfr_power.bin"), &r.power);
+            write_f64(&format!("{d}/out_tfr_itc.bin"), &r.itc);
+            // clusters
+            let (no, ct, cc) = (u("clu_n"), u("clu_t"), u("clu_c"));
+            let adj: Vec<Vec<usize>> = serde_json::from_value(m["adj"].clone()).unwrap();
+            let cx = read_f64(&format!("{d}/clu_x.bin"));
+            let rows: Vec<Vec<f64>> = cx.chunks(ct * cc).map(|c| c.to_vec()).collect();
+            let _ = no;
+            let t0 = std::time::Instant::now();
+            let r1 = fxcore::stats::cluster_1samp(&rows, ct, cc, &adj, None, 0, 1024, 1);
+            eprintln!("clu1 {:?} exact={}", t0.elapsed(), r1.exact);
+            out.insert("c1".into(), serde_json::json!({"stat": r1.stat, "thr": r1.threshold, "clusters": r1.clusters, "p": r1.p_values, "h0": r1.h0}));
+            let na = u("clu2_na");
+            let r2 = fxcore::stats::cluster_2group(&rows[..na], &rows[na..], ct, cc, &adj, None, 2000, 7);
+            out.insert("c2".into(), serde_json::json!({"stat": r2.stat, "thr": r2.threshold, "clusters": r2.clusters, "p": r2.p_values}));
+            // decoding
+            let (de, dc, dt) = (u("dec_e"), u("dec_c"), u("dec_t"));
+            let dx: Vec<f32> = read_f64(&format!("{d}/dec_x.bin")).iter().map(|&v| v as f32).collect();
+            let dex: Vec<Vec<f32>> = dx.chunks(dc * dt).map(|c| c.to_vec()).collect();
+            let y: Vec<bool> = m["dec_y"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() == 1).collect();
+            let _ = de;
+            let t0 = std::time::Instant::now();
+            let (auc, _) = fxcore::decode::sliding_auc(&dex, &y, dc, dt, 5);
+            eprintln!("decode {:?}", t0.elapsed());
+            out.insert("auc".into(), serde_json::json!(auc));
+            std::fs::write(format!("{d}/out.json"), serde_json::to_string(&Value::Object(out)).unwrap()).unwrap();
         }
         "sleepdet" => {
             // args: data.bin(f64 µV) sf out.json — spindles + slow waves (YASA validation)
