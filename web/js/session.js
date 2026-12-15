@@ -1,0 +1,177 @@
+// Session save / restore. A session file is JSON: the recorded pipeline
+// (inputs + every processing step with its parameters), UI state, figure
+// zoom and annotations, linked selections, key results, and (optionally) the
+// brainchop segmentation so restoring skips the slowest step. Input data files
+// are referenced by name and size and re-selected on restore (they can be GBs).
+import { $, S, eng, toast, esc, modal, closeModal, job } from './core.js';
+import { bus, figures, download } from './fig.js';
+import * as APP from './app.js';
+import * as A from './anat.js';
+import * as IN from './inputs.js';
+
+let UI = {};
+export function init(ui) {
+  UI = ui;
+  $('btn-save-session').onclick = () => saveSession();
+  $('in-session').addEventListener('change', async (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) openSession(JSON.parse(await f.text())); });
+}
+
+async function gzipB64(u8) {
+  const cs = new Blob([u8]).stream().pipeThrough(new CompressionStream('gzip'));
+  const buf = new Uint8Array(await new Response(cs).arrayBuffer());
+  let s = ''; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function b64(s) { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+
+function controlState() {
+  const c = {};
+  document.querySelectorAll('#drawer input, #drawer select, #drawer textarea').forEach(el => {
+    if (!el.id || el.type === 'file') return;
+    c[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+  });
+  c.__conditions = [...document.querySelectorAll('#cond-builder input[type=text]')].map(i => [i.dataset.id, i.value]);
+  return c;
+}
+function applyControls(c, ids = null) {
+  for (const [id, v] of Object.entries(c || {})) {
+    if (id.startsWith('__') || (ids && !ids.includes(id))) continue;
+    const el = document.getElementById(id); if (!el) continue;
+    if (el.type === 'checkbox') el.checked = !!v; else if (el.tagName !== 'SELECT' || [...el.options].some(o => o.value === v)) el.value = v;
+  }
+}
+
+export function sessionResults() {
+  const r = {};
+  if (S.info) r.recording = { file: S.fileName, sfreq: S.info.sfreq, duration: S.info.duration, n_channels: S.info.n_channels, bads: S.info.bads, format: S.info.format };
+  if (S.ica) r.ica = { n_comp: S.ica.n_comp, explained: S.ica.explained, scores: S.ica.scores, excluded: [...S.icaEx] };
+  if (S.conds?.length) r.conditions = S.conds;
+  if (S.coreg) r.coregistration = { ...S.coreg, trans: S.trans };
+  if (S.stc) r.source = { method: S.stc.req, peak: S.stc.peak, n_src: S.stc.n_src, active_rois: S.activeRois?.slice(0, 40) };
+  if (S.conn) r.connectivity = { request: S.conn.req, labels: S.conn.labels, directed: S.conn.directed, matrix: Array.from(S.conn.matrix, v => +(+v).toPrecision(6)), graph: S.conn.graph };
+  r.log = S.log;
+  return r;
+}
+
+export async function saveSession(opts = {}) {
+  const embed = opts.embedLabels ?? true;
+  const ses = {
+    format: 'fixelmeg-session', version: 1, created: new Date().toISOString(), app: 'fixelMEG', dataset: S.dataset,
+    recipe: S.recipe,
+    ui: { view: APP.currentView, theme: document.documentElement.dataset.theme, controls: controlState(), icaExclude: [...S.icaEx], drawerPinned: document.body.classList.contains('drawer-pinned') },
+    figures: Object.fromEntries([...figures.values()].map(f => [f.id, f.state()])),
+    linked: { time: bus.get('time'), roi: bus.get('roi'), channel: bus.get('channel'), rawTime: bus.get('rawTime') },
+    results: sessionResults(),
+    embedded: {},
+  };
+  if (embed && S.segModel && S.recipe.some(r => r.op === 'segment')) {
+    try { ses.embedded.labels = { model: S.segModel, gzip_base64: await gzipB64(await eng.call('labels')) }; } catch (e) { console.warn('labels not embedded', e); }
+  }
+  const name = (S.dataset || 'session').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'session';
+  download(`fixelmeg-${name}-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(ses), 'application/json');
+  toast(`Session saved (${S.recipe.length} steps${ses.embedded.labels ? ', segmentation embedded' : ''})`, 'ok');
+  return ses;
+}
+
+/** Which input files does a session need? */
+function requiredInputs(ses) {
+  const req = [];
+  for (const r of ses.recipe) {
+    if (r.op === 'load_meg') req.push({ kind: 'file', op: r, name: r.params.file.name, size: r.params.file.size, label: 'recording' });
+    if (r.op === 'load_mri') req.push({ kind: 'file', op: r, name: r.params.file.name, size: r.params.file.size, label: 'MRI' });
+    if (r.op === 'load_dicom') req.push({ kind: 'dicom', op: r, name: r.params.description || r.params.first, label: `DICOM series (${r.params.n_files} files)` });
+    if (r.op === 'load_bids') req.push({ kind: 'bids', op: r, name: r.params.dataset, label: 'BIDS dataset folder' });
+  }
+  return req;
+}
+
+export function openSession(ses) {
+  if (ses?.format !== 'fixelmeg-session') return toast('Not a fixelMEG session file', true);
+  const req = requiredInputs(ses);
+  const got = new Map();
+  const segEmbedded = !!ses.embedded?.labels;
+  const body = modal('Restore session', `
+    <p class="note">${esc(ses.dataset || 'Unnamed session')} · saved ${esc(ses.created?.slice(0, 16).replace('T', ' '))} · ${ses.recipe.length} steps${segEmbedded ? ' · segmentation embedded (brainchop is skipped)' : ''}</p>
+    <div class="bids-tree" id="ses-req">${req.map((r, i) => `<label data-i="${i}"><span class="st">○</span> ${esc(r.label)}: <b>${esc(r.name)}</b>${r.size ? ` <small>${(r.size / 1e6).toFixed(1)} MB</small>` : ''}</label>`).join('') || '<p class="hint">This session has no input files.</p>'}</div>
+    <div class="row">${req.some(r => r.kind === 'file') ? '<label class="btn small">Select files<input type="file" id="ses-files" multiple hidden></label>' : ''}
+    ${req.some(r => r.kind !== 'file') ? '<label class="btn small">Select folder<input type="file" id="ses-dir" webkitdirectory multiple hidden></label>' : ''}</div>
+    <p class="hint">Files are matched by name. Missing inputs are skipped together with the steps that need them.</p>
+    <button class="btn primary wide" id="ses-go">Restore</button>`);
+  const mark = () => body.querySelectorAll('#ses-req label').forEach(l => { const ok = got.has(+l.dataset.i); l.querySelector('.st').textContent = ok ? '●' : '○'; l.style.borderColor = ok ? 'var(--ok)' : ''; });
+  const match = (items) => {
+    req.forEach((r, i) => {
+      if (r.kind === 'file') { const f = items.find(x => x.file.name === r.name && (!r.size || x.file.size === r.size)) || items.find(x => x.file.name === r.name); if (f) got.set(i, f.file); }
+      else if (items.length) got.set(i, items);
+    });
+    mark();
+  };
+  body.querySelector('#ses-files')?.addEventListener('change', (e) => match([...e.target.files].map(f => ({ path: f.name, file: f }))));
+  body.querySelector('#ses-dir')?.addEventListener('change', (e) => match([...e.target.files].map(f => ({ path: f.webkitRelativePath || f.name, file: f }))));
+  body.querySelector('#ses-go').onclick = () => { closeModal(); restore(ses, req, got); };
+}
+
+async function restore(ses, req, got) {
+  S.restoring = true;
+  const t0 = performance.now();
+  const inputOf = (op) => { const i = req.findIndex(r => r.op === op); return i >= 0 ? got.get(i) : null; };
+  const skip = new Set();
+  let haveMeg = false, haveMri = false;
+  applyControls(ses.ui?.controls);
+  try {
+    const R = ses.recipe;
+    for (let k = 0; k < R.length; k++) {
+      const { op, params: p } = R[k];
+      try {
+        switch (op) {
+          case 'load_meg': { const f = inputOf(R[k]); if (!f) { skip.add('meg'); break; } await IN.loadMegFile(f, { noRecord: true, keepRecipe: true }); haveMeg = true; break; }
+          case 'load_bids': {
+            const items = inputOf(R[k]); if (!items) { skip.add('meg'); skip.add('mri'); break; }
+            S.bids = null;
+            await IN.openBids(items, { run: p.run, sub: p.sub, t1: false, events: false, bads: false, landmarks: p.landmarks });
+            haveMeg = !!p.run; break;
+          }
+          case 'load_bids_t1': {
+            if (!S.bids) break;
+            const an = S.bids.B.anats.find(a => a.file.rel === p.t1); if (!an) break;
+            let lm = null; if (an.json && p.landmarks) { try { lm = JSON.parse(await an.json.file.text()).AnatomicalLandmarkCoordinates; } catch (e) { } }
+            await IN.loadMriFile(an.file.file, { noRecord: true, landmarks: lm }); haveMri = true; break;
+          }
+          case 'set_bads': if (haveMeg) { await eng.call('set_bads', [JSON.stringify(p.bads)]); S.info.bads = p.bads; S.info.channels.forEach(c => c.bad = p.bads.includes(c.name)); } break;
+          case 'set_events': if (haveMeg) { const r = JSON.parse(await eng.call('set_events', [JSON.stringify(p.events)])); S.eventLabels = { ...(S.eventLabels || {}), ...p.labels }; APP.renderEvents({ ...r, samples: p.events.map(e => e[0]), ids: p.events.map(e => e[1]), channel: p.source }); } break;
+          case 'psd': if (haveMeg) await APP.runPsd(p.type); break;
+          case 'filter': if (haveMeg) await APP.runFilter(p); break;
+          case 'ica_fit': if (haveMeg) await APP.runIcaFit(p.n, p.seed); break;
+          case 'ica_apply': if (haveMeg && S.ica) { S.icaEx = new Set(p.exclude); await APP.runIcaApply(p.exclude); } break;
+          case 'epochs': if (haveMeg) { if (ses.ui?.controls?.__conditions) for (const [id, v] of ses.ui.controls.__conditions) { const i = document.querySelector(`#cond-builder input[data-id="${id}"]`); if (i) i.value = v; } await APP.runEpochs(p); } break;
+          case 'load_mri': { const f = inputOf(R[k]); if (!f) { skip.add('mri'); break; } await IN.loadMriFile(f, { noRecord: true }); haveMri = true; break; }
+          case 'load_dicom': { const items = inputOf(R[k]); if (!items) { skip.add('mri'); break; } await IN.loadDicom(items, { noRecord: true, series: p.series }); haveMri = true; break; }
+          case 'segment': {
+            if (!haveMri) break;
+            const ba = R.slice(k + 1).find(x => x.op === 'build_anatomy');
+            const emb = ses.embedded?.labels && ses.embedded.labels.model === p.model ? { labels: b64(ses.embedded.labels.gzip_base64) } : null;
+            await A.runSegment(p.model, p.device, ba?.params.spacing ?? 5, emb);
+            break;
+          }
+          case 'build_anatomy': break; // done with segment
+          case 'set_trans': if (haveMri && haveMeg && S.anatReady) await A.applyTrans(p.trans, p.method); break;
+          case 'inverse': if (S.anatReady && haveMeg && S.conds.length) await A.runInverse(p); break;
+          case 'connectivity': if (S.anatReady && haveMeg) await A.runConnectivity(p); break;
+          default: break;
+        }
+      } catch (e) { console.error('restore step failed', op, e); toast(`Restore: step "${op}" failed: ${e.message || e}`, true); }
+    }
+  } finally {
+    S.restoring = false;
+    S.recipe = ses.recipe.slice();
+  }
+  // UI state
+  applyControls(ses.ui?.controls);
+  if (ses.ui?.icaExclude && S.ica) { S.icaEx = new Set(ses.ui.icaExclude); document.querySelectorAll('.icacomp').forEach((d, c) => d.classList.toggle('ex', S.icaEx.has(c))); }
+  for (const [id, st] of Object.entries(ses.figures || {})) figures.get(id)?.restore(st);
+  if (ses.linked) { for (const k of ['time', 'roi', 'channel', 'rawTime']) if (ses.linked[k] != null) bus.set(k, ses.linked[k], 'session'); }
+  if (ses.ui?.theme && ses.ui.theme !== document.documentElement.dataset.theme) $('theme-toggle').click();
+  if (ses.ui?.view) UI.showView(ses.ui.view);
+  figures.forEach(f => f.redraw());
+  APP.inspectHover && document.dispatchEvent(new Event('fx-annotations'));
+  toast(`Session restored in ${((performance.now() - t0) / 1000).toFixed(1)} s${skip.size ? ` (skipped: ${[...skip].join(', ')} — inputs not provided)` : ''}`, skip.size ? '' : 'ok');
+}

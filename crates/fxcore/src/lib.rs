@@ -19,4 +19,7 @@ pub mod preproc;
 pub mod connectivity;
 pub mod clock;
 pub mod topomap;
+pub mod mat;
+pub mod dicom;
+pub mod ggseg;
 pub mod session;

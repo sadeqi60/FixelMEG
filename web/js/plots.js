@@ -1,126 +1,233 @@
-// Canvas plotting helpers (HiDPI aware). Pure rendering; all numbers come from Rust.
+// Figure renderers. Each draws into any Canvas2D-like context (a real canvas
+// on screen, an SvgCtx for vector export) and returns a layout object that the
+// figure framework uses for zoom, hover and annotations. All numbers come from
+// the Rust engine; these functions only draw.
+import { cmaps, css } from './theme.js';
+export { cmaps, css };
 
-export function setup(canvas) {
-  const dpr = window.devicePixelRatio || 1;
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
-  }
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
-  return { ctx, w, h };
-}
-
-// ------------------------------------------------------------- colormaps
-const lerp = (a, b, t) => a + (b - a) * t;
-function ramp(stops) {
-  return (t) => {
-    t = Math.max(0, Math.min(1, t));
-    const n = stops.length - 1, i = Math.min(n - 1, Math.floor(t * n)), f = t * n - i;
-    const a = stops[i], b = stops[i + 1];
-    return [lerp(a[0], b[0], f), lerp(a[1], b[1], f), lerp(a[2], b[2], f)];
-  };
-}
-export const cmaps = {
-  rdbu: ramp([[5, 48, 97], [33, 102, 172], [67, 147, 195], [146, 197, 222], [247, 247, 247], [244, 165, 130], [214, 96, 77], [178, 24, 43], [103, 0, 31]]),
-  hot: ramp([[20, 0, 0], [120, 10, 10], [220, 60, 10], [255, 160, 20], [255, 240, 120], [255, 255, 255]]),
-  viridis: ramp([[68, 1, 84], [72, 40, 120], [62, 74, 137], [49, 104, 142], [38, 130, 142], [31, 158, 137], [53, 183, 121], [109, 205, 89], [180, 222, 44], [253, 231, 37]]),
-  magma: ramp([[0, 0, 4], [28, 16, 68], [79, 18, 123], [129, 37, 129], [181, 54, 122], [229, 80, 100], [251, 135, 97], [254, 194, 135], [252, 253, 191]]),
-};
-export const css = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
-
-// ---------------------------------------------------------------- axes
-export function axes(ctx, x0, y0, w, h, xr, yr, opts = {}) {
-  ctx.strokeStyle = '#23304f'; ctx.fillStyle = '#8a98b8'; ctx.font = '11px system-ui'; ctx.lineWidth = 1;
-  const nt = opts.nx || 6;
-  for (let i = 0; i <= nt; i++) {
-    const v = xr[0] + (xr[1] - xr[0]) * i / nt, x = x0 + w * i / nt;
-    ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y0 + h); ctx.stroke();
-    ctx.fillText(fmt(v) + (i === nt && opts.xunit ? ' ' + opts.xunit : ''), x - 10, y0 + h + 14);
-  }
-  if (yr) {
-    const ny = opts.ny || 4;
-    for (let i = 0; i <= ny; i++) {
-      const v = yr[0] + (yr[1] - yr[0]) * i / ny, y = y0 + h - h * i / ny;
-      ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x0 + w, y); ctx.stroke();
-      ctx.fillText(fmt(v), 2, y + 4);
-    }
-  }
-}
 export function fmt(v) {
   const a = Math.abs(v);
+  if (!isFinite(v)) return '–';
   if (a === 0) return '0';
-  if (a >= 1000 || a < 0.01) return v.toExponential(1);
-  return (+v.toFixed(a >= 10 ? 0 : a >= 1 ? 1 : 2)).toString();
+  if (a >= 1e4 || a < 1e-3) return v.toExponential(1).replace('e+', 'e');
+  return (+v.toPrecision(3)).toString();
 }
 
-// -------------------------------------------------------- raw traces
-// mm: per channel [min,max] pairs for n_out pixels; names; scale per channel
-export function traces(canvas, mm, nch, nout, names, t0, dur, scale, colors) {
-  const { ctx, w, h } = setup(canvas);
-  const left = 70, top = 6, H = h - 24, W = w - left - 8;
-  axes(ctx, left, top, W, H, [t0, t0 + dur], null, { xunit: 's', nx: 10 });
-  const dy = H / Math.max(nch, 1);
-  for (let c = 0; c < nch; c++) {
-    const yc = top + dy * (c + 0.5);
-    ctx.fillStyle = '#8a98b8'; ctx.font = '10px system-ui';
-    if (dy > 9) ctx.fillText(names[c] || '', 4, yc + 3);
-    ctx.strokeStyle = colors ? colors[c] : '#7dd3fc'; ctx.lineWidth = 1;
+/** "Nice" tick values covering [a, b]. */
+export function ticks(a, b, n = 6) {
+  if (!(b > a)) return [a];
+  const span = b - a, step0 = span / Math.max(1, n);
+  const mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const err = step0 / mag;
+  const step = (err >= 7.5 ? 10 : err >= 3.5 ? 5 : err >= 1.5 ? 2 : 1) * mag;
+  const out = [];
+  for (let v = Math.ceil(a / step) * step; v <= b + step * 1e-9; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  return out;
+}
+
+function font(pal, size, weight = '') { return `${weight ? weight + ' ' : ''}${size}px ${pal.font}`; }
+
+/** Axes frame with grid and tick labels. L = {x, y, w, h, xr, yr} (yr optional). */
+export function axes(ctx, L, pal, o = {}) {
+  const X = v => L.x + L.w * (v - L.xr[0]) / (L.xr[1] - L.xr[0]);
+  ctx.save();
+  ctx.lineWidth = 1; ctx.font = font(pal, 10.5); ctx.fillStyle = pal.dim; ctx.strokeStyle = pal.grid;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (const v of ticks(L.xr[0], L.xr[1], o.nx || Math.max(3, Math.round(L.w / 90)))) {
+    const x = X(v); if (x < L.x - 0.5 || x > L.x + L.w + 0.5) continue;
+    ctx.beginPath(); ctx.moveTo(x, L.y); ctx.lineTo(x, L.y + L.h); ctx.stroke();
+    ctx.fillText(o.xfmt ? o.xfmt(v) : fmt(v), x, L.y + L.h + 5);
+  }
+  if (L.yr && !o.noy) {
+    const Y = v => L.y + L.h - L.h * (v - L.yr[0]) / (L.yr[1] - L.yr[0]);
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (const v of ticks(L.yr[0], L.yr[1], o.ny || Math.max(2, Math.round(L.h / 55)))) {
+      const y = Y(v); if (y < L.y - 0.5 || y > L.y + L.h + 0.5) continue;
+      ctx.beginPath(); ctx.moveTo(L.x, y); ctx.lineTo(L.x + L.w, y); ctx.stroke();
+      ctx.fillText(fmt(v), L.x - 6, y);
+    }
+  }
+  ctx.strokeStyle = pal.axis;
+  ctx.beginPath(); ctx.moveTo(L.x, L.y + L.h); ctx.lineTo(L.x + L.w, L.y + L.h); if (!o.noy) { ctx.moveTo(L.x, L.y); ctx.lineTo(L.x, L.y + L.h); } ctx.stroke();
+  ctx.fillStyle = pal.fg; ctx.font = font(pal, 11);
+  if (o.xlabel) { ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.fillText(o.xlabel, L.x + L.w / 2, L.y + L.h + 32); }
+  if (o.ylabel) { ctx.save(); ctx.translate(13, L.y + L.h / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(o.ylabel, 0, 0); ctx.restore(); }
+  ctx.restore();
+}
+
+function clipRect(ctx, L) { ctx.save(); ctx.beginPath(); ctx.rect(L.x, L.y, L.w, L.h); ctx.clip(); }
+
+function mapper(L) {
+  const X = v => L.x + L.w * (v - L.xr[0]) / (L.xr[1] - L.xr[0]);
+  const Y = v => L.y + L.h - L.h * (v - L.yr[0]) / (L.yr[1] - L.yr[0]);
+  const iX = px => L.xr[0] + (px - L.x) / L.w * (L.xr[1] - L.xr[0]);
+  const iY = py => L.yr[0] + (L.y + L.h - py) / L.h * (L.yr[1] - L.yr[0]);
+  return Object.assign(L, { X, Y, iX, iY });
+}
+
+// ------------------------------------------------------------ raw traces
+/** Stacked min/max envelopes. d: {mm, nch, nout, names, t0, dur, scale, colors, hi (index)} */
+export function traces(ctx, w, h, pal, d) {
+  const L = mapper({ x: 74, y: 8, w: w - 84, h: h - 40, xr: [d.t0, d.t0 + d.dur], yr: [d.nch, 0], kind: 'traces' });
+  axes(ctx, L, pal, { noy: true, xlabel: 'time (s)' });
+  const dy = L.h / Math.max(d.nch, 1);
+  L.dy = dy;
+  clipRect(ctx, { x: 0, y: L.y, w, h: L.h });
+  for (let c = 0; c < d.nch; c++) {
+    const yc = L.y + dy * (c + 0.5), hi = d.hi === c;
+    ctx.fillStyle = hi ? pal.acc : pal.dim; ctx.font = font(pal, 9.5, hi ? 'bold' : '');
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    if (dy > 8.5 || hi) ctx.fillText(d.names[c] || '', L.x - 6, yc);
+    ctx.strokeStyle = hi ? pal.acc : (d.colors ? d.colors[c] : pal.trace); ctx.lineWidth = hi ? 1.4 : 0.9;
     ctx.beginPath();
-    for (let o = 0; o < nout; o++) {
-      const x = left + W * o / nout;
-      const a = mm[(c * nout + o) * 2], b = mm[(c * nout + o) * 2 + 1];
-      ctx.moveTo(x, yc - a * scale * dy); ctx.lineTo(x, yc - b * scale * dy - 0.5);
+    for (let o = 0; o < d.nout; o++) {
+      const x = L.x + L.w * o / d.nout;
+      const a = d.mm[(c * d.nout + o) * 2], b = d.mm[(c * d.nout + o) * 2 + 1];
+      ctx.moveTo(x, yc - a * d.scale * dy); ctx.lineTo(x, yc - b * d.scale * dy - 0.5);
     }
     ctx.stroke();
   }
+  ctx.restore();
+  if (d.events) {
+    ctx.save(); ctx.font = font(pal, 9); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    for (const [t, id] of d.events) {
+      const x = L.X(t); if (x < L.x || x > L.x + L.w) continue;
+      ctx.strokeStyle = pal.acc2; ctx.globalAlpha = 0.55; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(x, L.y); ctx.lineTo(x, L.y + L.h); ctx.stroke();
+      ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.fillStyle = pal.acc2; ctx.fillText(String(id), x + 2, L.y + 1);
+    }
+    ctx.restore();
+  }
+  return L;
 }
 
-// ------------------------------------------------------ line plots
-export function lines(canvas, xs, ys, opts = {}) {
-  const { ctx, w, h } = setup(canvas);
-  const left = 52, top = 10, W = w - left - 10, H = h - 32;
+// ------------------------------------------------------------ line plots
+/** d: {xs, ys:[...], colors, lw, legend, xlabel, ylabel, zero, fill:{y, color}, hi, view:{x,y}, alpha} */
+export function lines(ctx, w, h, pal, d) {
   let lo = Infinity, hi = -Infinity;
-  for (const y of ys) for (const v of y) { if (isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
-  if (opts.ylim) [lo, hi] = opts.ylim;
+  const xr0 = [d.xs[0], d.xs[d.xs.length - 1]];
+  const xr = d.view?.x || xr0;
+  for (const y of d.ys) for (let i = 0; i < y.length; i++) {
+    const x = d.xs[i]; if (x < xr[0] || x > xr[1]) continue;
+    const v = y[i]; if (isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  }
+  if (d.fill) for (const v of d.fill.y) if (isFinite(v)) { hi = Math.max(hi, v); lo = Math.min(lo, d.fill.base ?? 0); }
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
   if (hi === lo) hi = lo + 1;
-  const pad = (hi - lo) * 0.05; lo -= pad; hi += pad;
-  const xr = [xs[0], xs[xs.length - 1]];
-  axes(ctx, left, top, W, H, xr, [lo, hi], { xunit: opts.xunit });
-  const X = v => left + W * (v - xr[0]) / (xr[1] - xr[0]), Y = v => top + H - H * (v - lo) / (hi - lo);
-  if (opts.zero && lo < 0 && hi > 0) { ctx.strokeStyle = '#3a4a70'; ctx.beginPath(); ctx.moveTo(left, Y(0)); ctx.lineTo(left + W, Y(0)); ctx.stroke(); }
-  if (opts.vline !== undefined) { ctx.strokeStyle = '#e879f9'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(X(opts.vline), top); ctx.lineTo(X(opts.vline), top + H); ctx.stroke(); }
-  ys.forEach((y, k) => {
-    ctx.strokeStyle = opts.colors ? opts.colors[k % opts.colors.length] : css(cmaps.viridis(k / Math.max(1, ys.length - 1)), opts.alpha || 0.8);
-    ctx.lineWidth = opts.lw || 1;
+  const pad = (hi - lo) * 0.06;
+  const yr = d.view?.y || d.ylim || [lo - pad, hi + pad];
+  const left = d.ylabel ? 62 : 50;
+  const L = mapper({ x: left, y: 10, w: w - left - 12, h: h - (d.xlabel ? 46 : 30), xr, yr, kind: 'lines', full: { x: xr0, y: [lo - pad, hi + pad] } });
+  axes(ctx, L, pal, { xlabel: d.xlabel, ylabel: d.ylabel, xfmt: d.xfmt });
+  clipRect(ctx, L);
+  if (d.bands) for (const b of d.bands) { ctx.fillStyle = b.color; ctx.fillRect(L.X(b.x0), L.y, L.X(b.x1) - L.X(b.x0), L.h); }
+  if (d.zero && yr[0] < 0 && yr[1] > 0) { ctx.strokeStyle = pal.zero; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(L.x, L.Y(0)); ctx.lineTo(L.x + L.w, L.Y(0)); ctx.stroke(); }
+  if (d.fill) {
+    const g = ctx.createLinearGradient(0, L.y, 0, L.y + L.h);
+    g.addColorStop(0, d.fill.color); g.addColorStop(1, 'rgba(250,70,22,0.02)');
+    ctx.fillStyle = g; ctx.beginPath();
+    const base = L.Y(d.fill.base ?? Math.max(yr[0], 0));
+    ctx.moveTo(L.X(d.xs[0]), base);
+    for (let i = 0; i < d.xs.length; i++) ctx.lineTo(L.X(d.xs[i]), L.Y(d.fill.y[i]));
+    ctx.lineTo(L.X(d.xs[d.xs.length - 1]), base); ctx.closePath(); ctx.fill();
+  }
+  // decimate long series to ~2 points per pixel (min/max)
+  const n = d.xs.length;
+  d.ys.forEach((y, k) => {
+    const isHi = d.hi === k;
+    ctx.strokeStyle = isHi ? pal.acc : (d.colors ? d.colors[k % d.colors.length] : pal.series[k % pal.series.length]);
+    ctx.lineWidth = isHi ? (d.lw || 1) + 1.4 : (d.lw || 1);
+    ctx.globalAlpha = d.hi !== undefined && d.hi !== null && d.hi >= 0 && !isHi && d.dimOthers ? 0.35 : 1;
     ctx.beginPath();
-    for (let i = 0; i < y.length; i++) { const p = [X(xs[i]), Y(y[i])]; i ? ctx.lineTo(...p) : ctx.moveTo(...p); }
+    let started = false;
+    const pxPer = L.w / Math.max(1e-12, (xr[1] - xr[0])) * ((xr0[1] - xr0[0]) / Math.max(1, n - 1));
+    if (pxPer < 0.5) {
+      // bucket by pixel column
+      let col = -1, mn = 0, mx = 0;
+      for (let i = 0; i < n; i++) {
+        const xv = d.xs[i]; if (xv < xr[0] || xv > xr[1]) continue;
+        const c = Math.floor(L.X(xv)), v = y[i];
+        if (c !== col) {
+          if (col >= 0) { ctx.lineTo(col, L.Y(mn)); ctx.lineTo(col, L.Y(mx)); }
+          else { ctx.moveTo(c, L.Y(v)); started = true; }
+          col = c; mn = mx = v;
+        } else { mn = Math.min(mn, v); mx = Math.max(mx, v); }
+      }
+      if (col >= 0) { ctx.lineTo(col, L.Y(mn)); ctx.lineTo(col, L.Y(mx)); }
+    } else {
+      for (let i = 0; i < n; i++) {
+        const p = [L.X(d.xs[i]), L.Y(y[i])];
+        if (!isFinite(p[1])) { started = false; continue; }
+        started ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); started = true;
+      }
+    }
     ctx.stroke();
   });
-  if (opts.legend) {
-    opts.legend.forEach((l, k) => { ctx.fillStyle = opts.colors[k % opts.colors.length]; ctx.fillRect(left + 10, top + 8 + 14 * k, 10, 3); ctx.fillStyle = '#dbe4f5'; ctx.fillText(l, left + 26, top + 12 + 14 * k); });
+  ctx.globalAlpha = 1;
+  if (d.hi !== undefined && d.hi !== null && d.hi >= 0 && d.ys[d.hi]) {
+    // redraw highlighted on top
+    const y = d.ys[d.hi]; ctx.strokeStyle = pal.acc; ctx.lineWidth = (d.lw || 1) + 1.4; ctx.beginPath();
+    for (let i = 0; i < n; i++) { const p = [L.X(d.xs[i]), L.Y(y[i])]; i ? ctx.lineTo(...p) : ctx.moveTo(...p); }
+    ctx.stroke();
   }
-  return { X, Y, left, top, W, H };
+  ctx.restore();
+  if (d.legend) {
+    ctx.save(); ctx.font = font(pal, 10.5); ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    const lw = Math.max(...d.legend.map(l => ctx.measureText(l).width)) + 34;
+    const x0 = L.x + L.w - lw - 6, y0 = L.y + 6;
+    ctx.fillStyle = pal.mode === 'dark' ? 'rgba(10,16,40,0.55)' : 'rgba(255,255,255,0.75)';
+    ctx.beginPath(); ctx.roundRect(x0, y0, lw, 16 * d.legend.length + 8, 6); ctx.fill();
+    d.legend.forEach((l, k) => {
+      ctx.strokeStyle = d.colors ? d.colors[k % d.colors.length] : pal.series[k % pal.series.length]; ctx.lineWidth = 2.4;
+      ctx.beginPath(); ctx.moveTo(x0 + 8, y0 + 12 + 16 * k); ctx.lineTo(x0 + 24, y0 + 12 + 16 * k); ctx.stroke();
+      ctx.fillStyle = d.hi === k ? pal.acc : pal.fg; ctx.fillText(l, x0 + 30, y0 + 12 + 16 * k);
+    });
+    ctx.restore();
+  }
+  return L;
 }
 
-// -------------------------------------------------------- topomap
-export function topomap(canvas, grid, n, pos, radius, opts = {}) {
-  const { ctx, w, h } = setup(canvas);
-  const s = Math.min(w, h) * 0.86, ox = (w - s) / 2, oy = (h - s) / 2 + (opts.small ? 0 : 6);
+// ------------------------------------------------------------ colorbar
+export function colorbar(ctx, x, y, w, h, cmap, lo, hi, label, pal, vertical = false) {
+  ctx.save();
+  const n = 64;
+  for (let i = 0; i < n; i++) {
+    ctx.fillStyle = css(cmap(i / (n - 1)));
+    if (vertical) ctx.fillRect(x, y + h - (i + 1) * h / n, w, h / n + 0.6);
+    else ctx.fillRect(x + i * w / n, y, w / n + 0.6, h);
+  }
+  ctx.strokeStyle = pal.axis; ctx.lineWidth = 0.8; ctx.strokeRect(x, y, w, h);
+  ctx.fillStyle = pal.dim; ctx.font = font(pal, 10);
+  if (vertical) {
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(fmt(hi), x + w + 4, y + 4); ctx.fillText(fmt(lo), x + w + 4, y + h - 4);
+    if (label) { ctx.save(); ctx.translate(x + w + 4, y + h / 2); ctx.fillText(label, 0, 0); ctx.restore(); }
+  } else {
+    ctx.textBaseline = 'top'; ctx.textAlign = 'left'; ctx.fillText(fmt(lo), x, y + h + 3);
+    ctx.textAlign = 'right'; ctx.fillText(fmt(hi), x + w, y + h + 3);
+    if (label) { ctx.textAlign = 'center'; ctx.fillText(label, x + w / 2, y + h + 3); }
+  }
+  ctx.restore();
+}
+
+// -------------------------------------------------------------- topomap
+/** d: {grid, n, pos, names, radius, vmax, unit, small, hi (name), title} */
+export function topomap(ctx, w, h, pal, d) {
+  const cbh = d.small ? 0 : 34;
+  const s = Math.min(w, h - cbh) * 0.84, ox = (w - s) / 2, oy = (h - cbh - s) / 2 + (d.small ? 0 : 6);
+  const n = d.n, grid = d.grid;
   let m = 0;
   for (let k = 0; k < n * n; k++) {
     const x = (k % n) / (n - 1) * 2 - 1, y = Math.floor(k / n) / (n - 1) * 2 - 1;
     if (x * x + y * y <= 1 && isFinite(grid[k])) m = Math.max(m, Math.abs(grid[k]));
   }
-  m = opts.vmax || m || 1;
-  const img = ctx.createImageData(n, n);
+  m = d.vmax || m || 1;
+  const img = new ImageData(n, n);
   for (let k = 0; k < n * n; k++) {
     const v = grid[k];
-    // grid row 0 = y=-1 (posterior); flip so anterior is up
     const r = Math.floor(k / n), c = k % n, dst = ((n - 1 - r) * n + c) * 4;
-    if (!isFinite(v)) { img.data[dst + 3] = 0; continue; }
-    const col = cmaps.rdbu(0.5 + 0.5 * v / m);
+    if (!isFinite(v)) continue;
+    const col = cmaps.ufdiv(0.5 + 0.5 * v / m);
     img.data[dst] = col[0]; img.data[dst + 1] = col[1]; img.data[dst + 2] = col[2]; img.data[dst + 3] = 255;
   }
   const tmp = new OffscreenCanvas(n, n); tmp.getContext('2d').putImageData(img, 0, 0);
@@ -128,80 +235,167 @@ export function topomap(canvas, grid, n, pos, radius, opts = {}) {
   ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(tmp, ox, oy, s, s);
+  // iso-contours (marching squares on the grid)
+  if (!d.small) {
+    ctx.strokeStyle = pal.mode === 'dark' ? 'rgba(10,15,35,0.45)' : 'rgba(20,24,43,0.35)'; ctx.lineWidth = 0.7;
+    const levels = [-0.8, -0.6, -0.4, -0.2, 0.2, 0.4, 0.6, 0.8].map(f => f * m);
+    const G = (r, c) => grid[r * n + c];
+    const P = (r, c) => [ox + (c / (n - 1)) * s, oy + s - (r / (n - 1)) * s];
+    ctx.beginPath();
+    for (const lv of levels) for (let r = 0; r < n - 1; r++) for (let c = 0; c < n - 1; c++) {
+      const v = [G(r, c), G(r, c + 1), G(r + 1, c + 1), G(r + 1, c)];
+      if (v.some(x => !isFinite(x))) continue;
+      const pts = [];
+      const e = [[0, 1, [r, c], [r, c + 1]], [1, 2, [r, c + 1], [r + 1, c + 1]], [2, 3, [r + 1, c + 1], [r + 1, c]], [3, 0, [r + 1, c], [r, c]]];
+      for (const [a, b, pa, pb] of e) if ((v[a] - lv) * (v[b] - lv) < 0) {
+        const t = (lv - v[a]) / (v[b] - v[a]), A = P(...pa), B = P(...pb);
+        pts.push([A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1])]);
+      }
+      if (pts.length >= 2) { ctx.moveTo(...pts[0]); ctx.lineTo(...pts[1]); }
+      if (pts.length === 4) { ctx.moveTo(...pts[2]); ctx.lineTo(...pts[3]); }
+    }
+    ctx.stroke();
+  }
   ctx.restore();
   // head outline, nose, ears
-  ctx.strokeStyle = '#dbe4f5'; ctx.lineWidth = opts.small ? 1 : 1.6;
+  ctx.strokeStyle = pal.head; ctx.lineWidth = d.small ? 1 : 1.6;
   ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(cx - R * 0.09, cy - R * 0.995); ctx.lineTo(cx, cy - R * 1.09); ctx.lineTo(cx + R * 0.09, cy - R * 0.995); ctx.stroke();
   for (const sg of [-1, 1]) { ctx.beginPath(); ctx.ellipse(cx + sg * R * 1.03, cy, R * 0.05, R * 0.16, 0, 0, Math.PI * 2); ctx.stroke(); }
-  if (pos && !opts.small) {
-    ctx.fillStyle = '#0008';
-    for (const p of pos) { ctx.beginPath(); ctx.arc(cx + (p[0] / radius) * R, cy - (p[1] / radius) * R, 1.6, 0, Math.PI * 2); ctx.fill(); }
+  const sens = [];
+  if (d.pos) {
+    for (let i = 0; i < d.pos.length; i++) {
+      const p = d.pos[i], x = cx + (p[0] / d.radius) * R, y = cy - (p[1] / d.radius) * R;
+      sens.push([x, y]);
+      if (d.small) continue;
+      const isHi = d.hi && d.names && d.names[i] && d.names[i].split(/[ ,/]+/).includes(d.hi);
+      ctx.fillStyle = isHi ? pal.acc : (pal.mode === 'dark' ? 'rgba(10,14,30,0.6)' : 'rgba(20,24,43,0.55)');
+      ctx.beginPath(); ctx.arc(x, y, isHi ? 4 : 1.5, 0, Math.PI * 2); ctx.fill();
+    }
   }
-  if (!opts.small) {
-    ctx.fillStyle = '#8a98b8'; ctx.font = '11px system-ui';
-    ctx.fillText(`±${fmt(m)} ${opts.unit || ''}`, 8, h - 8);
-  }
+  if (!d.small) colorbar(ctx, w / 2 - 80, h - 24, 160, 7, cmaps.ufdiv, -m, m, d.unit || '', pal);
+  return { kind: 'topo', cx, cy, R, sens, vmax: m };
 }
 
-// ---------------------------------------------------- matrix heatmap
-export function matrix(canvas, M, n, colors, opts = {}) {
-  const { ctx, w, h } = setup(canvas);
-  const pad = 18, s = Math.min(w, h) - pad - 4;
+// ---------------------------------------------------------- matrix heatmap
+/** d: {M, n, colors, labels, directed, view:{x:[c0,c1], y:[r0,r1]}, hi:{i,j}, roi, cmap} */
+export function matrix(ctx, w, h, pal, d) {
+  const n = d.n, M = d.M;
+  const cmap = cmaps[d.cmap || 'ufheat'];
+  const c0 = Math.max(0, Math.floor(d.view?.x?.[0] ?? 0)), c1 = Math.min(n, Math.ceil(d.view?.x?.[1] ?? n));
+  const r0 = Math.max(0, Math.floor(d.view?.y?.[0] ?? 0)), r1 = Math.min(n, Math.ceil(d.view?.y?.[1] ?? n));
+  const nc = Math.max(1, c1 - c0), nr = Math.max(1, r1 - r0);
+  const strip = 9, pad = 22, cbw = 46;
+  const s = Math.max(40, Math.min(w - pad - cbw - 8, h - pad - 22));
+  const L = { kind: 'matrix', x: pad + 4, y: pad, w: s, h: s, c0, c1, r0, r1, n };
   let lo = Infinity, hi = -Infinity;
-  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i !== j) { lo = Math.min(lo, M[i * n + j]); hi = Math.max(hi, M[i * n + j]); }
-  const img = ctx.createImageData(n, n);
-  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-    const v = i === j ? lo : M[i * n + j], c = cmaps.magma((v - lo) / (hi - lo || 1)), k = (i * n + j) * 4;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i !== j) { const v = M[i * n + j]; if (isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
+  L.lo = lo; L.hi = hi;
+  const img = new ImageData(nc, nr);
+  for (let i = r0; i < r1; i++) for (let j = c0; j < c1; j++) {
+    const v = i === j ? lo : M[i * n + j], c = cmap((v - lo) / (hi - lo || 1)), k = ((i - r0) * nc + (j - c0)) * 4;
     img.data[k] = c[0]; img.data[k + 1] = c[1]; img.data[k + 2] = c[2]; img.data[k + 3] = 255;
   }
-  const tmp = new OffscreenCanvas(n, n); tmp.getContext('2d').putImageData(img, 0, 0);
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(tmp, pad, pad, s, s);
-  // parcel color strips
-  for (let i = 0; i < n; i++) {
-    ctx.fillStyle = css(colors[i]);
-    ctx.fillRect(pad + s * i / n, 4, Math.max(1, s / n), 10);
-    ctx.fillRect(4, pad + s * i / n, 10, Math.max(1, s / n));
+  const tmp = new OffscreenCanvas(nc, nr); tmp.getContext('2d').putImageData(img, 0, 0);
+  ctx.save(); ctx.imageSmoothingEnabled = false; ctx.drawImage(tmp, L.x, L.y, s, s); ctx.restore();
+  const cw = s / nc, rh = s / nr;
+  for (let j = c0; j < c1; j++) { ctx.fillStyle = css(d.colors[j]); ctx.fillRect(L.x + (j - c0) * cw, L.y - strip - 3, Math.max(1, cw), strip); }
+  for (let i = r0; i < r1; i++) { ctx.fillStyle = css(d.colors[i]); ctx.fillRect(L.x - strip - 3, L.y + (i - r0) * rh, strip, Math.max(1, rh)); }
+  // labels when zoomed in enough
+  if (rh >= 9 && d.labels) {
+    ctx.save(); ctx.font = font(pal, Math.min(10, rh * 0.8)); ctx.fillStyle = pal.dim; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    for (let i = r0; i < r1; i++) ctx.fillText(d.labels[i], L.x + s + 4, L.y + (i - r0 + 0.5) * rh);
+    ctx.restore();
   }
-  ctx.fillStyle = '#8a98b8'; ctx.font = '11px system-ui';
-  ctx.fillText(`${fmt(lo)} … ${fmt(hi)}${opts.directed ? '  (row ← col)' : ''}`, pad, h - 2);
-  return { pad, s };
+  const hl = (i, j, col, lw) => {
+    ctx.strokeStyle = col; ctx.lineWidth = lw;
+    if (i >= r0 && i < r1) ctx.strokeRect(L.x, L.y + (i - r0) * rh, s, rh);
+    if (j >= c0 && j < c1) ctx.strokeRect(L.x + (j - c0) * cw, L.y, cw, s);
+  };
+  if (d.roi !== undefined && d.roi !== null && d.roi >= 0) hl(d.roi, d.roi, pal.acc, 1.4);
+  if (d.hi) { ctx.strokeStyle = pal.fg; ctx.lineWidth = 2; ctx.strokeRect(L.x + (d.hi.j - c0) * cw, L.y + (d.hi.i - r0) * rh, Math.max(cw, 2), Math.max(rh, 2)); }
+  ctx.strokeStyle = pal.axis; ctx.lineWidth = 0.8; ctx.strokeRect(L.x, L.y, s, s);
+  colorbar(ctx, L.x + s + (rh >= 9 ? 120 : 14), L.y, 10, s, cmap, lo, hi, '', pal, true);
+  ctx.fillStyle = pal.dim; ctx.font = font(pal, 10); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(d.directed ? 'rows: target ← columns: source' : `${n} regions${nc < n ? ` · showing ${nr}×${nc}` : ''}`, L.x, L.y + s + 6);
+  return L;
 }
 
-// ------------------------------------------------------------ chord
-export function chord(canvas, M, n, labels, colors, hemi, opts = {}) {
-  const { ctx, w, h } = setup(canvas);
-  const cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - (n <= 80 ? 70 : 24);
-  // order: left hemisphere going up on the left, right hemisphere on the right
+// ------------------------------------------------------------------ chord
+/** d: {M, n, labels, colors, hemi, directed, hi:{i,j}, roi, topk} */
+export function chord(ctx, w, h, pal, d) {
+  const n = d.n, M = d.M;
+  const cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - (n <= 80 ? 74 : 26);
   const lh = [], rh = [];
-  for (let i = 0; i < n; i++) (hemi[i] ? rh : lh).push(i);
+  for (let i = 0; i < n; i++) (d.hemi[i] ? rh : lh).push(i);
   const order = [...lh, ...rh.slice().reverse()];
   const ang = new Float64Array(n);
   order.forEach((p, k) => { ang[p] = Math.PI / 2 + (k + 0.5) / n * Math.PI * 2; });
-  // edges: top k strongest
   const edges = [];
-  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i !== j && (opts.directed || j > i)) edges.push([M[i * n + j], i, j]);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i !== j && (d.directed || j > i)) edges.push([M[i * n + j], i, j]);
   edges.sort((a, b) => b[0] - a[0]);
-  const k = Math.min(edges.length, opts.topk || Math.max(20, Math.round(n * 1.5)));
+  const k = Math.min(edges.length, d.topk || Math.max(20, Math.round(n * 1.5)));
   const top = edges.slice(0, k), vmax = top[0] ? top[0][0] : 1, vmin = top.length ? top[top.length - 1][0] : 0;
+  const P = (a, r = R) => [cx + r * Math.cos(a), cy - r * Math.sin(a)];
+  const focus = d.roi !== undefined && d.roi !== null && d.roi >= 0 ? d.roi : null;
+  // hemisphere arcs
+  ctx.lineWidth = 3; ctx.lineCap = 'round';
+  for (const [grp, col] of [[lh, pal.acc2], [rh, pal.acc]]) {
+    if (!grp.length) continue;
+    const a0 = ang[grp[0]], a1 = ang[grp[grp.length - 1]];
+    ctx.strokeStyle = col; ctx.globalAlpha = 0.5; ctx.beginPath();
+    ctx.arc(cx, cy, R + 5, -Math.max(a0, a1) - 0.02, -Math.min(a0, a1) + 0.02); ctx.stroke(); ctx.globalAlpha = 1;
+  }
+  ctx.lineCap = 'butt';
+  const drawn = [];
   for (let e = top.length - 1; e >= 0; e--) {
     const [v, i, j] = top[e], t = (v - vmin) / (vmax - vmin || 1);
-    const a1 = ang[i], a2 = ang[j];
-    ctx.strokeStyle = css(cmaps.magma(0.35 + 0.65 * t), 0.25 + 0.7 * t); ctx.lineWidth = 0.6 + 2.6 * t;
-    ctx.beginPath(); ctx.moveTo(cx + R * Math.cos(a1), cy - R * Math.sin(a1));
-    ctx.quadraticCurveTo(cx, cy, cx + R * Math.cos(a2), cy - R * Math.sin(a2)); ctx.stroke();
+    const isF = focus === null || i === focus || j === focus;
+    const isHi = d.hi && ((d.hi.i === i && d.hi.j === j) || (!d.directed && d.hi.i === j && d.hi.j === i));
+    const [x1, y1] = P(ang[i]), [x2, y2] = P(ang[j]);
+    ctx.strokeStyle = isHi ? pal.fg : css(cmaps.ufheat(0.3 + 0.65 * t), isF ? 0.3 + 0.65 * t : 0.06);
+    ctx.lineWidth = isHi ? 3.5 : 0.6 + 2.6 * t;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.quadraticCurveTo(cx, cy, x2, y2); ctx.stroke();
+    drawn.push({ i, j, v, x1, y1, x2, y2 });
   }
+  const nodes = [];
   for (let i = 0; i < n; i++) {
-    const a = ang[i];
-    ctx.fillStyle = css(colors[i]);
-    ctx.beginPath(); ctx.arc(cx + R * Math.cos(a), cy - R * Math.sin(a), n > 150 ? 2 : 4, 0, Math.PI * 2); ctx.fill();
-    if (n <= 80) {
-      ctx.save(); ctx.translate(cx + (R + 8) * Math.cos(a), cy - (R + 8) * Math.sin(a));
-      let rot = -a; let align = 'left';
+    const a = ang[i], [x, y] = P(a);
+    nodes.push([x, y]);
+    ctx.fillStyle = css(d.colors[i]);
+    ctx.beginPath(); ctx.arc(x, y, i === focus ? 6 : n > 150 ? 2 : 4, 0, Math.PI * 2); ctx.fill();
+    if (i === focus) { ctx.strokeStyle = pal.acc; ctx.lineWidth = 2; ctx.stroke(); }
+    if (n <= 80 || i === focus) {
+      ctx.save(); const [tx, ty] = P(a, R + 11); ctx.translate(tx, ty);
+      let rot = -a, align = 'left';
       if (Math.cos(a) < 0) { rot += Math.PI; align = 'right'; }
-      ctx.rotate(rot); ctx.textAlign = align; ctx.fillStyle = '#aab6d3'; ctx.font = `${n > 70 ? 8 : 9}px system-ui`;
-      ctx.fillText(labels[i].replace(/-(lh|rh)$/, ''), 0, 3); ctx.restore();
+      ctx.rotate(rot); ctx.textAlign = align; ctx.textBaseline = 'middle';
+      ctx.fillStyle = i === focus ? pal.acc : pal.dim; ctx.font = font(pal, n > 70 ? 8 : 9, i === focus ? 'bold' : '');
+      ctx.fillText(d.labels[i].replace(/[-_](lh|rh)$/, ''), 0, 0); ctx.restore();
     }
   }
+  ctx.fillStyle = pal.dim; ctx.font = font(pal, 10); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(`top ${k} edges · left hemisphere ◐ right`, 8, 6);
+  return { kind: 'chord', nodes, edges: drawn, cx, cy, R };
+}
+
+// --------------------------------------------------------- simple bars
+/** Horizontal bar chart. d: {labels, values, colors, xlabel, hi} */
+export function bars(ctx, w, h, pal, d) {
+  const n = d.labels.length, left = Math.min(170, w * 0.4);
+  const vmax = Math.max(...d.values.map(Math.abs), 1e-12);
+  const L = mapper({ x: left, y: 6, w: w - left - 16, h: h - 34, xr: [0, vmax * 1.05], yr: [n, 0], kind: 'bars' });
+  axes(ctx, L, pal, { noy: true, xlabel: d.xlabel });
+  const bh = L.h / Math.max(1, n);
+  L.bh = bh;
+  for (let i = 0; i < n; i++) {
+    const y = L.y + i * bh, isHi = d.hi === i;
+    ctx.fillStyle = d.colors ? d.colors[i] : pal.acc2; ctx.globalAlpha = isHi ? 1 : 0.85;
+    ctx.beginPath(); ctx.roundRect(L.x, y + bh * 0.15, Math.max(1, L.X(Math.abs(d.values[i])) - L.x), bh * 0.7, 3); ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = isHi ? pal.acc : pal.fg; ctx.font = font(pal, Math.min(11, bh * 0.75), isHi ? 'bold' : '');
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(d.labels[i], L.x - 6, y + bh / 2);
+  }
+  return L;
 }

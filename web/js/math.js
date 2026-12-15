@@ -1,0 +1,61 @@
+// Method formulas, typeset with KaTeX in the app and with Typst math in PDF
+// reports. Each entry keeps both notations side by side so they stay in sync.
+
+export const FORMULAS = {
+  welch: { label: 'Welch power spectral density',
+    tex: String.raw`\hat S_{xx}(f)=\frac{1}{K\,U}\sum_{k=1}^{K}\Big|\sum_{n} w[n]\,x_k[n]\,e^{-i2\pi f n/f_s}\Big|^2`,
+    typ: String.raw`hat(S)_(x x)(f) = 1/(K U) sum_(k=1)^K abs(sum_n w[n] x_k [n] e^(-i 2 pi f n \/ f_s))^2` },
+  fir: { label: 'Zero-phase FIR filtering (Hamming-windowed sinc, MNE design)',
+    tex: String.raw`y = h \ast x \ast h^{\leftarrow},\qquad H(e^{i\omega}) = |H(e^{i\omega})|^2\;\text{(linear phase, no delay)}`,
+    typ: String.raw`y = h ast x ast h^arrow.l, quad H(e^(i omega)) = abs(H(e^(i omega)))^2` },
+  ica: { label: 'Independent component analysis (FastICA, log-cosh contrast)',
+    tex: String.raw`\mathbf x(t)=\mathbf A\,\mathbf s(t),\quad \hat{\mathbf s}(t)=\mathbf W\mathbf x(t),\quad G(u)=\tfrac{1}{a}\log\cosh(a u)`,
+    typ: String.raw`bold(x)(t) = bold(A) bold(s)(t), quad hat(bold(s))(t) = bold(W) bold(x)(t), quad G(u) = 1/a log cosh(a u)` },
+  evoked: { label: 'Evoked response and global field power',
+    tex: String.raw`\bar x_c(t)=\frac1N\sum_{n=1}^{N}x_{c,n}(t),\qquad \mathrm{GFP}(t)=\sqrt{\frac1C\sum_{c=1}^{C}\bar x_c(t)^2}`,
+    typ: String.raw`macron(x)_c (t) = 1/N sum_(n=1)^N x_(c,n)(t), quad "GFP"(t) = sqrt(1/C sum_(c=1)^C macron(x)_c (t)^2)` },
+  meshnet: { label: 'brainchop MeshNet layer (dilated 3-D convolution)',
+    tex: String.raw`\mathbf h^{(l+1)}=\mathrm{ELU}\!\left(\mathrm{BN}\!\left(\mathbf W^{(l)} \ast_{d_l} \mathbf h^{(l)}\right)\right),\quad d_l\in\{1,2,4,8,16,8,4,2,1\}`,
+    typ: String.raw`bold(h)^((l+1)) = "ELU"("BN"(bold(W)^((l)) ast_(d_l) bold(h)^((l)))), quad d_l in {1,2,4,8,16,8,4,2,1}` },
+  icp: { label: 'Coregistration (robust point-to-plane ICP)',
+    tex: String.raw`\min_{\mathbf R,\mathbf t}\sum_i w_i\,\rho\!\left(\big(\mathbf R\mathbf p_i+\mathbf t-\mathbf q_i\big)^{\!\top}\mathbf n_i\right)`,
+    typ: String.raw`min_(bold(R), bold(t)) sum_i w_i rho((bold(R) bold(p)_i + bold(t) - bold(q)_i)^top bold(n)_i)` },
+  mne: { label: 'Minimum-norm estimate',
+    tex: String.raw`\hat{\mathbf J}=\mathbf R\mathbf G^{\top}\left(\mathbf G\mathbf R\mathbf G^{\top}+\lambda^2\mathbf C\right)^{-1}\mathbf y,\qquad \lambda^2=1/\mathrm{SNR}^2`,
+    typ: String.raw`hat(bold(J)) = bold(R) bold(G)^top (bold(G) bold(R) bold(G)^top + lambda^2 bold(C))^(-1) bold(y), quad lambda^2 = 1 \/ "SNR"^2` },
+  dspm: { label: 'dSPM noise normalisation',
+    tex: String.raw`z_i(t)=\frac{\hat{\jmath}_i(t)}{\sqrt{\left[\mathbf M\mathbf C\mathbf M^{\top}\right]_{ii}}},\qquad \mathbf M=\mathbf R\mathbf G^{\top}\left(\mathbf G\mathbf R\mathbf G^{\top}+\lambda^2\mathbf C\right)^{-1}`,
+    typ: String.raw`z_i (t) = (hat(j)_i (t)) / sqrt([bold(M) bold(C) bold(M)^top]_(i i)), quad bold(M) = bold(R) bold(G)^top (bold(G) bold(R) bold(G)^top + lambda^2 bold(C))^(-1)` },
+  lcmv: { label: 'LCMV beamformer',
+    tex: String.raw`\mathbf w_i=\frac{\mathbf C_d^{-1}\mathbf l_i}{\mathbf l_i^{\top}\mathbf C_d^{-1}\mathbf l_i}`,
+    typ: String.raw`bold(w)_i = (bold(C)_d^(-1) bold(l)_i) / (bold(l)_i^top bold(C)_d^(-1) bold(l)_i)` },
+  wpli: { label: 'Weighted phase-lag index',
+    tex: String.raw`\mathrm{wPLI}_{xy}=\frac{\left|\mathbb E\{\Im S_{xy}\}\right|}{\mathbb E\{|\Im S_{xy}|\}}`,
+    typ: String.raw`"wPLI"_(x y) = abs(EE{Im S_(x y)}) / (EE{abs(Im S_(x y))})` },
+  coh: { label: 'Coherence and phase-locking value',
+    tex: String.raw`C_{xy}=\frac{|\mathbb E\{S_{xy}\}|}{\sqrt{\mathbb E\{S_{xx}\}\,\mathbb E\{S_{yy}\}}},\qquad \mathrm{PLV}_{xy}=\left|\mathbb E\{e^{i(\phi_x-\phi_y)}\}\right|`,
+    typ: String.raw`C_(x y) = abs(EE{S_(x y)}) / sqrt(EE{S_(x x)} EE{S_(y y)}), quad "PLV"_(x y) = abs(EE{e^(i(phi_x - phi_y))})` },
+  aec: { label: 'Amplitude envelope correlation (orthogonalised)',
+    tex: String.raw`\mathrm{AEC}_{xy}=\operatorname{corr}\!\left(|\tilde x(t)|,\;|\tilde y_{\perp x}(t)|\right),\quad \tilde y_{\perp x}=\Im\!\left\{\tilde y\,\tilde x^{*}/|\tilde x|\right\}`,
+    typ: String.raw`"AEC"_(x y) = "corr"(abs(tilde(x)(t)), abs(tilde(y)_(perp x)(t))), quad tilde(y)_(perp x) = Im{tilde(y) tilde(x)^* \/ abs(tilde(x))}` },
+  graph: { label: 'Graph metrics',
+    tex: String.raw`E_{\mathrm{glob}}=\frac{1}{N(N-1)}\sum_{i\neq j}\frac{1}{d_{ij}},\qquad Q=\frac{1}{2m}\sum_{ij}\Big(A_{ij}-\frac{k_ik_j}{2m}\Big)\delta(c_i,c_j)`,
+    typ: String.raw`E_"glob" = 1/(N(N-1)) sum_(i != j) 1/d_(i j), quad Q = 1/(2m) sum_(i j) (A_(i j) - (k_i k_j)/(2m)) delta(c_i, c_j)` },
+};
+
+export function tex(s, display = false) {
+  if (window.katex) {
+    try { return window.katex.renderToString(s, { displayMode: display, throwOnError: false, output: 'html' }); } catch (e) { /* fall through */ }
+  }
+  return `<code>${s}</code>`;
+}
+
+/** Replace $...$ and $$...$$ in the text of matching elements with KaTeX. */
+export function typeset(root = document.body) {
+  if (!window.katex) return;
+  root.querySelectorAll('[data-tex]').forEach(el => { el.innerHTML = tex(el.dataset.tex, el.hasAttribute('data-display')); });
+  root.querySelectorAll('[data-formula]').forEach(el => {
+    const f = FORMULAS[el.dataset.formula]; if (!f) return;
+    el.innerHTML = `<div class="fx-label">${f.label}</div><div class="fx-math">${tex(f.tex, true)}</div>`;
+  });
+}

@@ -2,8 +2,12 @@
 const D = 256;
 export class Slices {
   constructor(ax, co, sa, onPick) {
-    this.c = { ax, co, sa }; this.t1 = null; this.lab = null; this.cmap = null; this.alpha = 0.55;
-    this.cur = [128, 128, 128]; this.onPick = onPick;
+    this.t1 = null; this.lab = null; this.cmap = null; this.alpha = 0.55;
+    this.cur = [128, 128, 128];
+    if (ax) this.attach(ax, co, sa, onPick);
+  }
+  attach(ax, co, sa, onPick) {
+    this.c = { ax, co, sa }; this.onPick = onPick;
     for (const [k, cv] of Object.entries(this.c)) {
       cv.width = D; cv.height = D;
       cv.addEventListener('click', (e) => this.click(k, e));
@@ -22,10 +26,10 @@ export class Slices {
     const r = this.c[k].getBoundingClientRect();
     const sx = Math.floor((e.clientX - r.left) / r.width * D), sy = Math.floor((e.clientY - r.top) / r.height * D);
     this.cur = this.px(k, sx, sy); this.draw();
-    if (this.onPick && this.lab) this.onPick(this.lab[this.cur[0] + D * (this.cur[1] + D * this.cur[2])], this.cur);
+    if (this.onPick) this.onPick(this.lab ? this.lab[this.cur[0] + D * (this.cur[1] + D * this.cur[2])] : 0, this.cur);
   }
   draw() {
-    if (!this.t1) return;
+    if (!this.t1 || !this.c) return;
     const cm = this.cmap, a = this.alpha;
     for (const k of ['ax', 'co', 'sa']) {
       const ctx = this.c[k].getContext('2d'), img = ctx.createImageData(D, D), d = img.data;
@@ -38,7 +42,7 @@ export class Slices {
       }
       ctx.putImageData(img, 0, 0);
       // crosshair
-      ctx.strokeStyle = 'rgba(56,189,248,.6)'; ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(250,70,22,.75)'; ctx.lineWidth = 1;
       const [i, j, kk] = this.cur;
       const [cx, cy] = k === 'ax' ? [D - 1 - i, D - 1 - kk] : k === 'co' ? [D - 1 - i, j] : [D - 1 - kk, j];
       ctx.beginPath(); ctx.moveTo(cx + 0.5, 0); ctx.lineTo(cx + 0.5, D); ctx.moveTo(0, cy + 0.5); ctx.lineTo(D, cy + 0.5); ctx.stroke();

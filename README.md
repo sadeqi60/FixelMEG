@@ -4,8 +4,20 @@ MEG source imaging and functional connectivity that runs entirely in the browser
 Every computation is written in Rust and compiled to WebAssembly (multithreaded,
 SIMD), with WebGPU acceleration for brain segmentation. Data never leaves the tab.
 
-**Inputs:** a raw MEG recording (`.fif`, Elekta/MEGIN or MNE-written) and a T1-weighted MRI
-(`.nii`, `.nii.gz` or `.mgz`). No FreeSurfer, FSL or Python is needed.
+**Inputs:** a raw MEG/EEG recording (`.fif` from Elekta/MEGIN or MNE; MATLAB `.mat` from
+FieldTrip, Brainstorm or a plain matrix; EEGLAB `.set`), a T1-weighted MRI (`.nii`, `.nii.gz`,
+`.mgz` or a DICOM series), or a whole BIDS folder (runs, `events.tsv`, bad channels from
+`channels.tsv`, the subject's T1w and its anatomical landmarks). No FreeSurfer, FSL or Python is needed.
+
+**Outputs:** every figure is zoomable, linked to the others (time cursor, hovered channel,
+region, connection) and can carry pinned annotations; each section exports SVG, PDF, CSV and
+JSON, and a full report is typeset in the browser with Typst (WebAssembly) as PDF. A session
+saves to JSON (pipeline steps, parameters, UI state, annotations and the segmentation) and
+re-opens to rebuild the analysis.
+
+Input limits: MATLAB v7.3 (HDF5) files must be re-saved with `-v7`; DICOM supports
+uncompressed, deflate, RLE and lossless JPEG (not lossy JPEG, JPEG 2000 or JPEG-LS); BIDS
+recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 
 ## Pipeline
 
@@ -45,6 +57,7 @@ cargo build --release -p fxcli
 rustup toolchain install nightly --component rust-src --target wasm32-unknown-unknown
 cargo install wasm-pack
 ./crates/fxwasm/build.sh          # writes web/pkg
+./crates/fxreport/build.sh        # Typst PDF engine, writes web/pkg-report
 
 # serve with cross-origin isolation headers (required for wasm threads)
 ./target/release/fxcli serve web 8080   # open http://localhost:8080
@@ -58,6 +71,7 @@ worker when the server does not send them.
 - `crates/fxcore` — all algorithms (pure Rust, native and wasm32)
 - `crates/fxgpu` — WebGPU MeshNet inference via wgpu (f16 storage, chunked to device limits)
 - `crates/fxwasm` — wasm-bindgen API and rayon thread pool
+- `crates/fxreport` — Typst 0.15 compiled to wasm for the PDF report (fonts in `web/fonts`)
 - `crates/fxcli` — native CLI: validation commands, end-to-end run, static server
 - `web/` — the fixelMEG app (vanilla ES modules + three.js)
 - `validation/` — scripts comparing against MNE-Python, MNE-Connectivity and brainchop
@@ -66,3 +80,4 @@ worker when the server does not send them.
 ## Licenses
 
 fixelMEG code: BSD-3-Clause. brainchop models: MIT (neuroneural). MNE coil definitions: BSD-3-Clause.
+Typst: Apache-2.0. KaTeX: MIT. Fonts: see `web/fonts/LICENSES.md`.

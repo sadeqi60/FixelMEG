@@ -2,7 +2,7 @@
 // coregistration, glass-brain connectome.
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
-import { cmaps } from './plots.js';
+import { cmaps } from './theme.js';
 
 export class Scene3D {
   constructor(el) {
@@ -21,6 +21,8 @@ export class Scene3D {
     this.scene.add(this.camera);
     this.groups = {};
     this.dirty = true;
+    this.listeners = new Set();
+    this.ray = new THREE.Raycaster();
     this.controls.addEventListener('change', () => (this.dirty = true));
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
@@ -28,7 +30,7 @@ export class Scene3D {
       requestAnimationFrame(loop);
       if (!this.el.offsetParent) return; // hidden view
       this.controls.update();
-      if (this.dirty) { this.renderer.render(this.scene, this.camera); this.dirty = false; }
+      if (this.dirty) { this.renderer.render(this.scene, this.camera); this.dirty = false; this.listeners.forEach(f => f()); }
     };
     loop();
   }
@@ -48,6 +50,26 @@ export class Scene3D {
     this.camera.position.set(...P); this.controls.target.set(0, -15, 10); this.controls.update(); this.dirty = true;
   }
   png() { this.renderer.render(this.scene, this.camera); return this.renderer.domElement.toDataURL('image/png'); }
+  canvas() { this.renderer.render(this.scene, this.camera); return this.renderer.domElement; }
+  onRender(f) { this.listeners.add(f); }
+  /** Screen position (CSS px) of a world point. */
+  project(p) {
+    const v = new THREE.Vector3(p[0], p[1], p[2]).project(this.camera);
+    if (v.z > 1) return null;
+    return [(v.x + 1) / 2 * this.el.clientWidth, (1 - v.y) / 2 * this.el.clientHeight];
+  }
+  /** Ray-cast meshes at CSS px; returns {point, object, face, vertex} or null. */
+  pick(px, py, objects) {
+    const w = this.el.clientWidth, h = this.el.clientHeight;
+    this.ray.setFromCamera(new THREE.Vector2(px / w * 2 - 1, -(py / h) * 2 + 1), this.camera);
+    const objs = objects || Object.values(this.groups);
+    const hit = this.ray.intersectObjects(objs, true).find(x => x.object.isMesh && x.object.visible && !(x.object.material.opacity < 0.3));
+    if (!hit) return null;
+    const f = hit.face, pos = hit.object.geometry.getAttribute('position');
+    let best = f.a, bd = Infinity;
+    for (const v of [f.a, f.b, f.c]) { const d = hit.point.distanceToSquared(new THREE.Vector3().fromBufferAttribute(pos, v)); if (d < bd) { bd = d; best = v; } }
+    return { point: [hit.point.x, hit.point.y, hit.point.z], object: hit.object, vertex: best, instanceId: hit.instanceId };
+  }
 }
 
 function dispose(o) {
@@ -102,25 +124,29 @@ export function convexity(pos, idx) {
 }
 
 /** Fill a color buffer: base gray by convexity, overlay parcel colors (alpha) */
-export function atlasColors(conv, parcels, colors, alpha = 0.85) {
-  const n = conv.length, out = new Float32Array(n * 3);
+export function atlasColors(conv, parcels, colors, alpha = 0.85, hi = -1, out = null) {
+  const n = conv.length;
+  out = out || new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
     const g = 0.72 - 0.32 * conv[i], c = colors[parcels[i]] || [180, 180, 180];
-    for (let d = 0; d < 3; d++) out[i * 3 + d] = (1 - alpha) * g + alpha * (c[d] / 255) * (0.85 + 0.25 * (0.5 - conv[i]));
+    const isHi = parcels[i] === hi, a = hi >= 0 && !isHi ? alpha * 0.45 : alpha;
+    for (let d = 0; d < 3; d++) out[i * 3 + d] = (1 - a) * g + a * (c[d] / 255) * (0.85 + 0.25 * (0.5 - conv[i]));
+    if (isHi) { out[i * 3] = Math.min(1, out[i * 3] * 0.5 + 0.98 * 0.5); out[i * 3 + 1] = out[i * 3 + 1] * 0.5 + 0.27 * 0.5; out[i * 3 + 2] = out[i * 3 + 2] * 0.5 + 0.09 * 0.5; }
   }
   return out;
 }
 
 /** Source overlay: values per source, map via pial->src index, threshold fraction of vmax */
-export function sourceColors(out, conv, map, vals, nt, t, vmax, thr, signed) {
+export function sourceColors(out, conv, map, vals, nt, t, vmax, thr, signed, parcels = null, hi = -1) {
   const n = conv.length;
   for (let i = 0; i < n; i++) {
+    if (parcels && hi >= 0 && parcels[i] === hi && Math.abs(vals[map[i] * nt + t]) / vmax < thr) { const g = 0.62 - 0.3 * conv[i]; out[i * 3] = g * 0.5 + 0.49; out[i * 3 + 1] = g * 0.5 + 0.2; out[i * 3 + 2] = g * 0.5 + 0.1; continue; }
     const v = vals[map[i] * nt + t];
     const g = 0.62 - 0.3 * conv[i];
     const a = Math.abs(v) / vmax;
     if (a < thr) { out[i * 3] = out[i * 3 + 1] = out[i * 3 + 2] = g; continue; }
     const f = Math.min(1, (a - thr) / (1 - thr));
-    const c = signed ? cmaps.rdbu(0.5 + 0.5 * Math.sign(v) * (0.35 + 0.65 * f)) : cmaps.hot(0.25 + 0.75 * f);
+    const c = signed ? cmaps.ufdiv(0.5 + 0.5 * Math.sign(v) * (0.35 + 0.65 * f)) : cmaps.ufheat(0.45 + 0.55 * f);
     const w = Math.min(1, 0.55 + 0.6 * f);
     for (let d = 0; d < 3; d++) out[i * 3 + d] = (1 - w) * g + w * c[d] / 255;
   }
@@ -138,7 +164,7 @@ export function points(pts, color, size) {
   return im;
 }
 
-export function connectome(cent, M, n, colors, strength, topk, directed) {
+export function connectome(cent, M, n, colors, strength, topk, directed, focus = -1) {
   const grp = new THREE.Group();
   const edges = [];
   for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i !== j && (directed || j > i)) edges.push([M[i * n + j], i, j]);
@@ -147,7 +173,8 @@ export function connectome(cent, M, n, colors, strength, topk, directed) {
   const vmax = top[0] ? top[0][0] : 1, vmin = top.length ? top[top.length - 1][0] : 0;
   const pos = [], col = [];
   for (const [v, i, j] of top) {
-    const t = (v - vmin) / (vmax - vmin || 1), c = cmaps.magma(0.3 + 0.7 * t);
+    const t = (v - vmin) / (vmax - vmin || 1), dim = focus >= 0 && i !== focus && j !== focus;
+    const c = cmaps.ufheat(0.3 + 0.65 * t).map(x => dim ? x * 0.25 : x);
     const a = cent[i], b = cent[j];
     // arc lifted upwards for readability
     const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2 + 0.25 * Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])];
@@ -166,10 +193,12 @@ export function connectome(cent, M, n, colors, strength, topk, directed) {
   const sg = new THREE.SphereGeometry(1, 12, 10), sm = new THREE.MeshPhongMaterial({ color: 0xffffff });
   const im = new THREE.InstancedMesh(sg, sm, n), Mx = new THREE.Matrix4(), c = new THREE.Color();
   nodes.forEach((p, i) => {
-    const r = 1.5 + 5 * Math.sqrt(strength[i] / smax);
+    const r = (1.5 + 5 * Math.sqrt(strength[i] / smax)) * (i === focus ? 1.8 : 1);
     Mx.makeScale(r, r, r).setPosition(p[0], p[1], p[2]); im.setMatrixAt(i, Mx);
-    c.setRGB(...p.color); im.setColorAt(i, c);
+    if (i === focus) c.setRGB(0.98, 0.27, 0.09); else c.setRGB(...p.color);
+    im.setColorAt(i, c);
   });
+  im.userData.nodes = true;
   grp.add(im);
   return grp;
 }

@@ -1,0 +1,346 @@
+// Comprehensive PDF report, typeset with Typst compiled to WebAssembly.
+// Figures are exported as vector SVG with the print palette (3D views as
+// high-resolution PNG), tables and text go through data.json so no user text
+// ever needs Typst escaping, and formulas come from the same source as the UI.
+import { $, S, toast, esc, fmtMs } from './core.js';
+import { figures, hooks, download } from './fig.js';
+import { printPalette } from './theme.js';
+import { FORMULAS } from './math.js';
+import { domTables, sectionFigures } from './exporter.js';
+
+const ORDER = ['data', 'pre', 'evoked', 'mri', 'coreg', 'source', 'conn'];
+const TITLES = { data: 'Recording and data quality', pre: 'Preprocessing', evoked: 'Epochs and evoked responses', mri: 'Anatomy, segmentation and atlases', coreg: 'MEG–MRI coregistration', source: 'Source imaging', conn: 'Functional connectivity' };
+const EQS = { data: ['welch'], pre: ['fir', 'ica'], evoked: ['evoked'], mri: ['meshnet'], coreg: ['icp'], source: ['mne', 'dspm', 'lcmv'], conn: ['wpli', 'coh', 'aec', 'graph'] };
+
+let worker = null, seq = 0, lastPdf = null;
+const pending = new Map();
+function compile(files) {
+  if (!worker) {
+    worker = new Worker(new URL('./report-worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (e) => { const p = pending.get(e.data.id); if (!p) return; pending.delete(e.data.id); e.data.error ? p.rej(new Error(e.data.error)) : p.res(e.data); };
+    worker.onerror = (e) => { for (const p of pending.values()) p.rej(new Error(e.message || 'report worker failed to load')); pending.clear(); worker = null; };
+  }
+  return new Promise((res, rej) => { const id = ++seq; pending.set(id, { res, rej }); worker.postMessage({ id, files, today: new Date().toISOString().slice(0, 10) }); });
+}
+
+export function init() {
+  $('rep-build').onclick = () => build();
+  $('rep-download').onclick = () => lastPdf && download(lastPdf.name, new Blob([lastPdf.bytes], { type: 'application/pdf' }));
+  hooks.pdf = (f) => figurePdf(f);
+}
+
+export function renderOptions() {
+  const box = $('rep-sections'); const prev = Object.fromEntries([...box.querySelectorAll('input')].map(i => [i.value, i.checked]));
+  box.innerHTML = ORDER.map(s => {
+    const n = sectionFigures(s).length, t = domTables(s).length, has = n + t > 0;
+    return `<label${has ? '' : ' class="dim"'}><input type="checkbox" value="${s}" ${(prev[s] ?? has) && has ? 'checked' : ''} ${has ? '' : 'disabled'}> ${esc(TITLES[s])} <small>${n} fig · ${t} tab</small></label>`;
+  }).join('') + `<label><input type="checkbox" value="methods" ${prev.methods ?? true ? 'checked' : ''}> methods &amp; formulas</label><label><input type="checkbox" value="appendix" ${prev.appendix ?? true ? 'checked' : ''}> processing log &amp; parameters</label>`;
+}
+const chosen = () => { const m = Object.fromEntries([...$('rep-sections').querySelectorAll('input')].map(i => [i.value, i.checked && !i.disabled])); return m; };
+
+// ---------------------------------------------------------------- content
+const num = (v, d = 3) => v == null || !isFinite(v) ? '–' : (+v).toPrecision(d);
+function stats() {
+  const st = [];
+  if (S.info) {
+    st.push({ label: 'channels', value: String(S.info.n_channels ?? S.info.channels?.length) });
+    st.push({ label: 'sampling rate', value: `${+(+S.info.sfreq).toFixed(2)} Hz` });
+    st.push({ label: 'duration', value: `${(+S.info.duration).toFixed(1)} s` });
+  }
+  if (S.conds?.length) st.push({ label: 'trials kept', value: String(S.conds.reduce((s, c) => s + c.nave, 0)) });
+  if (S.ica) st.push({ label: 'ICA removed', value: `${S.icaEx.size} / ${S.ica.n_comp}` });
+  if (S.coreg?.median_mm != null) st.push({ label: 'coreg median', value: `${num(S.coreg.median_mm, 2)} mm` });
+  if (S.stc) st.push({ label: 'sources', value: String(S.stc.n_src ?? S.stc.nsrc ?? '–') });
+  if (S.conn) st.push({ label: 'network regions', value: String(S.conn.n) });
+  return st.slice(0, 8);
+}
+function findings() {
+  const f = [];
+  if (S.info) f.push(`Recording ${S.fileName || ''}: ${S.info.n_channels ?? S.info.channels?.length} channels, ${+(+S.info.sfreq).toFixed(2)} Hz, ${(+S.info.duration).toFixed(1)} s${S.info.bads?.length ? `, ${S.info.bads.length} bad channels (${S.info.bads.slice(0, 6).join(', ')}${S.info.bads.length > 6 ? ', …' : ''})` : ''}.`);
+  if (S.filterDesc) f.push(`Filtering: ${S.filterDesc}.`);
+  if (S.ica) f.push(`ICA with ${S.ica.n_comp} components; ${S.icaEx.size} artefact components removed (${[...S.icaEx].map(c => 'IC' + c).join(', ') || 'none'}).`);
+  if (S.conds?.length) f.push(`Conditions: ${S.conds.map(c => `${c.name} (n = ${c.nave}, ${c.rejected} rejected)`).join('; ')}.`);
+  if (S.segModel) f.push(`Brain parcellation with brainchop model ${S.segModel}; atlases: ${(S.atlases || []).map(a => a.name).join(', ')}.`);
+  if (S.coreg?.method) f.push(`Coregistration by ${S.coreg.method}${S.coreg.median_mm != null ? `, median head-shape distance ${num(S.coreg.median_mm, 2)} mm` : ''}${S.coreg.fiducial_error_mm != null ? `, fiducial error ${num(S.coreg.fiducial_error_mm, 2)} mm` : ''}.`);
+  if (S.stc?.req) f.push(`Source estimate: ${S.stc.req.method}${S.stc.req.snr ? `, SNR ${S.stc.req.snr}` : ''}.` + (S.activeRois?.length ? ` Most active regions: ${S.activeRois.slice(0, 5).map(r => `${r.label}${r.latency != null ? ` (${(r.latency * 1000).toFixed(0)} ms)` : ''}`).join(', ')}.` : ''));
+  if (S.conn?.graph) { const g = S.conn.graph, top = [...Array(S.conn.n).keys()].sort((a, b) => g.strength[b] - g.strength[a]).slice(0, 4); f.push(`Connectivity (${S.conn.req.method}, ${S.conn.req.fmin}–${S.conn.req.fmax} Hz): global efficiency ${num(g.global_efficiency)}, modularity Q ${num(g.modularity)}; hubs ${top.map(i => S.conn.labels[i]).join(', ')}.`); }
+  return f;
+}
+function lead(sec) {
+  const r = S.recipe;
+  const p = (op) => r.find(x => x.op === op)?.params;
+  switch (sec) {
+    case 'data': return S.info ? `The recording was read in the browser by the fixelMEG Rust engine (${(S.info.format || 'FIF').toUpperCase()}). Power spectra use Welch's method; events come from ${S.events?.channel || 'the stimulus channel or events file'}.` : '';
+    case 'pre': { const f = p('filter'), ica = p('ica_fit'); return [f ? `Zero-phase FIR filtering (${S.filterDesc || 'see parameters'}).` : '', ica ? `FastICA (${ica.n} components, seed ${ica.seed}) fitted on 1 Hz high-passed data; components flagged by ECG/EOG correlation or kurtosis were reviewed and removed.` : ''].join(' ').trim(); }
+    case 'evoked': { const e = p('epochs'); return e ? `Epochs from ${e.tmin} to ${e.tmax} s with baseline correction ${e.baseline?.join(' to ')} s${e.reject_grad ? `, rejection at ${(e.reject_grad * 1e13).toFixed(0)} fT/cm (grad)` : ''}${e.reject_mag ? ` and ${(e.reject_mag * 1e15).toFixed(0)} fT (mag)` : ''}. The noise covariance was estimated from the pre-stimulus baseline.` : ''; }
+    case 'mri': return S.segModel ? `The T1 image was conformed to 256³ 1 mm and segmented with the brainchop MeshNet model ${S.segModel} (no FreeSurfer). Surfaces and the source space were built from the segmentation; ggseg-style maps show each atlas on flattened lateral and medial views.` : (S.anatInfo || S.mri ? 'T1 image loaded and conformed to 256³ 1 mm.' : '');
+    case 'coreg': return S.coreg ? `MEG head coordinates were aligned with MRI coordinates by ${S.coreg.method || 'the chosen method'}.` : '';
+    case 'source': { const q = S.stc?.req; return q ? `Single-layer BEM forward model and ${q.method} inverse solution${q.snr ? ` (SNR = ${q.snr}, λ² = ${(1 / (q.snr * q.snr)).toFixed(3)})` : ''}${q.loose != null ? `, loose orientation ${q.loose}` : ''}${q.depth != null ? `, depth weighting ${q.depth}` : ''}. Region values are summarised with the selected atlas.` : ''; }
+    case 'conn': { const q = S.conn?.req; return q ? `Atlas-region time courses (${q.atlas != null ? (S.atlases?.[q.atlas]?.name || 'atlas ' + q.atlas) : ''}) were extracted from the source estimate and ${q.method} was computed in ${q.fmin}–${q.fmax} Hz. Graph measures use the thresholded weighted network.` : ''; }
+  }
+  return '';
+}
+function facts(sec) {
+  const out = [];
+  const ctl = document.querySelector(`.ctl[data-view="${sec}"]`);
+  ctl?.querySelectorAll('.out').forEach(o => { const t = o.textContent.trim(); if (t) out.push(t); });
+  document.getElementById('view-' + sec)?.querySelectorAll('.meta').forEach(o => { const t = [...o.querySelectorAll('.kv')].map(k => k.textContent.trim().replace(/\s+/g, ' ')).join(' · '); if (t) out.push(t); });
+  return out.slice(0, 6);
+}
+function tableData(t, max = 40) {
+  const n = t.head.length;
+  const rows = t.rows.slice(0, max).map(r => { const a = r.slice(0, n).map(String); while (a.length < n) a.push(''); return a; });
+  const numc = t.head.map((_, i) => i).filter(i => rows.length && rows.every(r => r[i] === '' || r[i] === '–' || /^[-+]?[\d.,]+(e[-+]?\d+)?\s*(%|ms|s|mm|Hz)?$/i.test(r[i])));
+  return { title: t.title, columns: t.head.map(String), rows, num: numc, more: Math.max(0, t.rows.length - max) };
+}
+
+function figureFile(f, idx, files) {
+  const [w0, h0] = f.size(); const W = 760, H = Math.round(Math.min(1.25, h0 / w0) * W);
+  let path, svg = null;
+  try { svg = f.toSVG(printPalette(), [W, H]); } catch (e) { console.warn('svg export failed', f.id, e); }
+  if (svg) { path = `fig/${String(idx).padStart(2, '0')}-${f.id}.svg`; files[path] = svg; }
+  else return null;
+  const cap = [f.host.querySelector('.fig-title small')?.textContent || f.spec.subtitle || '', f.annos.length ? `Pinned annotations: ${f.annos.map(a => `“${a.text}”`).join(', ')}.` : ''].filter(Boolean).join(' ');
+  return { path, title: f.spec.title, caption: cap, width: H / W > 0.95 ? 0.72 : 1.0 };
+}
+
+const TYP = String.raw`
+#let D = json("data.json")
+#let ufo = rgb("#FA4616")
+#let ufb = rgb("#0021A5")
+#let ink = rgb("#14182b")
+#let mute = rgb("#5a6380")
+#let pale = rgb("#f1f4fb")
+#let sans = "Arimo"
+#set document(title: D.title, author: if D.author != "" { D.author } else { () })
+#set text(font: "Libertinus Serif", size: 10pt, fill: ink, lang: "en")
+#set par(justify: true, leading: 0.6em, spacing: 0.95em)
+#show math.equation: set text(font: "New Computer Modern Math")
+#show raw: set text(font: "DejaVu Sans Mono", size: 7.5pt)
+#set heading(numbering: "1.1")
+#show heading: set text(font: sans, fill: ufb)
+#show heading.where(level: 1): it => {
+  pagebreak(weak: true)
+  block(width: 100%, below: 1.1em)[
+    #text(size: 7.5pt, fill: ufo, weight: "bold", tracking: 0.14em)[SECTION #context counter(heading).display()]
+    #v(-0.35em)
+    #text(size: 19pt, weight: "bold", it.body)
+    #v(-0.55em)
+    #line(length: 100%, stroke: 1.4pt + ufo)
+  ]
+}
+#show heading.where(level: 2): it => block(above: 1.2em, below: 0.6em, text(size: 11pt, weight: "bold", fill: ufb, it.body))
+#show figure.caption: set text(font: sans, size: 7.6pt, fill: mute)
+#show figure.caption: set par(justify: true)
+#set figure(gap: 0.7em)
+#show figure: set block(breakable: false, above: 1.2em, below: 1.4em)
+#set page(paper: "a4", margin: (left: 18mm, right: 18mm, top: 21mm, bottom: 18mm),
+  header: context { if here().page() > 1 {
+    set text(font: sans, size: 7pt, fill: mute)
+    grid(columns: (1fr, auto), D.title, [#text(fill: ufo, weight: "bold")[fixel]#text(fill: ufb, weight: "bold")[MEG]])
+    v(-0.45em); line(length: 100%, stroke: 0.4pt + luma(205))
+  } },
+  footer: context { if here().page() > 1 {
+    set text(font: sans, size: 7pt, fill: mute)
+    grid(columns: (1fr, auto), D.dataset, counter(page).display("1 / 1", both: true))
+  } })
+
+#let tile(s) = block(fill: pale, radius: 4pt, inset: (x: 9pt, y: 8pt), width: 100%, stroke: (left: 2.5pt + ufo))[
+  #set par(justify: false)
+  #text(font: sans, size: 14pt, weight: "bold", fill: ufb, s.value) \
+  #text(font: sans, size: 6.5pt, fill: mute, tracking: 0.06em, upper(s.label))
+]
+#let dtable(t) = {
+  let n = t.columns.len()
+  set text(font: sans, size: if n > 6 { 6.4pt } else { 7.4pt })
+  set par(justify: false)
+  block(breakable: true, above: 1em, below: 1.2em)[
+    #text(size: 7.8pt, weight: "bold", fill: ufb, t.title)
+    #v(-0.3em)
+    #table(columns: n, stroke: (x, y) => if y == 0 { none } else { (bottom: 0.3pt + luma(220)) }, inset: (x: 4pt, y: 3.2pt),
+      fill: (x, y) => if y == 0 { ufb } else if calc.even(y) { pale },
+      align: (x, y) => if t.num.contains(x) { right } else { left },
+      table.header(..t.columns.map(c => text(fill: white, weight: "bold", c))),
+      ..t.rows.flatten())
+    #if t.more > 0 { text(size: 6.4pt, fill: mute)[… #t.more more rows in the CSV export.] }
+  ]
+}
+#let fig(f) = figure(image(f.path, width: f.width * 100%), caption: [#text(fill: ufb, weight: "bold", f.title). #f.caption])
+#let factbox(items) = if items.len() > 0 {
+  block(fill: pale, radius: 4pt, inset: 9pt, width: 100%, below: 1.2em)[
+    #set text(font: sans, size: 7.4pt, fill: ink)
+    #set par(justify: false, spacing: 0.5em)
+    #for x in items [#text(fill: ufo)[▪] #x \ ]
+  ]
+}
+#let eqbox(label, body) = block(fill: pale, radius: 4pt, inset: (x: 10pt, y: 8pt), width: 100%, breakable: false)[
+  #text(font: sans, size: 6.6pt, fill: mute, tracking: 0.08em, upper(label))
+  #v(-0.2em)
+  #body
+]
+#let section(s) = {
+  heading(level: 1, s.title)
+  if s.lead != "" { par(s.lead) }
+  factbox(s.facts)
+  for f in s.figures { fig(f) }
+  if s.tables.len() > 0 {
+    heading(level: 2, "Tables")
+    for t in s.tables { dtable(t) }
+  }
+}
+`;
+
+function cover(D, full) {
+  return String.raw`
+#place(top + left, dx: -18mm, dy: -21mm, block(width: 210mm, height: ${full ? 88 : 58}mm, fill: gradient.linear(rgb("#00175f"), ufb, angle: 20deg), inset: (x: 18mm, top: 16mm))[
+  #set text(font: sans, fill: white)
+  #set par(justify: false)
+  #text(size: 8pt, tracking: 0.22em, weight: "bold", fill: rgb("#FF8A5C"))[FIXELMEG · ${full ? 'ANALYSIS REPORT' : 'SECTION REPORT'}]
+  #v(${full ? 8 : 4}mm)
+  #text(size: ${full ? 25 : 20}pt, weight: "bold", D.title)
+  #v(1mm)
+  #text(size: 10.5pt, fill: rgb("#d6ddf7"), D.dataset)
+  #v(${full ? 6 : 3}mm)
+  #text(size: 8.5pt, fill: rgb("#d6ddf7"))[#if D.author != "" [#D.author #h(1.2em)] #D.date #h(1.2em) fixelMEG #D.version]
+])
+#place(top + left, dx: -18mm, dy: ${full ? 67 : 37}mm, block(width: 210mm, height: 2.4mm, fill: ufo))
+#v(${full ? 76 : 44}mm)
+`;
+}
+
+function typFor(opts) {
+  const { sections, methods, appendix, full } = opts;
+  let t = TYP + cover(null, full);
+  if (full) {
+    t += String.raw`
+#if D.stats.len() > 0 { grid(columns: (1fr,) * calc.min(4, D.stats.len()), gutter: 3.5mm, row-gutter: 3.5mm, ..D.stats.map(tile)) }
+#v(5mm)
+#if D.notes != "" [
+  #text(font: sans, size: 9pt, weight: "bold", fill: ufb)[Study notes] \
+  #D.notes
+  #v(3mm)
+]
+#text(font: sans, size: 9pt, weight: "bold", fill: ufb)[Key findings]
+#set list(marker: text(fill: ufo)[▸], spacing: 0.7em)
+#for f in D.findings [- #f]
+#v(5mm)
+#text(font: sans, size: 9pt, weight: "bold", fill: ufb)[Contents]
+#show outline.entry.where(level: 1): set text(font: sans, size: 8.5pt)
+#outline(title: none, depth: 1)
+`;
+  }
+  sections.forEach((s, i) => {
+    t += `\n#section(D.sections.at(${i}))\n`;
+    if (methods && EQS[s]?.length) {
+      t += `\n== Methods and equations\n`;
+      for (const k of EQS[s]) { const F = FORMULAS[k]; if (!F) continue; t += `#eqbox(${JSON.stringify(F.label || k)})[$ ${F.typ} $]\n`; }
+    }
+  });
+  if (appendix) {
+    t += String.raw`
+= Processing log and parameters
+#text(font: sans, size: 8pt, fill: mute)[Every step below ran in the browser (Rust/WebAssembly). The parameters are exactly those stored in the session file, so the analysis can be reproduced by re-opening it in fixelMEG.]
+#dtable(D.log)
+#dtable(D.recipe)
+== Software and references
+#set text(size: 8.4pt)
+#set par(justify: false)
+#for r in D.refs [- #r]
+`;
+  }
+  return t;
+}
+const REFS = [
+  'fixelMEG: browser MEG/EEG analysis in Rust and WebAssembly; numerics validated against MNE-Python and MNE-Connectivity.',
+  'Gramfort A. et al. (2013) MEG and EEG data analysis with MNE-Python. Front. Neurosci. 7:267.',
+  'Masoud M. et al. (2023) Brainchop: in-browser MRI volumetric segmentation and rendering. J. Open Source Softw. 8(83):5098.',
+  'Welch P. (1967) The use of fast Fourier transform for the estimation of power spectra. IEEE Trans. Audio Electroacoust. 15:70–73.',
+  'Hyvärinen A. (1999) Fast and robust fixed-point algorithms for independent component analysis. IEEE Trans. Neural Netw. 10:626–634.',
+  'Hämäläinen M.S., Ilmoniemi R.J. (1994) Interpreting magnetic fields of the brain: minimum norm estimates. Med. Biol. Eng. Comput. 32:35–42.',
+  'Dale A.M. et al. (2000) Dynamic statistical parametric mapping. Neuron 26:55–67.',
+  'Pascual-Marqui R.D. (2002) Standardized low-resolution brain electromagnetic tomography (sLORETA). Methods Find. Exp. Clin. Pharmacol. 24D:5–12.',
+  'Van Veen B.D. et al. (1997) Localization of brain electrical activity via linearly constrained minimum variance spatial filtering. IEEE Trans. Biomed. Eng. 44:867–880.',
+  'Vinck M. et al. (2011) An improved index of phase-synchronization for electrophysiological data in the presence of volume-conduction, noise and sample-size bias. NeuroImage 55:1548–1565.',
+  'Hipp J.F. et al. (2012) Large-scale cortical correlation structure of spontaneous oscillatory activity. Nat. Neurosci. 15:884–890.',
+  'Rubinov M., Sporns O. (2010) Complex network measures of brain connectivity: uses and interpretations. NeuroImage 52:1059–1069.',
+  'Mowinckel A.M., Vidal-Piñeiro D. (2020) Visualization of brain statistics with R packages ggseg and ggseg3d. Adv. Methods Pract. Psychol. Sci. 3:466–483.',
+  'Typst (2026) Typst typesetting system, compiled to WebAssembly for this report.',
+];
+
+async function assemble(secs, opts) {
+  const files = {};
+  let k = 0;
+  const sections = secs.map(s => ({
+    id: s, title: TITLES[s], lead: lead(s), facts: facts(s),
+    figures: sectionFigures(s).map(f => figureFile(f, ++k, files)).filter(Boolean),
+    tables: domTables(s).filter(t => !(s === 'data' && /log/i.test(t.title))).map(t => tableData(t)),
+  }));
+  const D = {
+    title: $('rep-title').value || 'fixelMEG analysis report', author: $('rep-author').value || '', notes: $('rep-notes').value || '',
+    dataset: S.dataset || S.fileName || 'fixelMEG session', date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }), version: 'v0.2',
+    stats: stats(), findings: findings().length ? findings() : ['No analysis results yet.'], sections,
+    log: tableData({ title: 'Processing log', head: ['step', 'duration', 'time (UTC)'], rows: S.log.map(j => [j.name, fmtMs(j.ms), j.at.slice(11, 19)]) }, 200),
+    recipe: tableData({ title: 'Pipeline parameters (session recipe)', head: ['#', 'step', 'parameters'], rows: S.recipe.map((r, i) => [String(i + 1), r.op, JSON.stringify(r.params).replace(/"/g, '').slice(0, 220)]) }, 200),
+    refs: REFS,
+  };
+  files['data.json'] = JSON.stringify(D);
+  files['main.typ'] = typFor({ sections: secs, ...opts });
+  return files;
+}
+
+async function run(files, name, status) {
+  const t0 = performance.now();
+  status(`typesetting ${Object.keys(files).length - 2} figures with Typst…`);
+  const r = await compile(files);
+  const ms = performance.now() - t0;
+  status(`${name} · ${(r.pdf.length / 1e6).toFixed(2)} MB · ${fmtMs(ms)}`);
+  return r.pdf;
+}
+
+export async function build() {
+  if (!$('rep-sections').children.length) renderOptions();
+  const c = chosen();
+  const secs = ORDER.filter(s => c[s]);
+  if (!secs.length) return toast('Nothing to report yet: load a recording first', true);
+  const st = (m) => { $('rep-status').textContent = m; $('rep-out').textContent = m; };
+  const btn = $('rep-build'); btn.disabled = true;
+  try {
+    const files = await assemble(secs, { methods: c.methods, appendix: c.appendix, full: true });
+    const pdf = await run(files, 'report ready', st);
+    const name = `fixelmeg-report-${new Date().toISOString().slice(0, 10)}.pdf`;
+    lastPdf = { name, bytes: pdf };
+    const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
+    const fr = $('rep-frame'); if (fr.dataset.url) URL.revokeObjectURL(fr.dataset.url); fr.dataset.url = url; fr.src = url;
+    $('rep-download').disabled = false;
+    toast('PDF report ready', 'ok');
+  } catch (e) { console.error(e); st('report failed: ' + (e.message || e)); toast('Report failed: ' + (e.message || e), true); }
+  finally { btn.disabled = false; }
+}
+
+export async function sectionPdf(sec) {
+  if (!ORDER.includes(sec)) return build();
+  const tid = 'Building PDF…'; toast(tid);
+  try {
+    const files = await assemble([sec], { methods: true, appendix: false, full: false });
+    const pdf = await run(files, 'section PDF', () => { });
+    download(`fixelmeg-${sec}.pdf`, new Blob([pdf], { type: 'application/pdf' }));
+  } catch (e) { console.error(e); toast('PDF failed: ' + (e.message || e), true); }
+}
+
+async function figurePdf(f) {
+  try {
+    const files = {};
+    const fd = figureFile(f, 1, files); if (!fd) return;
+    files['data.json'] = JSON.stringify({ f: fd });
+    files['main.typ'] = String.raw`#let D = json("data.json")
+#set page(width: 190mm, height: auto, margin: 8mm)
+#set text(font: "Arimo", size: 8pt)
+#text(weight: "bold", fill: rgb("#0021A5"), D.f.title) #h(1fr) #text(fill: rgb("#FA4616"), weight: "bold")[fixelMEG]
+#v(-0.3em)
+#image(D.f.path, width: 100%)
+#if D.f.caption != "" [#text(fill: rgb("#5a6380"), D.f.caption)]
+`;
+    const r = await compile(files);
+    download(`fixelmeg-${f.id}.pdf`, new Blob([r.pdf], { type: 'application/pdf' }));
+  } catch (e) { console.error(e); toast('PDF failed: ' + (e.message || e), true); }
+}

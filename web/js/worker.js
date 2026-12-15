@@ -38,6 +38,17 @@ async function segment(model, device, progress) {
   return JSON.stringify(r);
 }
 
+// Labels saved in a session file (gzip, post-cleanup) -> engine.
+async function restoreLabels(gz, model) {
+  const t0 = performance.now();
+  const ds = new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const lab = new Uint8Array(await new Response(ds).arrayBuffer());
+  const cmap = await (await fetch(`../models/${model}.colormap.json`)).text();
+  eng.set_colormap(cmap);
+  eng.set_labels(lab, false);
+  return JSON.stringify({ device: 'session', ms: performance.now() - t0 });
+}
+
 onmessage = async (e) => {
   const { id, method, args } = e.data;
   await ready;
@@ -47,6 +58,8 @@ onmessage = async (e) => {
     let result;
     if (method === 'segment') result = await segment(args[0], args[1], progress);
     else if (method === 'build_anatomy') result = eng.build_anatomy(args[0], progress);
+    else if (method === 'restore_labels') result = await restoreLabels(args[0], args[1]);
+    else if (method === 'dicom_add_many') { for (const [name, buf] of args[0]) eng.dicom_add(name, buf); result = eng.dicom_series(); }
     else if (method === 'memory') result = (performance.memory ? performance.memory.usedJSHeapSize : 0);
     else result = eng[method](...args);
     const ms = performance.now() - t0;

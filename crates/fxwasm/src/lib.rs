@@ -53,6 +53,9 @@ impl Engine {
     pub fn load_fif(&mut self, buf: &[u8]) -> Result<String, JsValue> {
         self.s.load_fif(buf).map(js).map_err(jerr)
     }
+    pub fn load_mat(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.load_mat(buf).map(js).map_err(jerr)
+    }
     pub fn set_bads(&mut self, bads_json: &str) -> Result<(), JsValue> {
         let b: Vec<String> = serde_json::from_str(bads_json).map_err(|e| jerr(e.to_string()))?;
         self.s.set_bads(b).map_err(jerr)
@@ -109,6 +112,25 @@ impl Engine {
     // ---------------------------------------------------------------- MRI
     pub fn load_mri(&mut self, buf: &[u8]) -> Result<String, JsValue> {
         self.s.load_mri(buf).map(js).map_err(jerr)
+    }
+    pub fn dicom_begin(&mut self) {
+        self.s.dicom_begin()
+    }
+    pub fn dicom_add(&mut self, name: &str, buf: &[u8]) -> Result<usize, JsValue> {
+        self.s.dicom_add(name, buf).map_err(jerr)
+    }
+    pub fn dicom_series(&self) -> String {
+        js(self.s.dicom_series())
+    }
+    pub fn dicom_finish(&mut self, uid: &str) -> Result<String, JsValue> {
+        self.s.dicom_finish(if uid.is_empty() { None } else { Some(uid) }).map(js).map_err(jerr)
+    }
+    pub fn trans_from_landmarks(&mut self, json: &str) -> Result<String, JsValue> {
+        let v: Value = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.trans_from_landmarks(&v).map(js).map_err(jerr)
+    }
+    pub fn ggseg(&mut self, atlas: usize) -> Result<String, JsValue> {
+        self.s.ggseg(atlas).map(js).map_err(jerr)
     }
     pub fn t1(&self) -> Result<Uint8Array, JsValue> {
         self.s.t1().map(Uint8Array::from).map_err(jerr)
