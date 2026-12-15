@@ -8,9 +8,9 @@ import { printPalette } from './theme.js';
 import { FORMULAS } from './math.js';
 import { domTables, sectionFigures } from './exporter.js';
 
-const ORDER = ['data', 'pre', 'evoked', 'mri', 'coreg', 'source', 'conn'];
-const TITLES = { data: 'Recording and data quality', pre: 'Preprocessing', evoked: 'Epochs and evoked responses', mri: 'Anatomy, segmentation and atlases', coreg: 'MEG–MRI coregistration', source: 'Source imaging', conn: 'Functional connectivity' };
-const EQS = { data: ['welch'], pre: ['fir', 'ica'], evoked: ['evoked'], mri: ['meshnet'], coreg: ['icp'], source: ['mne', 'dspm', 'lcmv'], conn: ['wpli', 'coh', 'aec', 'graph'] };
+const ORDER = ['data', 'pre', 'evoked', 'mri', 'coreg', 'source', 'conn', 'hmm'];
+const TITLES = { data: 'Recording and data quality', pre: 'Preprocessing', evoked: 'Epochs and evoked responses', mri: 'Anatomy, segmentation and atlases', coreg: 'MEG–MRI coregistration', source: 'Source imaging', conn: 'Functional connectivity', hmm: 'Brain-state dynamics (HMM)' };
+const EQS = { data: ['welch'], pre: ['fir', 'ica'], evoked: ['evoked'], mri: ['meshnet'], coreg: ['icp'], source: ['mne', 'dspm', 'lcmv'], conn: ['wpli', 'coh', 'aec', 'graph'], hmm: ['hmm'] };
 
 let worker = null, seq = 0, lastPdf = null;
 const pending = new Map();

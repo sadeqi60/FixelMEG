@@ -2,6 +2,9 @@
 // reports. Each entry keeps both notations side by side so they stay in sync.
 
 export const FORMULAS = {
+  hmm: { label: 'Hidden Markov model of brain states (Baum–Welch EM)',
+    tex: String.raw`p(\mathbf x_t\mid s_t{=}k)=\mathcal N(\mathbf x_t;\boldsymbol\mu_k,\boldsymbol\Sigma_k),\quad P(s_t{=}j\mid s_{t-1}{=}i)=A_{ij},\quad \boldsymbol\Sigma_k=\frac{\sum_t\gamma_{tk}\,\tilde{\mathbf x}_t\tilde{\mathbf x}_t^{\!\top}}{\sum_t\gamma_{tk}}`,
+    typ: String.raw`p(bold(x)_t | s_t = k) = cal(N)(bold(x)_t; bold(mu)_k, bold(Sigma)_k), quad P(s_t = j | s_(t-1) = i) = A_(i j), quad bold(Sigma)_k = (sum_t gamma_(t k) tilde(bold(x))_t tilde(bold(x))_t^top) / (sum_t gamma_(t k))` },
   welch: { label: 'Welch power spectral density',
     tex: String.raw`\hat S_{xx}(f)=\frac{1}{K\,U}\sum_{k=1}^{K}\Big|\sum_{n} w[n]\,x_k[n]\,e^{-i2\pi f n/f_s}\Big|^2`,
     typ: String.raw`hat(S)_(x x)(f) = 1/(K U) sum_(k=1)^K abs(sum_n w[n] x_k [n] e^(-i 2 pi f n \/ f_s))^2` },

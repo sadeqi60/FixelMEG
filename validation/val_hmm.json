@@ -1,0 +1,41 @@
+{
+ "em_tde_zero_mean": {
+  "loglik_history": 7.968598690017082e-13,
+  "transmat": 2.005185823497087e-12,
+  "covariances": 2.0693738896918427e-12,
+  "means": 0.0,
+  "gamma_max_abs": 1.6400253377568674e-10,
+  "final_loglik": 8.000873617692648e-13,
+  "viterbi_agreement": 1.0
+ },
+ "em_ae_learned_means": {
+  "loglik_history": 3.215043991219268e-15,
+  "transmat": 5.867632563906448e-16,
+  "covariances": 8.068639306574892e-15,
+  "means": 5.898295066119804e-16,
+  "gamma_max_abs": 2.842170943040401e-14,
+  "final_loglik": 5.519034199683034e-15,
+  "viterbi_agreement": 1.0
+ },
+ "tde_pca": {
+  "embedded_length": [
+   2986,
+   2986
+  ],
+  "embedded_first_row": 0.0,
+  "pca_scores_after_standardize": 9.448940472808212e-13,
+  "explained_variance": 2.506337698478044e-16
+ },
+ "summary_stats": {
+  "fractional_occupancy": 0.0,
+  "mean_lifetime": 7.399080625752831e-16,
+  "mean_interval": 6.49502537445599e-16,
+  "switching_rate": 0.0
+ },
+ "dpss": 8.818537876688187e-12,
+ "state_spectra_alpha1": {
+  "psd": 1.0611582341497104e-12,
+  "coherence_band_mean": 2.240430063693566e-13
+ },
+ "symmetric_orthogonalisation": 7.726360337000384e-08
+}

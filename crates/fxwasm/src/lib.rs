@@ -243,6 +243,58 @@ impl Engine {
         let r: ConnRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.connectivity(&r).map(js).map_err(jerr)
     }
+    // ---------------------------------------------------------------- HMM
+    pub fn hmm_prepare(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_hmm::HmmRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.hmm_prepare(&r).map(js).map_err(jerr)
+    }
+    pub fn hmm_fit(&mut self, json: &str, progress: Function) -> Result<String, JsValue> {
+        let o: fxcore::hmm::FitOptions = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        let cb = |s: &str, f: f64| {
+            let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
+        };
+        self.s.hmm_fit(&o, &cb).map(js).map_err(jerr)
+    }
+    /// model input for the WebGPU fitter: [t, d, ...row-major data]
+    pub fn hmm_series(&self) -> Result<js_sys::Float64Array, JsValue> {
+        let (x, t, d) = self.s.hmm_series().map_err(jerr)?;
+        let mut v = Vec::with_capacity(x.len() + 2);
+        v.push(t as f64);
+        v.push(d as f64);
+        v.extend_from_slice(x);
+        Ok(js_sys::Float64Array::from(&v[..]))
+    }
+    pub fn hmm_install(&mut self, json: &str) -> Result<String, JsValue> {
+        let v: Value = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        let p: fxcore::hmm::HmmParams = serde_json::from_value(v["params"].clone()).map_err(|e| jerr(e.to_string()))?;
+        let f = |k: &str| -> Vec<f64> { v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default() };
+        self.s
+            .hmm_install(p, f("history"), f("init_logliks"), v["n_iter"].as_u64().unwrap_or(0) as usize, v["device"].as_str().unwrap_or("WebGPU"), v["ms"].as_f64().unwrap_or(0.0))
+            .map(js)
+            .map_err(jerr)
+    }
+    pub fn hmm_gamma(&self) -> Result<Float32Array, JsValue> {
+        self.s.hmm_gamma().map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn hmm_topo(&self, k: usize) -> Result<Float32Array, JsValue> {
+        self.s.hmm_topo(k).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+}
+
+/// Fit an HMM with the WebGPU backend. `series` = [t, d, ...data] from
+/// Engine.hmm_series; returns {params, history, init_logliks, n_iter, device}.
+#[wasm_bindgen]
+pub async fn hmm_fit_gpu(series: Vec<f64>, opts: String, progress: Function) -> Result<String, JsValue> {
+    let (t, d) = (series[0] as usize, series[1] as usize);
+    let s = fxcore::hmm::Series { x: series[2..].to_vec(), t, d };
+    let o: fxcore::hmm::FitOptions = serde_json::from_str(&opts).map_err(|e| jerr(e.to_string()))?;
+    let ctx = fxgpu::GpuContext::new().await.map_err(jerr)?;
+    let dev = format!("WebGPU · {}", ctx.info.adapter);
+    let cb = |m: &str, f: f64| {
+        let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(m), &JsValue::from(f));
+    };
+    let r = fxgpu::hmm::fit_gpu(&ctx, &s, &o, &cb).await.map_err(jerr)?;
+    Ok(serde_json::json!({"params": r.params, "history": r.history, "init_logliks": r.init_logliks, "n_iter": r.n_iter, "device": dev}).to_string())
 }
 
 /// Brainchop inference on WebGPU. Returns raw labels (256^3) or rejects if no

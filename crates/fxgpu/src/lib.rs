@@ -7,6 +7,7 @@
 //! Instance-norm statistics are reduced on the GPU per z-slice and folded in f64
 //! on the host, exactly like the CPU reference.
 
+pub mod hmm;
 use fxcore::meshnet::{normalize_input, Gelu, MeshNet, DIM, NVOX};
 use wgpu::util::DeviceExt;
 
@@ -346,7 +347,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     s
 }
 
-fn pipeline(device: &wgpu::Device, src: &str, label: &str) -> wgpu::ComputePipeline {
+pub(crate) fn pipeline(device: &wgpu::Device, src: &str, label: &str) -> wgpu::ComputePipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(label),
@@ -362,7 +363,7 @@ fn f32_bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
-async fn read_buffer(ctx: &GpuContext, buf: &wgpu::Buffer, size: u64) -> Vec<u8> {
+pub(crate) async fn read_buffer(ctx: &GpuContext, buf: &wgpu::Buffer, size: u64) -> Vec<u8> {
     let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("staging"),
         size,

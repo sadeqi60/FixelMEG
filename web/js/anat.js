@@ -308,7 +308,7 @@ export function fillAtlasSelects() {
     html += `<optgroup label="${label}">` + items.map(([a, i]) => `<option value="${i}">${esc(a.name)} · ${a.n}</option>`).join('') +
       mni.map(m => `<option value="mni:${m.id}">${esc(m.name)} · ${m.labels.length} (MNI, load)</option>`).join('') + '</optgroup>';
   }
-  for (const sel of [$('atlas-sel'), $('cn-atlas'), $('src-atlas'), $('sp-atlas')]) {
+  for (const sel of [$('atlas-sel'), $('cn-atlas'), $('src-atlas'), $('sp-atlas'), $('hmm-atlas'), $('mm-atlas')]) {
     if (!sel) continue;
     const cur = sel.value; sel.innerHTML = html;
     if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
@@ -430,7 +430,7 @@ function highlightRows(el, atlas) {
   if (row && bus._src !== 'table') { const sc = el; const top = row.offsetTop - sc.clientHeight / 2; if (row.offsetTop < sc.scrollTop + 30 || row.offsetTop > sc.scrollTop + sc.clientHeight - 30) sc.scrollTo({ top, behavior: 'smooth' }); }
 }
 
-function ggFigure(el, o) {
+export function ggFigure(el, o) {
   return new Figure(el, {
     zoom: 'px', height: 360, ...o,
     render(ctx, w, h, f, pal) {

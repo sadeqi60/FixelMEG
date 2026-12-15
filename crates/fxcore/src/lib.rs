@@ -23,4 +23,6 @@ pub mod mat;
 pub mod dicom;
 pub mod ggseg;
 pub mod atlas;
+pub mod hmm;
 pub mod session;
+pub mod session_hmm;

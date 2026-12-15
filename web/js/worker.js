@@ -1,6 +1,6 @@
 // fixelMEG engine worker: owns the WebAssembly engine, its rayon thread pool
 // and the WebGPU device. The UI talks to it through js/rpc.js.
-import init, { initThreadPool, Engine, segment_gpu, threads } from '../pkg/fxwasm.js';
+import init, { initThreadPool, Engine, segment_gpu, hmm_fit_gpu, threads } from '../pkg/fxwasm.js';
 
 let eng = null;
 const ready = (async () => {
@@ -38,6 +38,24 @@ async function segment(model, device, progress) {
   return JSON.stringify(r);
 }
 
+// HMM fit: WebGPU for the likelihoods and scatter matrices when available,
+// otherwise (or on any GPU error) the multithreaded CPU path.
+async function hmmFit(opts, device, progress) {
+  const o = JSON.parse(opts);
+  if (device !== 'cpu' && navigator.gpu) {
+    try {
+      const t0 = performance.now();
+      const ser = eng.hmm_series();
+      const r = JSON.parse(await hmm_fit_gpu(ser, JSON.stringify(o), progress));
+      r.ms = performance.now() - t0;
+      return eng.hmm_install(JSON.stringify(r));
+    } catch (e) {
+      progress('WebGPU unavailable (' + e + '), using CPU threads', -2);
+    }
+  }
+  return eng.hmm_fit(JSON.stringify(o), progress);
+}
+
 // Labels saved in a session file (gzip, post-cleanup) -> engine.
 async function restoreLabels(gz, model) {
   const t0 = performance.now();
@@ -57,6 +75,7 @@ onmessage = async (e) => {
     const t0 = performance.now();
     let result;
     if (method === 'segment') result = await segment(args[0], args[1], progress);
+    else if (method === 'hmm_fit') result = await hmmFit(args[0], args[1], progress);
     else if (method === 'build_anatomy') result = eng.build_anatomy(args[0], progress);
     else if (method === 'restore_labels') result = await restoreLabels(args[0], args[1]);
     else if (method === 'dicom_add_many') { for (const [name, buf] of args[0]) eng.dicom_add(name, buf); result = eng.dicom_series(); }

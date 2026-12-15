@@ -93,6 +93,8 @@ pub struct Session {
     pub mni: Option<crate::atlas::MniReg>,
     /// the inverse operator includes the volume (subcortical/cerebellar) sources
     pub inv_mixed: bool,
+    /// dynamic brain-state model (TDE-HMM / AE-HMM)
+    pub hmm: Option<crate::session_hmm::HmmState>,
 }
 
 /// A cropped u16 volume in conformed space.
@@ -1200,7 +1202,7 @@ impl Session {
         Ok(json!({"ms": now_ms() - t0, "bem_ms": t2 - t1, "field_ms": t3 - t2, "n_src": an.src.rr.len(), "n_chan": self.meg_picks.len(), "bem_vertices": an.inner_skull.rr.len()}))
     }
 
-    fn ensure_inverse(&mut self, loose: f64, depth: Option<f64>, mixed: bool) -> Res<f64> {
+    pub(crate) fn ensure_inverse(&mut self, loose: f64, depth: Option<f64>, mixed: bool) -> Res<f64> {
         let t0 = now_ms();
         let mixed = mixed && self.anat.as_ref().map_or(false, |a| a.src.rr.len() > a.src.n_surf);
         if self.inv.as_ref().map_or(false, |i| (i.loose - loose).abs() < 1e-9) && self.inv_mixed == mixed {
@@ -1242,7 +1244,7 @@ impl Session {
         Ok(now_ms() - t0)
     }
 
-    fn meg_rows(&self, data: &[f32], nt: usize) -> Vec<f32> {
+    pub(crate) fn meg_rows(&self, data: &[f32], nt: usize) -> Vec<f32> {
         let mut out = Vec::with_capacity(self.meg_picks.len() * nt);
         for &c in &self.meg_picks {
             out.extend_from_slice(&data[c * nt..(c + 1) * nt]);
