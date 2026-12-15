@@ -2,11 +2,12 @@
 import { $, S, eng, toast, fmtMs, kv, esc, job, busy, markDone, record, resetRecipeFrom, table, csvRows } from './core.js';
 import * as P from './plots.js';
 import { bus, Figure, Player } from './fig.js';
-import { palette, css } from './theme.js';
-import { Scene3D, meshFrom, convexity, atlasColors, sourceColors, points, connectome } from './brain3d.js';
-import { Slices } from './slices.js';
+import { palette, css, cmaps } from './theme.js';
+import { Scene3D, meshFrom, convexity, atlasColors, sourceColors, points, connectome, glyphs, label3d } from './brain3d.js';
+import { MriViewer, vox2tkr } from './viewer.js';
 import { SvgCtx } from './svgctx.js';
 import { drawGgseg, ggsegHit } from './ggseg.js';
+import { MultiSelect } from './multisel.js';
 
 let UI = {};
 export function init(ui) { UI = ui; }
@@ -41,15 +42,17 @@ function fig3d(el, spec) {
     custom(body, fig) { const d = document.createElement('div'); d.className = 'view3d'; body.prepend(d); scene = new Scene3D(d); fig.scene = scene; scene.onRender(() => fig.annos.length && fig.drawOverlay()); },
     render() { return null; },
     project3d: (p) => scene.project(p),
+    // exports re-render the scene at the requested pixel size (no upscaling of the screen image)
     toSVG(pal, w, h, fig) {
-      const c = scene.canvas(), ctx = new SvgCtx(w, h);
+      const c = scene.renderAt(w * 3, h * 3), ctx = new SvgCtx(w, h);
       if (pal.bg) { ctx.fillStyle = pal.mode === 'dark' ? '#0d1530' : '#ffffff'; ctx.fillRect(0, 0, w, h); }
       ctx.drawImage(c, 0, 0, w, h); fig.drawAnnosCtx(ctx, null, pal); return ctx.toString();
     },
     toPNG(scale, pal, fig) {
-      const [w, h] = fig.size(), src = scene.canvas(), c = document.createElement('canvas'); c.width = w * scale; c.height = h * scale;
-      const ctx = c.getContext('2d'); ctx.fillStyle = pal.mode === 'dark' ? '#0d1530' : '#ffffff'; ctx.fillRect(0, 0, c.width, c.height);
-      ctx.drawImage(src, 0, 0, c.width, c.height); ctx.setTransform(scale, 0, 0, scale, 0, 0); fig.drawAnnosCtx(ctx, null, pal); return c.toDataURL('image/png');
+      const [w, h] = fig.size(), c = document.createElement('canvas'); c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+      const ctx = c.getContext('2d');
+      if (!pal.transparent) { ctx.fillStyle = pal.paper3d || (pal.mode === 'dark' ? '#0d1530' : '#ffffff'); ctx.fillRect(0, 0, c.width, c.height); }
+      ctx.drawImage(scene.renderAt(c.width, c.height), 0, 0, c.width, c.height); ctx.setTransform(scale, 0, 0, scale, 0, 0); fig.drawAnnosCtx(ctx, null, pal); return c.toDataURL('image/png');
     },
   });
   // throttle ray-casting while hovering
@@ -61,51 +64,139 @@ function fig3d(el, spec) {
       if (now - last < 70) { clearTimeout(pend); pend = setTimeout(() => fig.hover([px, py]), 80); return fig._lastHit || null; }
       last = now; fig._lastHit = hov(px, py, fig); return fig._lastHit;
     };
+    // clicks always ray-cast afresh (the throttled hover may hold a stale hit)
+    const clk = spec.click;
+    if (clk) f.spec.click = (px, py, hit, fig, e) => clk(px, py, hov(px, py, fig), fig, e);
   }
   return f;
 }
 
 // ================================================================ MRI
-const slices = new Slices(null, null, null, null);
+// Brainchop-style viewer: 3 slice views + 3D head, interactive colours / slices.
+let viewer = null;
 const fSlices = new Figure($('f-slices'), {
-  id: 'slices', section: 'mri', title: 'MRI slices', subtitle: 'conformed 256³ · click to navigate', zoom: null, height: 330,
+  id: 'slices', section: 'mri', title: 'MRI viewer', subtitle: 'click/drag: navigate · wheel: slice · Ctrl+wheel: zoom · right-drag: window · Alt-drag: pan · double-click: enlarge', zoom: null, height: 560,
   empty: 'Load a T1 MRI (NIfTI, MGZ or DICOM) in the Data step.',
   ready: () => !!S.hasMri,
   custom(body) {
-    const d = document.createElement('div'); d.className = 'slices';
-    d.innerHTML = '<canvas data-k="ax"></canvas><canvas data-k="co"></canvas><canvas data-k="sa"></canvas>';
-    body.prepend(d);
-    const cv = d.querySelectorAll('canvas');
-    slices.attach(cv[0], cv[1], cv[2], (l, v) => { $('slices-pick') && ($('slices-pick').textContent = ''); UI.inspectHover?.(`voxel ${v.join(', ')}${l ? ` · label ${l} ${esc(S.cmap?.labels?.[l] ?? '')}` : ''}`); });
+    const d = document.createElement('div'); d.className = 'mv-host'; body.prepend(d);
+    viewer = new MriViewer(d, {
+      onPick: (v, l) => { UI.inspectHover?.(`voxel ${v.join(', ')}${l ? ` · ${esc(viewer.ov?.names?.[l] ?? 'label ' + l)}` : ''}`); highlightLabelRow(l); },
+      windowChanged: (w) => { $('mv-lo').value = w[0]; $('mv-hi').value = w[1]; },
+      overlayChanged: () => renderLabelTable(),
+    });
+    viewer.init3d();
   },
-  render() { slices.draw(); return null; },
-  hover(px, py, fig) {
-    const cv = [...fig.body.querySelectorAll('.slices canvas')].find(c => { const r = c.getBoundingClientRect(), b = fig.body.getBoundingClientRect(); return px >= r.left - b.left && px <= r.right - b.left && py >= r.top - b.top && py <= r.bottom - b.top; });
-    if (!cv) return null;
-    const r = cv.getBoundingClientRect(), b = fig.body.getBoundingClientRect();
-    const sx = Math.floor((px - (r.left - b.left)) / r.width * 256), sy = Math.floor((py - (r.top - b.top)) / r.height * 256);
-    const v = slices.px(cv.dataset.k, sx, sy), idx = v[0] + 256 * (v[1] + 256 * v[2]);
-    const g = slices.t1?.[idx], l = slices.lab?.[idx];
-    const name = l && S.cmap?.labels ? S.cmap.labels[l] : '';
-    return { html: `voxel <b>${v.join(', ')}</b><br>T1 ${g ?? '–'}${name ? `<br>${esc(name)}` : ''}`, text: name || `voxel ${v.join(',')}`, anchor: { space: 'px', x: px, y: py } };
+  render() { viewer?.draw(); return null; },
+  toPNG(scale, pal) { return viewer.composite(scale, { bg: '#000' }).toDataURL('image/png'); },
+  toSVG(pal, w, h) {
+    const c = viewer.composite(3, { bg: '#000' }), ctx = new SvgCtx(w, h);
+    ctx.drawImage(c, 0, 0, w, h); return ctx.toString();
   },
-  toSVG(pal, w, h, fig) {
-    const ctx = new SvgCtx(w, h); ctx.fillStyle = '#ffffff'; if (pal.bg) ctx.fillRect(0, 0, w, h);
-    const cvs = fig.body.querySelectorAll('.slices canvas'), s = Math.min((w - 24) / 3, h - 16);
-    cvs.forEach((c, i) => { ctx.save(); ctx.imageSmoothingEnabled = false; ctx.drawImage(c, 8 + i * (s + 4), (h - s) / 2, s, s); ctx.restore(); });
-    fig.drawAnnosCtx(ctx, null, pal); return ctx.toString();
-  },
+  csv() { const v = viewer?.cur; return v ? csvRows(['i', 'j', 'k', 'label', 'name'], [[...v, viewer.labelAt(v), viewer.ov?.names?.[viewer.labelAt(v)] || '']]) : null; },
+  json() { return viewer ? { crosshair_voxel: viewer.cur, crosshair_mm: vox2tkr(viewer.cur), window: viewer.win, colormap: viewer.cmap, overlay: viewer.ov?.title, opacity: viewer.alpha, hidden: [...viewer.hidden] } : null; },
 });
-$('sl-alpha').addEventListener('input', () => { slices.alpha = +$('sl-alpha').value; slices.draw(); });
+fSlices.mv = () => viewer;
+
+// viewer controls (controls panel, MRI step)
+const mvOn = (id, ev, f) => $(id)?.addEventListener(ev, f);
+mvOn('sl-alpha', 'input', () => viewer.set({ alpha: +$('sl-alpha').value }));
+mvOn('mv-cmap', 'change', () => viewer.set({ cmap: $('mv-cmap').value }));
+mvOn('mv-lo', 'change', () => viewer.set({ win: [+$('mv-lo').value, +$('mv-hi').value] }));
+mvOn('mv-hi', 'change', () => viewer.set({ win: [+$('mv-lo').value, +$('mv-hi').value] }));
+mvOn('mv-outline', 'change', () => viewer.set({ outline: $('mv-outline').checked }));
+mvOn('mv-smooth', 'change', () => viewer.set({ smooth: $('mv-smooth').checked }));
+mvOn('mv-cross', 'change', () => viewer.set({ showCross: $('mv-cross').checked }));
+mvOn('mv-ov', 'change', () => setOverlay($('mv-ov').value));
+mvOn('mv-headop', 'input', () => viewer.set3d({ headOpacity: +$('mv-headop').value }));
+document.querySelectorAll('[data-mvl]').forEach(b => b.addEventListener('click', () => { viewer.setLayout(b.dataset.mvl); document.querySelectorAll('[data-mvl]').forEach(x => x.classList.toggle('on', x === b)); }));
+document.querySelectorAll('[data-mv3]').forEach(c => c.addEventListener('change', () => viewer.set3d({ [c.dataset.mv3]: c.checked })));
+mvOn('mv-reset', 'click', () => { viewer.resetView(); viewer.scene?.view('oblique', 430); });
+mvOn('mv-hd', 'change', () => [viewer.scene, fAnat.scene, fCoreg.scene, fSrc.scene, fCn3d?.scene].forEach(sc => sc?.setHD($('mv-hd').checked ? 2 : 1)));
+mvOn('mv-view3d', 'change', () => viewer.scene?.view($('mv-view3d').value, 430));
+
+/** Overlay choices: brainchop segmentation, or any atlas with a subject label volume. */
+function overlayOptions() {
+  const o = [['none', 'none'], ['seg', `brainchop segmentation${S.segModel ? ' (' + S.segModel + ')' : ''}`]];
+  (S.atlases || []).forEach((a, i) => { if (a.has_volume_map ?? ['dk', 'aseg_deep'].includes(a.id) ?? false) o.push([`atlas:${i}`, a.name]); });
+  return o;
+}
+export function refreshOverlayOptions(keep = true) {
+  const sel = $('mv-ov'); if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = overlayOptions().map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('');
+  if (keep && [...sel.options].some(o => o.value === cur)) sel.value = cur; else sel.value = S.cmap ? 'seg' : 'none';
+}
+export async function setOverlay(v) {
+  if (!viewer) return;
+  if (v === 'none' || (v === 'seg' && !S.labelVol)) { viewer.setOverlay(null); return; }
+  if (v === 'seg') {
+    const cm = S.cmap, n = cm.R.length;
+    viewer.setOverlay({ vol: S.labelVol, colors: [...Array(n).keys()].map(l => [cm.R[l], cm.G[l], cm.B[l]]), names: cm.labels || [], title: 'brainchop segmentation' });
+  } else {
+    const i = +v.split(':')[1], a = await atlasInfo(i);
+    const vol = await eng.call('atlas_volume', [i]);
+    viewer.setOverlay({ vol, colors: [[0, 0, 0], ...a.colors], names: ['', ...a.labels], title: a.name });
+  }
+  if ($('mv-ov').value !== v) $('mv-ov').value = v;
+}
+
+// label table: visibility + colour per label (like brainchop's label panel)
+function renderLabelTable() {
+  const el = $('mv-labels'); if (!el || !viewer) return;
+  const ov = viewer.ov;
+  if (!ov) { el.innerHTML = '<p class="hint">No overlay.</p>'; $('mv-lab-note').textContent = ''; return; }
+  const present = viewer.labelsPresent();
+  const q = ($('mv-lab-q')?.value || '').toLowerCase();
+  $('mv-lab-note').textContent = `${ov.title} · ${present.length} labels`;
+  const hx = (c) => '#' + c.map(x => (x | 0).toString(16).padStart(2, '0')).join('');
+  el.innerHTML = `<table class="tbl compact"><thead><tr><th></th><th>colour</th><th>label</th><th class="num">#</th></tr></thead><tbody>${present.filter(l => !q || String(ov.names?.[l] || l).toLowerCase().includes(q)).map(l =>
+    `<tr data-l="${l}"><td><input type="checkbox" ${viewer.hidden.has(l) ? '' : 'checked'}></td><td><input type="color" value="${hx(viewer.colorOf(l))}"></td><td>${esc(ov.names?.[l] || 'label ' + l)}</td><td class="num">${l}</td></tr>`).join('')}</tbody></table>`;
+  el.querySelectorAll('tr[data-l]').forEach(tr => {
+    const l = +tr.dataset.l;
+    tr.querySelector('input[type=checkbox]').onchange = (e) => { const h = new Set(viewer.hidden); e.target.checked ? h.delete(l) : h.add(l); viewer.setHidden(h); };
+    tr.querySelector('input[type=color]').oninput = (e) => { const x = e.target.value; viewer.setLabelColor(l, [1, 3, 5].map(k => parseInt(x.slice(k, k + 2), 16))); };
+    tr.querySelector('td:nth-child(3)').onclick = () => gotoLabel(l);
+  });
+}
+function highlightLabelRow(l) {
+  const el = $('mv-labels'); if (!el) return;
+  el.querySelectorAll('tr.hl').forEach(t => t.classList.remove('hl'));
+  const tr = el.querySelector(`tr[data-l="${l}"]`); if (tr) { tr.classList.add('hl'); if (tr.offsetTop < el.scrollTop || tr.offsetTop > el.scrollTop + el.clientHeight - 20) el.scrollTo({ top: tr.offsetTop - el.clientHeight / 2 }); }
+}
+/** Move the crosshair to the centroid of a label. */
+function gotoLabel(l) {
+  const vol = viewer?.ov?.vol; if (!vol) return;
+  let n = 0, si = 0, sj = 0, sk = 0;
+  for (let x = 0; x < vol.length; x += 2) if (vol[x] === l) { n++; si += x % 256; sj += ((x / 256) | 0) % 256; sk += (x / 65536) | 0; }
+  if (!n) return;
+  let v = [si / n, sj / n, sk / n].map(Math.round);
+  if (vol[v[0] + 256 * (v[1] + 256 * v[2])] !== l) { // centroid outside (e.g. curved structures): nearest voxel of the label
+    let bd = Infinity, best = v;
+    for (let x = 0; x < vol.length; x += 2) if (vol[x] === l) { const p = [x % 256, ((x / 256) | 0) % 256, (x / 65536) | 0], d = (p[0] - v[0]) ** 2 + (p[1] - v[1]) ** 2 + (p[2] - v[2]) ** 2; if (d < bd) { bd = d; best = p; } }
+    v = best;
+  }
+  viewer.pick(v);
+}
+mvOn('mv-lab-q', 'input', () => renderLabelTable());
+mvOn('mv-lab-all', 'click', () => { viewer.setHidden([]); renderLabelTable(); });
+mvOn('mv-lab-none', 'click', () => { viewer.setHidden(viewer.labelsPresent()); renderLabelTable(); });
+mvOn('mv-lab-inv', 'click', () => { const p = viewer.labelsPresent(); viewer.setHidden(p.filter(l => !viewer.hidden.has(l))); renderLabelTable(); });
+mvOn('mv-lab-reset', 'click', () => { viewer.colorOverride = new Map(); viewer.draw(); viewer.recolor3d(); renderLabelTable(); });
 
 export async function onMriLoaded(r, label) {
   S.hasMri = true;
   $('mri-meta').innerHTML = kv('source', esc(label)) + kv('format', r.format || '') + kv('dims', r.dims_in.join('×')) + kv('voxel', r.pixdim.map(v => (+v).toFixed(2)).join('×') + ' mm') +
     (r.series?.description ? kv('series', esc(r.series.description)) : '') + kv('conformed', fmtMs(r.ms));
   $('drop-mri').classList.add('loaded');
-  slices.setT1(await eng.call('t1'));
-  slices.setLabels(null, null);
+  S.labelVol = null;
+  fSlices.draw();
+  viewer.setT1(await eng.call('t1'));
+  viewer.setOverlay(null);
+  $('mv-lo').value = viewer.win[0]; $('mv-hi').value = viewer.win[1];
   S.anatReady = false; S.atlasCache = {}; S.ggseg = {}; S.surf = {}; S.srcMeshes = null; S.stc = null; S.conn = null;
+  // head surface is not available before the anatomy: show the slice planes only
+  viewer.setSurfaces({});
   fSlices.redraw();
   toast('MRI loaded and conformed to 256³ at 1 mm. Run segmentation in step 4.', 'ok');
 }
@@ -121,6 +212,23 @@ const fAnat = fig3d($('f-anat3d'), {
     return { html: `<span class="sw" style="background:${css(a.colors[p])}"></span><b>${esc(a.labels[p])}</b>`, text: a.labels[p], anchor: { space: '3d', p: hit.point }, onHover: () => bus.set('roi', { atlas: S.curAtlas, p }, 'anat3d') };
   },
 });
+
+const fDeep = fig3d($('f-deep'), {
+  id: 'deep3d', section: 'mri', title: 'Subcortical & cerebellar structures', subtitle: '', height: 420,
+  empty: 'Deep structures appear after the anatomy is built.',
+  ready: () => !!S.anatReady && !!S.surf.deep?.length,
+  hover(px, py, fig) {
+    if (!S.deepMeshes) return null;
+    const hit = fig.scene.pick(px, py, S.deepMeshes); if (!hit) return null;
+    const u = hit.object.userData, a = S.atlasCache[S.curAtlas], p = u.par?.[hit.vertex] ?? -1;
+    const name = p >= 0 && a ? a.labels[p] : u.name;
+    return { html: `<b>${esc(name)}</b>${p >= 0 ? `<br><span class="dim">${esc(u.name)}</span>` : ''}`, text: name, anchor: { space: '3d', p: hit.point }, onHover: () => p >= 0 && bus.set('roi', { atlas: S.curAtlas, p }, 'deep3d') };
+  },
+  click(px, py, hit) { if (hit?.anchor?.p) viewer?.goto(hit.anchor.p); },
+});
+fDeep.extra.innerHTML = '<label class="check small"><input id="deep-src" type="checkbox" checked> volume sources</label><select id="deep-view"><option value="lat-l">left</option><option value="lat-r">right</option><option value="front">front</option><option value="back">back</option><option value="top">top</option><option value="bottom">bottom</option></select>';
+$('deep-src').onchange = () => drawDeep(S.curAtlas);
+$('deep-view').onchange = () => fDeep.scene.view($('deep-view').value, 300);
 
 $('seg-run').onclick = async () => {
   const b = $('seg-run'); busy(b, true);
@@ -144,44 +252,142 @@ export async function runSegment(model, dev, spacing, embedded = null) {
   }
   S.cmap = r.colormap; S.segModel = model;
   $('seg-out').textContent = embedded ? 'segmentation restored from session file' : `segmented on ${r.device === 'webgpu' ? 'WebGPU (' + (r.adapter || 'GPU') + ')' : 'CPU threads'} in ${fmtMs(r.ms)}`;
-  slices.setLabels(await eng.call('labels'), S.cmap);
+  S.labelVol = await eng.call('labels');
+  refreshOverlayOptions(false); await setOverlay('seg');
   resetRecipeFrom(['segment', 'build_anatomy']);
   record('segment', { model, device: dev });
-  if (model === 'mindsnap') await buildAnatomy(spacing);
+  if (model === 'mindsnap') await buildAnatomy(typeof spacing === 'object' ? spacing.spacing : spacing, typeof spacing === 'object' ? spacing : null);
   markDone('mri');
 }
-async function buildAnatomy(spacing) {
+/** Anatomy options from the controls (source spacing, deep sources, mesh quality). */
+export function anatomyOptions(spacing) {
+  const q = $('an-mesh')?.value || 'standard';
+  return { spacing: +spacing, vol_spacing: $('an-deep')?.checked === false ? 0 : +spacing, mesh_mm: { draft: 2.0, standard: 1.2, hd: 0.8, ultra: 0 }[q] ?? 1.2, deep_meshes: true, quality: q };
+}
+async function buildAnatomy(spacing, opts = null) {
   $('seg-bar').style.width = '0%';
-  const r = await job('anatomy', () => eng.json('build_anatomy', [spacing], (s, f) => { $('seg-bar').style.width = `${(100 * f).toFixed(0)}%`; $('seg-out').textContent = s; }));
-  record('build_anatomy', { spacing });
-  S.atlases = r.atlases; S.anatInfo = r;
-  $('seg-out').innerHTML = kv('sources', r.n_src) + kv('pial vertices', r.pial_v.join(' + ')) + kv('BEM vertices', r.skull_v) + kv('built in', fmtMs(r.ms));
-  const opts = r.atlases.map((a, i) => `<option value="${i}">${esc(a.name)} (${a.n})</option>`).join('');
-  for (const sel of [$('atlas-sel'), $('cn-atlas'), $('src-atlas')]) sel.innerHTML = opts;
-  for (const name of ['lh', 'rh', 'head', 'skull']) {
+  const o = opts || anatomyOptions(spacing);
+  const r = await job('anatomy', () => eng.json('build_anatomy', [JSON.stringify(o)], (s, f) => { $('seg-bar').style.width = `${(100 * f).toFixed(0)}%`; $('seg-out').textContent = s; }));
+  record('build_anatomy', { spacing: o.spacing, options: o });
+  S.atlases = r.atlases.map(a => ({ ...a, has_volume_map: ['dk', 'aseg_deep'].includes(a.id) })); S.anatInfo = r; S.anatOpts = o;
+  S.mni = null;
+  $('seg-out').innerHTML = kv('sources', r.n_vol ? `${r.n_surf} cortical + ${r.n_vol} subcortical/cerebellar` : r.n_src) + kv('pial vertices', r.pial_v.join(' + ')) +
+    kv('deep structures', r.deep_meshes.length) + kv('BEM vertices', r.skull_v) + kv('built in', fmtMs(r.ms));
+  fillAtlasSelects();
+  for (const name of ['lh', 'rh', 'head', 'skull', 'head-hd']) {
     const [pos, nrm, idx] = await Promise.all([eng.call('surface_positions', [name]), eng.call('surface_normals', [name]), eng.call('surface_indices', [name])]);
     S.surf[name] = { pos, nrm, idx };
+  }
+  S.surf.deep = [];
+  for (const d of r.deep_meshes) {
+    const nm = 'deep' + d.label;
+    const [pos, nrm, idx] = await Promise.all([eng.call('surface_positions', [nm]), eng.call('surface_normals', [nm]), eng.call('surface_indices', [nm])]);
+    S.surf.deep.push({ label: d.label, name: d.name, color: d.color, pos, nrm, idx });
   }
   for (const h of ['lh', 'rh']) {
     S.surf[h].conv = convexity(S.surf[h].pos, S.surf[h].idx);
     S.surf[h].map = await eng.call('pial_to_src', [h === 'lh' ? 0 : 1]);
   }
+  S.volSrc = r.n_vol ? JSON.parse(await eng.call('vol_sources')) : null;
   S.atlasCache = {}; S.ggseg = {}; S.srcMeshes = null;
   S.anatReady = true;
+  viewer.setSurfaces({ head: S.surf['head-hd'], lh: S.surf.lh, rh: S.surf.rh, deep: S.surf.deep, deepColors: Object.fromEntries(S.surf.deep.map(d => [d.label, d.color])) });
+  refreshOverlayOptions();
   await showAtlas(0);
   fAnat.scene.view('lat-l');
 }
-async function showAtlas(i) {
+/** Atlas pickers, grouped: subject atlases, MNI atlases (loaded on demand) by type. */
+export function fillAtlasSelects() {
+  const groups = { cortical: 'Cortical', subcortical: 'Subcortical', cerebellum: 'Cerebellum', 'whole-brain': 'Cortex + deep structures' };
+  const loaded = new Set((S.atlases || []).map(a => a.id));
+  let html = '';
+  for (const [g, label] of Object.entries(groups)) {
+    const items = (S.atlases || []).map((a, i) => [a, i]).filter(([a]) => (a.kind || 'cortical') === g);
+    const mni = (S.mniIndex || []).filter(m => (m.group === g || (g === 'subcortical' && m.group === 'subcortical')) && !loaded.has(m.id));
+    if (!items.length && !mni.length) continue;
+    html += `<optgroup label="${label}">` + items.map(([a, i]) => `<option value="${i}">${esc(a.name)} · ${a.n}</option>`).join('') +
+      mni.map(m => `<option value="mni:${m.id}">${esc(m.name)} · ${m.labels.length} (MNI, load)</option>`).join('') + '</optgroup>';
+  }
+  for (const sel of [$('atlas-sel'), $('cn-atlas'), $('src-atlas'), $('sp-atlas')]) {
+    if (!sel) continue;
+    const cur = sel.value; sel.innerHTML = html;
+    if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+  }
+}
+/** Resolve a picker value to an atlas index, loading an MNI atlas when needed. */
+export async function ensureAtlas(v) {
+  if (!String(v).startsWith('mni:')) return +v;
+  const id = v.slice(4), meta = S.mniIndex.find(m => m.id === id);
+  const buf = new Uint8Array(await (await fetch(`atlases/${meta.file}`)).arrayBuffer());
+  const r = await job(`atlas ${meta.name}`, () => eng.json('load_mni_atlas', [buf, JSON.stringify(meta)]));
+  if (!S.atlases.some(a => a.id === r.atlas.id)) S.atlases.push({ ...r.atlas, has_volume_map: true });
+  if (r.registration) { S.mni = r.registration; showRegistration(); }
+  record('load_atlas', { id });
+  fillAtlasSelects(); refreshOverlayOptions();
+  return r.index;
+}
+function showRegistration() {
+  const g = S.mni; if (!g || !$('mni-reg')) return;
+  $('mni-reg').innerHTML = kv('MNI registration', `affine + RBF warp, ${g.n_inliers}/${g.n_pairs} landmarks`) + kv('fit RMS', `${g.rms_warp_mm.toFixed(1)} mm (affine ${g.rms_affine_mm.toFixed(1)} mm)`) + kv('leave-one-out', `${g.loo_warp_mm.toFixed(1)} mm`);
+}
+/** Load web/atlases/index.json once. */
+export async function loadAtlasIndex() {
+  if (S.mniIndex) return S.mniIndex;
+  try { S.mniIndex = (await (await fetch('atlases/index.json')).json()).atlases; } catch { S.mniIndex = []; }
+  return S.mniIndex;
+}
+loadAtlasIndex();
+async function showAtlas(i, fromUser = false) {
   S.curAtlas = i;
   const a = await atlasInfo(i);
   const THREE = await import('three');
   const grp = new THREE.Group();
   S.anatMeshes = ['lh', 'rh'].map((h, k) => { const m = meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { colors: atlasColors(S.surf[h].conv, a.vp[k], a.colors) }); grp.add(m); return m; });
   fAnat.scene.set('cortex', grp);
+  fAnat.host.querySelector('.fig-title small').textContent = `${a.name}${a.citation ? ' · ' + a.citation.split('.')[0] : ''}`;
   fAnat.redraw();
   renderAtlasTable(a, i);
   await ggsegFor(i);
   fGgAtlas.redraw();
+  await drawDeep(i);
+  // atlases with a subject label volume also drive the slice viewer overlay
+  if (fromUser && a.has_volume_map && $('mv-ov').value !== 'none') await setOverlay(`atlas:${i}`);
+}
+/** Deep structures: translucent cortex, subcortical/cerebellar meshes coloured by the atlas, volume sources. */
+async function drawDeep(i) {
+  if (!S.surf.deep) return;
+  const a = await atlasInfo(i), THREE = await import('three');
+  const grp = new THREE.Group();
+  ['lh', 'rh'].forEach(h => { const m = meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { color: 0xc8ccd8, opacity: 0.13, shininess: 40 }); m.renderOrder = 5; grp.add(m); });
+  const volMap = a.has_volume_map && a.kind !== 'cortical' ? await eng.call('atlas_volume', [i]) : null;
+  S.deepMeshes = [];
+  for (const d of S.surf.deep) {
+    const n = d.pos.length / 3, col = new Float32Array(n * 3), par = new Int32Array(n).fill(-1);
+    for (let v = 0; v < n; v++) {
+      let c = d.color;
+      if (volMap) {
+        for (const depth of [1.5, 3, 0]) {
+          const x = d.pos[v * 3] - depth * d.nrm[v * 3], y = d.pos[v * 3 + 1] - depth * d.nrm[v * 3 + 1], z = d.pos[v * 3 + 2] - depth * d.nrm[v * 3 + 2];
+          const ii = Math.round(128 - x), jj = Math.round(128 - z), kk = Math.round(y + 128);
+          if (ii < 0 || jj < 0 || kk < 0 || ii > 255 || jj > 255 || kk > 255) continue;
+          const l = volMap[ii + 256 * (jj + 256 * kk)]; if (l) { par[v] = l - 1; c = a.colors[l - 1]; break; }
+        }
+        if (par[v] < 0) c = [150, 150, 150];
+      }
+      col[v * 3] = c[0] / 255; col[v * 3 + 1] = c[1] / 255; col[v * 3 + 2] = c[2] / 255;
+    }
+    const m = meshFrom(d.pos, d.nrm, d.idx, { colors: col, shininess: 36 });
+    m.userData = { label: d.label, name: d.name, par }; grp.add(m); S.deepMeshes.push(m);
+  }
+  if (S.volSrc && $('deep-src')?.checked !== false) {
+    const rr = S.volSrc.rr, vp = a.vol_parcel || [], pts = [];
+    for (let s = 0; s < rr.length / 3; s++) { const p = vp[s] ?? -1; pts.push(Object.assign([rr[s * 3], rr[s * 3 + 1], rr[s * 3 + 2]], { color: (p >= 0 ? a.colors[p] : [235, 235, 245]).map(x => x / 255) })); }
+    grp.add(points(pts, 0xffffff, 1.1));
+  }
+  if (!fDeep.scene.groups.deep) fDeep.scene.view('lat-l', 300);
+  fDeep.scene.set('deep', grp);
+  fDeep.host.querySelector('.fig-title small').textContent = volMap ? `coloured by ${a.name}` : 'brainchop structures';
+  fDeep.redraw();
 }
 function paintAnatHighlight() {
   const a = S.atlasCache[S.curAtlas]; if (!a || !S.anatMeshes) return;
@@ -189,7 +395,21 @@ function paintAnatHighlight() {
   ['lh', 'rh'].forEach((h, k) => { const attr = S.anatMeshes[k].geometry.getAttribute('color'); atlasColors(S.surf[h].conv, a.vp[k], a.colors, 0.85, hi, attr.array); attr.needsUpdate = true; });
   fAnat.scene.dirty = true;
 }
-$('atlas-sel').addEventListener('change', () => showAtlas(+$('atlas-sel').value));
+$('atlas-sel').addEventListener('change', async () => {
+  const sel = $('atlas-sel');
+  try { const i = await ensureAtlas(sel.value); sel.value = String(i); await showAtlas(i, true); }
+  catch (e) { toast(String(e.message || e), true); }
+});
+$('atlas-combine')?.addEventListener('click', async () => {
+  const i = +$('atlas-sel').value, a = S.atlases[i];
+  if (!a || a.kind !== 'cortical') return toast('Pick a cortical atlas first', true);
+  const deep = S.atlases.findIndex(x => x.id === ($('atlas-deep')?.value || 'aseg_deep'));
+  const j = deep >= 0 ? deep : await ensureAtlas('mni:' + $('atlas-deep').value);
+  const r = await job('combine atlases', () => eng.json('combine_atlases', [i, j]));
+  if (!S.atlases.some(x => x.id === r.atlas.id)) S.atlases.push(r.atlas);
+  record('combine_atlases', { a: a.id, b: S.atlases[j].id });
+  fillAtlasSelects(); $('atlas-sel').value = String(r.index); await showAtlas(r.index, true);
+});
 
 function renderAtlasTable(a, i) {
   const n = a.labels.length;
@@ -232,8 +452,8 @@ function ggFigure(el, o) {
 }
 const fGgAtlas = ggFigure($('f-ggseg-atlas'), {
   id: 'ggseg-atlas', section: 'mri', title: 'Atlas map', subtitle: 'ggseg-style lateral / medial views of this subject',
-  empty: 'Atlas maps appear after the anatomy is built.',
-  ready: () => S.anatReady && !!S.ggseg[S.curAtlas],
+  empty: 'Cortical atlas maps appear after the anatomy is built (subcortical and cerebellar atlases are shown in the deep-structures view).',
+  ready: () => S.anatReady && S.ggseg[S.curAtlas]?.views?.length > 0,
   data: () => S.ggseg[S.curAtlas] && S.atlasCache[S.curAtlas] ? { atlas: S.curAtlas, views: S.ggseg[S.curAtlas].views, colors: S.atlasCache[S.curAtlas].colors, mode: 'atlas', hi: roiOf(S.curAtlas) } : null,
 });
 
@@ -298,15 +518,33 @@ document.querySelectorAll('[data-n]').forEach(btn => btn.onclick = async () => {
 export async function showCoreg() {
   const THREE = await import('three');
   const sd = JSON.parse(await eng.call('sensors_and_dig'));
+  const o = { head: $('co-head')?.checked ?? true, brain: $('co-brain')?.checked ?? true, sens: $('co-sens')?.checked ?? true, dig: $('co-dig')?.checked ?? true, skull: $('co-skull')?.checked ?? false, labels: $('co-labels')?.checked ?? true, op: +($('co-op')?.value ?? 0.35) };
   const grp = new THREE.Group();
-  grp.add(meshFrom(S.surf.head.pos, S.surf.head.nrm, S.surf.head.idx, { color: 0xe8c4a8, opacity: 0.42 }));
-  ['lh', 'rh'].forEach(h => grp.add(meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { colors: atlasColors(S.surf[h].conv, new Uint32Array(S.surf[h].conv.length), [[200, 200, 200]], 0) })));
-  grp.add(meshFrom(S.surf.skull.pos, S.surf.skull.nrm, S.surf.skull.idx, { color: 0x88ccff, opacity: 0.12 }));
-  const kc = { 1: [0.98, 0.27, 0.09], 2: [0.2, 1, 0.4], 3: [0.95, 0.85, 0.2], 4: [0.31, 0.48, 1] };
-  grp.add(points(sd.dig.map(d => Object.assign([...d.r], { color: kc[d.kind] || [1, 1, 1] })), 0xffffff, 2.2));
-  grp.add(points(sd.sensors.filter(s => s.kind === 'mag' || s.kind === 'grad').map(s => Object.assign([...s.r], { color: [0.0, 0.13, 0.65] })), 0xffffff, 3.2));
-  fCoreg.scene.set('all', grp); fCoreg.scene.view('lat-l', 520); fCoreg.redraw();
+  const head = S.surf['head-hd'] || S.surf.head;
+  if (o.head) { const m = meshFrom(head.pos, head.nrm, head.idx, { color: 0xf0c9ae, opacity: o.op, shininess: 26, side: THREE.DoubleSide }); m.renderOrder = 8; grp.add(m); }
+  if (o.brain) ['lh', 'rh'].forEach(h => grp.add(meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { colors: atlasColors(S.surf[h].conv, new Uint32Array(S.surf[h].conv.length), [[214, 208, 200]], 0), shininess: 24 })));
+  if (o.skull) grp.add(meshFrom(S.surf.skull.pos, S.surf.skull.nrm, S.surf.skull.idx, { color: 0x88ccff, opacity: 0.14 }));
+  if (o.dig) {
+    const kc = { 1: [0.98, 0.27, 0.09], 2: [0.15, 0.85, 0.45], 3: [0.95, 0.8, 0.15], 4: [0.31, 0.48, 1] };
+    const hsp = sd.dig.filter(d => d.kind !== 1);
+    grp.add(points(hsp.map(d => Object.assign([...d.r], { color: kc[d.kind] || [1, 1, 1] })), 0xffffff, 1.8));
+    const fid = sd.dig.filter(d => d.kind === 1);
+    grp.add(points(fid.map(d => Object.assign([...d.r], { color: kc[1] })), 0xffffff, 4.2));
+    if (o.labels) fid.forEach((d, i) => grp.add(label3d(['LPA', 'NAS', 'RPA'][i] || 'fid', d.r, { dz: 12, size: 8, color: '#FA4616' })));
+  }
+  if (o.sens) {
+    // one glyph per sensor location (gradiometer pairs share a location): magnetometer-blue, gradiometer-grey
+    const seen = new Map();
+    for (const s of sd.sensors) { const key = s.r.map(x => x.toFixed(1)).join(','); if (!seen.has(key) || s.kind === 'mag') seen.set(key, s); }
+    const ss = [...seen.values()];
+    grp.add(glyphs(ss.map(s => s.r), ss.map(s => s.n), ss.map(s => s.kind === 'mag' ? [0.05, 0.2, 0.75] : [0.62, 0.66, 0.74]), 5.2, 1.6));
+  }
+  fCoreg.scene.set('all', grp);
+  if (!fCoreg._viewed) { fCoreg.scene.view('lat-l', 560); fCoreg._viewed = true; }
+  fCoreg.redraw();
 }
+['co-head', 'co-brain', 'co-sens', 'co-dig', 'co-skull', 'co-labels', 'co-op'].forEach(id => $(id)?.addEventListener(id === 'co-op' ? 'input' : 'change', () => S.trans && S.surf.head && showCoreg()));
+$('co-view')?.addEventListener('change', () => fCoreg.scene.view($('co-view').value, 560));
 
 // ============================================================= SOURCE
 const fSrc = fig3d($('f-src3d'), {
@@ -351,7 +589,7 @@ export async function runInverse(req) {
 }
 $('src-run').onclick = async () => {
   const b = $('src-run'); busy(b, true);
-  try { await runInverse({ method: $('src-method').value, snr: +$('src-snr').value, pick_ori: $('src-ori').value, condition: +$('src-cond').value || 0 }); }
+  try { await runInverse({ method: $('src-method').value, snr: +$('src-snr').value, pick_ori: $('src-ori').value, condition: +$('src-cond').value || 0, mixed: !!S.volSrc && ($('src-mixed').checked || S.atlases[srcAtlas()]?.kind !== 'cortical') }); }
   finally { busy(b, false); }
 };
 async function loadParcels(i) {
@@ -366,7 +604,7 @@ async function loadParcels(i) {
     S.srcParcels[i] = { tc, n, nt, peak, lat, vmax };
   }
 }
-$('src-atlas').addEventListener('change', async () => { await loadParcels(srcAtlas()); fSrcTc.redraw(); fGgSrc.redraw(); renderRoiTable(); });
+$('src-atlas').addEventListener('change', async () => { const sel = $('src-atlas'); if (sel.value.startsWith('mni:')) sel.value = String(await ensureAtlas(sel.value)); await loadParcels(srcAtlas()); fSrcTc.redraw(); fGgSrc.redraw(); renderRoiTable(); });
 function paintSource() {
   const s = S.stc; if (!s || !S.srcMeshes) return;
   const t = curT(), thr = +$('src-thr').value, a = S.atlasCache[srcAtlas()], hi = roiOf(srcAtlas());
@@ -416,7 +654,7 @@ function parcelValuesAt() {
 const fGgSrc = ggFigure($('f-ggseg-src'), {
   id: 'ggseg-src', section: 'source', title: 'Regional activity map', subtitle: 'ggseg-style · follows the time cursor',
   empty: '',
-  ready: () => !!S.stc && !!S.srcParcels?.[srcAtlas()] && !!S.ggseg[srcAtlas()],
+  ready: () => !!S.stc && !!S.srcParcels?.[srcAtlas()] && S.ggseg[srcAtlas()]?.views?.length > 0,
   data: () => {
     const i = srcAtlas(), P0 = S.srcParcels?.[i]; if (!P0 || !S.ggseg[i]) return null;
     return { atlas: i, views: S.ggseg[i].views, colors: S.atlasCache[i].colors, mode: 'value', values: parcelValuesAt(), signed: S.stc.signed, vmax: P0.vmax, thr: +$('src-thr').value, hi: roiOf(i), unit: S.stc.req.method, valueLabel: `${S.stc.req.method} @ ${(S.stc.time(curT()) * 1000).toFixed(0)} ms` };
@@ -530,8 +768,8 @@ const metricSel = document.createElement('select');
 metricSel.innerHTML = '<option value="strength">strength</option><option value="betweenness">betweenness</option><option value="clustering">clustering</option><option value="communities">modules</option>';
 const fGgConn = ggFigure($('f-ggseg-conn'), {
   id: 'ggseg-conn', section: 'conn', title: 'Network map', subtitle: 'ggseg-style · node metric',
-  empty: '',
-  ready: () => !!S.conn && !!S.ggseg[S.conn.req.atlas],
+  empty: 'Cortical network maps need a cortical atlas (see the 3D connectome for deep and cerebellar networks).',
+  ready: () => !!S.conn && S.ggseg[S.conn.req.atlas]?.views?.length > 0,
   data: () => {
     const c = S.conn; if (!c || !S.ggseg[c.req.atlas]) return null;
     const m = metricSel.value, vals = c.graph[m];
@@ -594,12 +832,21 @@ const fStrength = new Figure($('f-strength'), {
 export async function runConnectivity(req) {
   if (!S.surf.lh) throw new Error('build the anatomy first (step 4)');
   if (!S.trans) { toast('Running automatic coregistration first'); await runCoreg(); }
-  const r = await job(`connectivity ${req.method}`, () => eng.json('connectivity', [JSON.stringify(req)]));
-  S.conn = { ...r, req, win: null };
+  const r = await job(`connectivity ${req.method} ${req.fmin}–${req.fmax} Hz`, () => eng.json('connectivity', [JSON.stringify(req)]));
   record('connectivity', req);
+  const res = { ...r, req };
+  S.connResults = (S.connResults || []).filter(x => !(x.req.method === req.method && x.req.fmin === req.fmin && x.req.fmax === req.fmax && x.req.atlas === req.atlas)).concat([res]);
+  resSel.innerHTML = S.connResults.map((x, i) => `<option value="${i}">${esc(connLabel(x.req))}</option>`).join('');
+  resSel.style.display = S.connResults.length > 1 ? '' : 'none';
+  resSel.value = String(S.connResults.length - 1);
+  S.conn = { ...res, win: null };
+  await renderConn(r, req);
+  markDone('conn');
+}
+async function renderConn(r, req) {
   await atlasInfo(req.atlas); await ggsegFor(req.atlas);
-  $('cn-out').textContent = `${r.n} regions · ${r.n_segments} ${r.source === 'raw' ? 'segments' : 'epochs'} · label time courses ${fmtMs(r.ms.label_ts)} · ${req.method} ${fmtMs(r.ms.connectivity)} · graph ${fmtMs(r.ms.graph)}`;
-  fMat.host.querySelector('.fig-title small').textContent = `${req.method} · ${req.fmin}–${req.fmax} Hz · ${S.atlasCache[req.atlas].name}`;
+  $('cn-out').textContent = `${r.n} regions · ${r.n_segments} ${r.source === 'raw' ? 'segments' : 'epochs'} · label time courses ${fmtMs(r.ms.label_ts)} · ${req.method} ${fmtMs(r.ms.connectivity)} · graph ${fmtMs(r.ms.graph)}${S.connResults.length > 1 ? ` · ${S.connResults.length} results` : ''}`;
+  fMat.host.querySelector('.fig-title small').textContent = `${connLabel(req)} · ${S.atlasCache[req.atlas].name}`;
   await drawConnectome(); fCn3d.scene.view('top', 400);
   const g = r.graph, order = [...Array(r.n).keys()].sort((x, y) => g.strength[y] - g.strength[x]).slice(0, 15);
   const nComm = Math.max(...g.communities) + 1;
@@ -608,16 +855,201 @@ export async function runConnectivity(req) {
   bindRoiRows($('cn-graph'), req.atlas);
   $('pl-conn').classList.toggle('on', !!r.sliding?.times);
   [fMat, fChord, fCn3d, fGgConn, fDyn, fStrength].forEach(f => { f.view = { x: null, y: null }; f.redraw(); });
-  markDone('conn');
+}
+const CN_METHODS = [['wpli', 'wPLI', 'phase'], ['wpli2_debiased', 'debiased wPLI²', 'phase'], ['pli', 'PLI', 'phase'], ['plv', 'PLV', 'phase'], ['coh', 'coherence', 'coherence'], ['imcoh', 'imaginary coherence', 'coherence'],
+  ['aec_orth', 'orthogonalized AEC', 'amplitude'], ['aec', 'AEC', 'amplitude'], ['corr', 'correlation', 'amplitude'], ['pdc', 'PDC', 'directed'], ['dtf', 'DTF', 'directed'], ['granger', 'Granger', 'directed']];
+const CN_BANDS = [['1,4', 'δ 1–4 Hz'], ['4,8', 'θ 4–8 Hz'], ['8,13', 'α 8–13 Hz'], ['13,30', 'β 13–30 Hz'], ['30,45', 'γ 30–45 Hz']];
+const msMethods = new MultiSelect($('cn-methods'), { options: CN_METHODS.map(([v, l, g]) => ({ value: v, label: l, group: g })), selected: ['wpli'], max: 2 });
+const msBands = new MultiSelect($('cn-bands'), { options: CN_BANDS.map(([v, l]) => ({ value: v, label: l })), selected: ['8,13'], max: 3 });
+S.connResults = [];
+const resSel = document.createElement('select'); resSel.title = 'result shown'; resSel.style.display = 'none';
+fMat.extra.appendChild(resSel);
+resSel.onchange = () => showConnResult(+resSel.value);
+function connLabel(q) { return `${CN_METHODS.find(m => m[0] === q.method)?.[1] || q.method} · ${q.fmin}–${q.fmax} Hz`; }
+async function showConnResult(k) {
+  const r = S.connResults[k]; if (!r) return;
+  S.conn = { ...r, win: null };
+  await renderConn(r, r.req);
 }
 $('cn-run').onclick = async () => {
   const b = $('cn-run'); busy(b, true);
   try {
-    const [fmin, fmax] = $('cn-band').value.split(',').map(Number);
-    await runConnectivity({ atlas: +$('cn-atlas').value, method: $('cn-method').value, fmin, fmax, source: $('cn-src').value, density: +$('cn-dens').value,
-      tmin: 0, tmax: Math.min(S.info.duration, 300), sliding_win: $('cn-slide').checked ? 20 : null, sliding_step: 5 });
-  } finally { busy(b, false); }
+    const sel = $('cn-atlas'); if (sel.value.startsWith('mni:')) sel.value = String(await ensureAtlas(sel.value));
+    const methods = msMethods.value, bands = msBands.value;
+    if (!methods.length || !bands.length) throw new Error('choose at least one method and one band');
+    S.connResults = [];
+    for (const m of methods) for (const bd of bands) {
+      const [fmin, fmax] = bd.split(',').map(Number);
+      await runConnectivity({ atlas: +sel.value, method: m, fmin, fmax, source: $('cn-src').value, density: +$('cn-dens').value,
+        tmin: 0, tmax: Math.min(S.info.duration, 300), sliding_win: $('cn-slide').checked ? 20 : null, sliding_step: 5 });
+    }
+  } catch (e) { toast(String(e.message || e), true); } finally { busy(b, false); }
 };
+
+// ============================================================ SPECTRA
+// Region PSDs (Welch on label time courses), source band-power maps, single-source PSDs.
+S.spec = null; S.bandMap = null; S.srcPsd = [];
+const msRegions = new MultiSelect($('sp-regions'), { placeholder: 'compute spectra first', noneLabel: 'all (mean ± SD)', max: 3, onChange: () => { fRpsd.redraw(); highlightSpecRows(); } });
+const specAtlas = () => +$('sp-atlas').value || 0;
+const BANDS = [['δ', 1, 4], ['θ', 4, 8], ['α', 8, 13], ['β', 13, 30], ['γ', 30, 45]];
+function specReq(extra = {}) {
+  return { atlas: specAtlas(), source: $('sp-src').value, fmin: +$('sp-fmin').value, fmax: +$('sp-fmax').value, seg_len: +$('sp-seg').value,
+    inverse: S.stc?.req?.method && S.stc.req.method !== 'lcmv' ? S.stc.req.method : 'dSPM', snr: 1, flip: true, tmin: 0, tmax: Math.min(S.info?.duration || 300, 300), ...extra };
+}
+export async function runRegionPsd(req = null) {
+  if (!S.surf.lh) throw new Error('build the anatomy first (step 4)');
+  if (!S.trans) { toast('Running automatic coregistration first'); await runCoreg(); }
+  const sel = $('sp-atlas'); if (sel.value.startsWith('mni:')) sel.value = String(await ensureAtlas(sel.value));
+  req = req || specReq();
+  const r = await job('region spectra', () => eng.json('region_psd', [JSON.stringify(req)]));
+  record('region_psd', req);
+  const nf = r.nf;
+  r.rows = [...Array(r.n).keys()].map(l => Float64Array.from(r.psd.slice(l * nf, (l + 1) * nf)));
+  r.total = r.band_power.map(b => b.reduce((a, x) => a + x, 0));
+  S.spec = { ...r, req };
+  await atlasInfo(req.atlas); await ggsegFor(req.atlas);
+  msRegions.setOptions(r.labels.map((l, i) => ({ value: i, label: l, color: css(r.colors[i]), group: r.counts[i] ? undefined : 'no sources' })), true);
+  $('sp-out').textContent = `${r.n} regions · ${r.n_segments} segments of ${(r.seg_times / r.sfreq).toFixed(1)} s · ${r.mixed ? 'mixed source space · ' : ''}${fmtMs(r.ms.total)}`;
+  renderSpecTable(); fRpsd.view = { x: null, y: null }; fRpsd.redraw(); fGgBand.redraw();
+}
+$('sp-run').onclick = async () => { const b = $('sp-run'); busy(b, true); try { await runRegionPsd(); } catch (e) { toast(String(e.message || e), true); } finally { busy(b, false); } };
+function specConv(v) { const sc = $('sp-scale').value; return sc === 'db' ? 10 * Math.log10(Math.max(v, 1e-30)) : sc === 'log' ? Math.log10(Math.max(v, 1e-30)) : v; }
+const specYLabel = () => { const u = S.spec?.unit || ''; const sc = $('sp-scale').value; return sc === 'db' ? `power (dB, ${u})` : sc === 'log' ? `log10 power (${u})` : `power (${u})`; };
+const fRpsd = new Figure($('f-rpsd'), {
+  id: 'region-psd', section: 'source', title: 'Region power spectra', subtitle: 'Welch · selected regions, or all regions with mean ± SD', zoom: 'xy', height: 420,
+  empty: 'Compute region spectra from the controls panel (Spectra).',
+  ready: () => !!S.spec,
+  render(ctx, w, h, f, pal) {
+    const r = S.spec, sel = msRegions.value.filter(i => r.counts[i]);
+    const ys = [], colors = [], legend = [], lws = [], shade = [];
+    const roi = roiOf(r.req.atlas);
+    if (!sel.length) {
+      const use = [...Array(r.n).keys()].filter(i => r.counts[i]);
+      use.forEach(i => { ys.push(Array.from(r.rows[i], specConv)); colors.push(css(r.colors[i], 0.35)); legend.push(null); lws.push(0.7); shade.push(null); });
+      const m = new Float64Array(r.nf), sd = new Float64Array(r.nf);
+      use.forEach(i => r.rows[i].forEach((v, k) => (m[k] += specConv(v) / use.length)));
+      use.forEach(i => r.rows[i].forEach((v, k) => (sd[k] += (specConv(v) - m[k]) ** 2 / Math.max(1, use.length - 1))));
+      ys.push(Array.from(m)); colors.push(pal.fg); legend.push(`mean of ${use.length} regions ± SD`); lws.push(2.2);
+      shade.push([Array.from(m, (v, k) => v - Math.sqrt(sd[k])), Array.from(m, (v, k) => v + Math.sqrt(sd[k]))]);
+    } else sel.forEach(i => { ys.push(Array.from(r.rows[i], specConv)); colors.push(css(r.colors[i])); legend.push(r.labels[i]); lws.push(1.8); shade.push(null); });
+    if (roi >= 0 && r.rows[roi] && !sel.includes(roi)) { ys.push(Array.from(r.rows[roi], specConv)); colors.push(pal.acc); legend.push(r.labels[roi]); lws.push(2.2); shade.push(null); }
+    f._ys = ys; f._ids = sel.length ? sel.concat(roi >= 0 && !sel.includes(roi) ? [roi] : []) : [...Array(r.n).keys()].filter(i => r.counts[i]).concat([-1], roi >= 0 ? [roi] : []);
+    const bands = BANDS.map(([n, a, b], k) => ({ x0: a, x1: b, color: k % 2 ? (pal.mode === 'dark' ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.03)') : 'rgba(0,0,0,0)' }));
+    return P.lines(ctx, w, h, pal, { xs: r.freqs, ys, colors, lws, legend, shade, view: f.view, xlabel: 'frequency (Hz)', ylabel: specYLabel(), bands, logx: false });
+  },
+  hover(px, py, f) {
+    const L = f.L, r = S.spec; if (!L || px < L.x) return null;
+    const fq = L.iX(px); let k = 0; while (k < r.freqs.length - 1 && r.freqs[k] < fq) k++;
+    const yv = L.iY(py); let best = -1, bd = Infinity;
+    f._ys.forEach((y, c) => { const d = Math.abs(y[k] - yv); if (d < bd && f._ids[c] >= 0) { bd = d; best = c; } });
+    const id = f._ids[best]; if (id == null || id < 0) return null;
+    return { html: `<span class="sw" style="background:${css(r.colors[id])}"></span><b>${esc(r.labels[id])}</b><br>${r.freqs[k].toFixed(2)} Hz · ${P.fmt(f._ys[best][k])}`, text: `${r.labels[id]}\n${r.freqs[k].toFixed(1)} Hz`,
+      anchor: { space: 'data', x: r.freqs[k], y: f._ys[best][k] }, id, onHover: () => bus.set('roi', { atlas: r.req.atlas, p: id }, 'rpsd') };
+  },
+  click(px, py, hit) { if (hit?.id == null) return; const s = new Set(msRegions.value); s.has(hit.id) ? s.delete(hit.id) : s.add(hit.id); msRegions.set([...s]); },
+  select(rg) {
+    if (!rg?.x || !S.spec) return UI.inspectSelection?.(null);
+    const r = S.spec, use = (msRegions.value.length ? msRegions.value : [...Array(r.n).keys()]).filter(i => r.counts[i]);
+    const df = r.freqs[1] - r.freqs[0];
+    const pw = use.map(i => r.rows[i].reduce((a, v, k) => a + (r.freqs[k] >= rg.x[0] && r.freqs[k] <= rg.x[1] ? v * df : 0), 0));
+    const top = use.map((i, k) => [pw[k], i]).sort((a, b) => b[0] - a[0]).slice(0, 5);
+    UI.inspectSelection?.(`band ${rg.x[0].toFixed(1)}–${rg.x[1].toFixed(1)} Hz · ${use.length} regions<br>strongest: ${top.map(([v, i]) => `${esc(r.labels[i])} (${P.fmt(v)})`).join(', ')}`);
+  },
+  csv() { const r = S.spec; return csvRows(['freq_hz', ...r.labels], r.freqs.map((fq, k) => [fq, ...r.rows.map(y => y[k].toExponential(5))])); },
+  json() { const r = S.spec; return { atlas: S.atlasCache[r.req.atlas]?.name, method: r.method, unit: r.unit, request: r.req, n_segments: r.n_segments, peak_alpha_hz: r.peak_alpha, band_power: r.band_power, labels: r.labels }; },
+});
+$('sp-scale').addEventListener('change', () => { fRpsd.view = { x: null, y: null }; fRpsd.redraw(); });
+function renderSpecTable() {
+  const r = S.spec; if (!r) return;
+  $('sp-note').textContent = `${S.atlasCache[r.req.atlas]?.name || ''} · relative band power (%)`;
+  const rows = [...Array(r.n).keys()].filter(i => r.counts[i]);
+  $('sp-table').innerHTML = table(['region', ...BANDS.map(b => b[0]), 'α peak'], rows.map(i => [`<span class="swatch" style="background:${css(r.colors[i])}"></span>${esc(r.labels[i])}`,
+    ...r.band_power[i].map(v => (100 * v / (r.total[i] || 1)).toFixed(1)), r.peak_alpha[i] != null ? r.peak_alpha[i].toFixed(1) + ' Hz' : '–']), { num: [1, 2, 3, 4, 5, 6], rowAttr: (k) => `data-p="${rows[k]}"` });
+  bindRoiRows($('sp-table'), r.req.atlas, (p) => { const s = new Set(msRegions.value); s.has(p) ? s.delete(p) : s.add(p); msRegions.set([...s]); });
+  highlightSpecRows();
+}
+function highlightSpecRows() { const s = new Set(msRegions.value); $('sp-table').querySelectorAll('tr[data-p]').forEach(tr => tr.classList.toggle('on', s.has(+tr.dataset.p))); }
+const bandIdx = () => BANDS.findIndex(b => `${b[1]},${b[2]}` === $('sp-band').value);
+const fGgBand = ggFigure($('f-ggband'), {
+  id: 'ggseg-band', section: 'source', title: 'Regional band power', subtitle: 'ggseg-style map of the chosen band',
+  empty: 'Compute region spectra to map band power.',
+  ready: () => !!S.spec && !!S.ggseg[S.spec.req.atlas] && (S.ggseg[S.spec.req.atlas].views?.length > 0),
+  data: () => {
+    const r = S.spec; if (!r) return null; const b = Math.max(0, bandIdx()), rel = $('sp-rel').value === 'rel';
+    const values = Float32Array.from(r.band_power.map((v, i) => rel ? v[b] / (r.total[i] || 1) * 100 : v[b]));
+    return { atlas: r.req.atlas, views: S.ggseg[r.req.atlas].views, colors: S.atlasCache[r.req.atlas].colors, mode: 'value', values, cmap: 'magma', hi: roiOf(r.req.atlas), unit: rel ? '%' : r.unit, valueLabel: `${BANDS[b][0]} ${rel ? 'relative' : ''} power` };
+  },
+});
+
+// source band-power map (cortex + volume sources) and source PSDs
+const fBandmap = fig3d($('f-bandmap'), {
+  id: 'band-map', section: 'source', title: 'Source band power', subtitle: 'click a point for its spectrum', height: 420,
+  empty: 'Compute a source band-power map from the controls panel (Spectra).',
+  ready: () => !!S.bandMap,
+  hover(px, py, fig) {
+    const b = S.bandMap; if (!b || !S.bandMeshes) return null;
+    const hit = fig.scene.pick(px, py, S.bandMeshes); if (!hit) return null;
+    const k = S.bandMeshes.indexOf(hit.object);
+    const src = hit.instanceId != null ? S.volSrc.n_surf + hit.instanceId : S.surf[k ? 'rh' : 'lh'].map[hit.vertex];
+    const v = b.vals[src];
+    return { html: `source ${src}${src >= (S.volSrc?.n_surf ?? Infinity) ? ' (volume)' : ''}<br>${P.fmt(v)} ${b.unit}`, text: `${P.fmt(v)} ${b.unit}`, anchor: { space: '3d', p: hit.point }, src };
+  },
+  click(px, py, hit) { if (hit?.src != null) addSourcePsd(hit.src); },
+});
+const fSrcPsd = new Figure($('f-srcpsd'), {
+  id: 'source-psd', section: 'source', title: 'Source spectra', subtitle: 'click sources on the band-power map (up to 8)', zoom: 'xy', height: 300,
+  empty: 'Click a source on the band-power map to see its spectrum.',
+  ready: () => S.srcPsd.length > 0,
+  render(ctx, w, h, f, pal) {
+    const xs = S.srcPsd[0].freqs;
+    return P.lines(ctx, w, h, pal, { xs, ys: S.srcPsd.map(s => s.psd.map(specConv)), colors: S.srcPsd.map((_, i) => pal.series[i % pal.series.length]), lw: 1.8,
+      legend: S.srcPsd.map(s => `#${s.src}${s.volume ? ' (vol)' : ''} · ${s.pos.map(x => x.toFixed(0)).join(', ')} mm`), view: f.view, xlabel: 'frequency (Hz)', ylabel: specYLabel() });
+  },
+  csv() { return csvRows(['freq_hz', ...S.srcPsd.map(s => 'src' + s.src)], S.srcPsd[0].freqs.map((fq, k) => [fq, ...S.srcPsd.map(s => s.psd[k])])); },
+});
+fSrcPsd.extra.innerHTML = '<button class="btn small" id="sp-clear">clear</button>';
+fBandmap.extra.innerHTML = '<label class="check small"><input id="sp-xray" type="checkbox" checked> see-through cortex (deep sources)</label><select id="bm-view"><option value="lat-l">left</option><option value="lat-r">right</option><option value="top">top</option><option value="bottom">bottom</option><option value="front">front</option><option value="back">back</option></select>';
+$('bm-view').onchange = () => fBandmap.scene.view($('bm-view').value);
+$('sp-xray').onchange = () => { if (S.bandMap) { const op = S.bandMap.mixed && $('sp-xray').checked ? 0.4 : 1; S.bandMeshes.slice(0, 2).forEach(m => { m.material.opacity = op; m.material.transparent = op < 1; m.material.depthWrite = op >= 1; m.material.needsUpdate = true; }); fBandmap.scene.dirty = true; } };
+$('sp-clear').onclick = () => { S.srcPsd = []; fSrcPsd.redraw(); };
+async function addSourcePsd(src) {
+  const req = S.bandMap?.req || specReq();
+  const r = JSON.parse(await eng.call('source_psd', [src, JSON.stringify(req)]));
+  S.srcPsd = S.srcPsd.filter(x => x.src !== src).concat([r]).slice(-8);
+  fSrcPsd.view = { x: null, y: null }; fSrcPsd.redraw();
+}
+export async function runBandMap(req = null) {
+  if (!S.surf.lh) throw new Error('build the anatomy first (step 4)');
+  if (!S.trans) { toast('Running automatic coregistration first'); await runCoreg(); }
+  const [lo, hi] = $('sp-band').value.split(',').map(Number);
+  req = req || specReq({ band: [lo, hi], total: [1, 45], mixed: !!S.volSrc });
+  const r = await job('source band power', () => eng.json('source_band_power', [JSON.stringify(req)]));
+  record('band_map', req);
+  const rel = $('sp-rel').value === 'rel';
+  const vals = rel ? Float32Array.from(r.relative, v => v * 100) : Float32Array.from(r.power);
+  let vmax = 0; for (let s = 0; s < vals.length; s++) vmax = Math.max(vmax, vals[s]);
+  S.bandMap = { ...r, req, vals, vmax, unit: rel ? '% of 1–45 Hz' : (req.inverse === 'MNE' ? 'A²m²' : 'a.u.') };
+  const THREE = await import('three');
+  const grp = new THREE.Group();
+  S.bandMeshes = ['lh', 'rh'].map(h => {
+    const n = S.surf[h].conv.length, c = new Float32Array(n * 3), map = S.surf[h].map, conv = S.surf[h].conv;
+    for (let v = 0; v < n; v++) { const t = vals[map[v]] / (vmax || 1), g = 0.6 - 0.28 * conv[v], col = cmaps.magma(0.08 + 0.92 * t), w = 0.45 + 0.55 * t; for (let d = 0; d < 3; d++) c[v * 3 + d] = (1 - w) * g + w * col[d] / 255; }
+    const xr = r.mixed && $('sp-xray')?.checked !== false;
+    const m = meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { colors: c, opacity: xr ? 0.4 : 1 }); grp.add(m); return m;
+  });
+  if (r.mixed && S.volSrc) {
+    const rr = S.volSrc.rr, pts = [];
+    for (let s = 0; s < rr.length / 3; s++) { const t = vals[S.volSrc.n_surf + s] / (vmax || 1); pts.push(Object.assign([rr[s * 3], rr[s * 3 + 1], rr[s * 3 + 2]], { color: cmaps.magma(0.08 + 0.92 * t).map(x => x / 255) })); }
+    const im = points(pts, 0xffffff, 2.1); grp.add(im); S.bandMeshes.push(im);
+  }
+  fBandmap.scene.set('band', grp);
+  if (!fBandmap._viewed) { fBandmap.scene.view('lat-l'); fBandmap._viewed = true; }
+  fBandmap.host.querySelector('.fig-title small').textContent = `${$('sp-band').selectedOptions[0].textContent} · ${rel ? 'relative' : 'absolute'} · ${req.inverse} · max ${P.fmt(vmax)} ${S.bandMap.unit} · ${fmtMs(r.ms)}`;
+  fBandmap.redraw(); fGgBand.redraw();
+}
+$('sp-map').onclick = async () => { const b = $('sp-map'); busy(b, true); try { await runBandMap(); } catch (e) { toast(String(e.message || e), true); } finally { busy(b, false); } };
+['sp-band', 'sp-rel'].forEach(id => $(id).addEventListener('change', () => { fGgBand.redraw(); }));
+$('sp-atlas').addEventListener('change', async () => { const sel = $('sp-atlas'); if (sel.value.startsWith('mni:')) sel.value = String(await ensureAtlas(sel.value)); });
 
 // ---------------------------------------------------- linked highlighting
 let roiRaf = 0;
@@ -629,9 +1061,11 @@ bus.on('roi', (r, src) => {
     paintAnatHighlight(); fGgAtlas.redraw(); highlightRows($('atlas-table'), S.curAtlas);
     if (S.stc) { paintSource(); fSrcTc.redraw(); fGgSrc.redraw(); highlightRows($('roi-table'), srcAtlas()); }
     if (S.conn) { fMat.redraw(); fChord.redraw(); fGgConn.redraw(); fStrength.redraw(); highlightRows($('cn-graph'), S.conn.req.atlas); drawConnectome(); }
+    if (S.spec) { fRpsd.redraw(); fGgBand.redraw(); highlightRows($('sp-table'), S.spec.req.atlas); }
   });
 });
 bus.on('edge', () => { if (S.conn) { fMat.redraw(); fChord.redraw(); } });
 
-export const figs = { fSlices, fAnat, fGgAtlas, fCoreg, fSrc, fSrcTc, fGgSrc, fMat, fChord, fCn3d, fGgConn, fDyn, fStrength };
-export { showAtlas, slices, srcAtlas, curT, parcelValuesAt };
+export const figs = { fRpsd, fGgBand, fBandmap, fSrcPsd, fSlices, fAnat, fDeep, fGgAtlas, fCoreg, fSrc, fSrcTc, fGgSrc, fMat, fChord, fCn3d, fGgConn, fDyn, fStrength };
+export { showAtlas, srcAtlas, curT, parcelValuesAt, buildAnatomy };
+export const mriViewer = () => viewer;

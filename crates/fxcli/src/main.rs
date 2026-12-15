@@ -96,7 +96,9 @@ fn main() {
             let blocks = vec![(0..n).collect::<Vec<_>>()];
             let t0 = std::time::Instant::now();
             let pc = cov::prepare_noise_cov(&cov, &proj, &blocks, &[rank]);
-            let inv = inverse::make_inverse_operator(&gain, Some(&nn), &pc, &proj, &grads, &inverse::InverseParams::default());
+            // mixed source space: the first n_surf sources are surface sources, the rest volume
+            let n_surf = spec["n_surf"].as_u64().map(|v| v as usize).unwrap_or(nn.len()).min(nn.len());
+            let inv = inverse::make_inverse_operator(&gain, Some(&nn[..n_surf]), &pc, &proj, &grads, &inverse::InverseParams::default());
             eprintln!("make inverse {:?}", t0.elapsed());
             write_f64("/tmp/fx_depth.bin", &inv.depth_prior);
             eprintln!("rank {} sing {:?}", pc.rank, &inv.sing[..5]);
@@ -229,6 +231,65 @@ fn main() {
             eprintln!("conn raw aec_orth sliding ms {} n_seg {}", r["ms"], r["n_segments"]);
             let t = ss.topomap("mag", 0, 100).unwrap();
             eprintln!("topomap {} px", t.len());
+            if let Ok(web) = std::env::var("FX_ATLASES") {
+                // mixed source space, MNI atlases, spectra (web = path to web/atlases)
+                ss.set_dk_colors(&serde_json::from_str(&std::fs::read_to_string(format!("{}/../models/mindsnap.colormap.json", web)).unwrap()).unwrap());
+                let r = ss.build_anatomy_with(&serde_json::json!({"spacing": 5.0, "vol_spacing": 5.0}), &|_s: &str, _f: f64| {}).unwrap();
+                eprintln!("anatomy n_src {} n_surf {} n_vol {} atlases {}", r["n_src"], r["n_surf"], r["n_vol"], r["atlases"]);
+                ss.coregister().unwrap();
+                let reg = ss.mni_registration().unwrap();
+                eprintln!("MNI registration {}", reg);
+                let idx: Value = serde_json::from_str(&std::fs::read_to_string(format!("{}/index.json", web)).unwrap()).unwrap();
+                let mut ids = std::collections::HashMap::new();
+                for m in idx["atlases"].as_array().unwrap() {
+                    let t1 = std::time::Instant::now();
+                    let buf = std::fs::read(format!("{}/{}", web, m["file"].as_str().unwrap())).unwrap();
+                    match ss.load_mni_atlas(&buf, &m.to_string()) {
+                        Ok(r) => {
+                            let i = r["index"].as_u64().unwrap() as usize;
+                            let a = ss.atlas_json(i).unwrap();
+                            let cnt: Vec<u64> = a["counts"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+                            eprintln!("atlas {:18} -> #{:2} {:4} of {:4} parcels with sources (min {} max {}) {:?}", m["id"].as_str().unwrap(), i, cnt.len(), m["labels"].as_array().unwrap().len(),
+                                cnt.iter().min().unwrap(), cnt.iter().max().unwrap(), t1.elapsed());
+                            ids.insert(m["id"].as_str().unwrap().to_string(), i);
+                        }
+                        Err(e) => eprintln!("atlas {} failed: {}", m["id"], e),
+                    }
+                }
+                let deep = 5usize; // brainchop subcortical + cerebellum
+                let comb = ss.combine_atlases(ids["schaefer200_7n"], deep).unwrap();
+                let ci = comb["index"].as_u64().unwrap() as usize;
+                eprintln!("combined {}", comb);
+                for (name, atlas) in [("DK+deep", 6usize), ("schaefer200+deep", ci), ("cereb lobules", ids["cereb_lobules"]), ("HO subcortical", ids["ho_subcortical"])] {
+                    let t1 = std::time::Instant::now();
+                    let r = ss.connectivity(&ConnRequest { atlas, method: "wpli".into(), ..Default::default() }).unwrap();
+                    let m: Vec<f64> = serde_json::from_value(r["matrix"].clone()).unwrap();
+                    eprintln!("conn wpli {:18} n={} finite={} mean={:.4} {:?}", name, r["n"], m.iter().all(|v| v.is_finite()), m.iter().sum::<f64>() / m.len() as f64, t1.elapsed());
+                }
+                let req = SpectrumRequest { atlas: ci, source: "raw".into(), tmin: 0.0, tmax: 60.0, ..Default::default() };
+                let t1 = std::time::Instant::now();
+                let r = ss.region_psd(&req).unwrap();
+                eprintln!("region psd n={} nf={} segs={} mixed={} {:?} peak alpha (first 5) {:?}", r["n"], r["nf"], r["n_segments"], r["mixed"], t1.elapsed(), &r["peak_alpha"].as_array().unwrap()[..5]);
+                // consistency: source band power (CSD) == integral of the source PSD (Welch)
+                for mixed in [false, true] {
+                    let req = SpectrumRequest { mixed, source: "raw".into(), tmin: 0.0, tmax: 60.0, band: (8.0, 13.0), ..Default::default() };
+                    let t1 = std::time::Instant::now();
+                    let bp = ss.source_band_power(&req).unwrap();
+                    let dt = t1.elapsed();
+                    let p: Vec<f64> = serde_json::from_value(bp["power"].clone()).unwrap();
+                    let n = p.len();
+                    let mut worst: f64 = 0.0;
+                    for s in [0usize, n / 3, n / 2, n - 1] {
+                        let sp = ss.source_psd(s, &SpectrumRequest { fmin: 8.0, fmax: 13.0, ..req.clone() }).unwrap();
+                        let f: Vec<f64> = serde_json::from_value(sp["freqs"].clone()).unwrap();
+                        let ps: Vec<f64> = serde_json::from_value(sp["psd"].clone()).unwrap();
+                        let df = f[1] - f[0];
+                        let integ: f64 = ps.iter().sum::<f64>() * df;
+                        worst = worst.max(((integ - p[s]) / p[s]).abs());
+                    }
+                    eprintln!("source band power mixed={} n_src={} {:?}; max rel diff vs integrated source PSD {:.2e}", mixed, n, dt, worst);
+                }
+            }
             eprintln!("TOTAL {:?}", t0.elapsed());
         }
         "conn" => {
@@ -322,7 +383,7 @@ fn main() {
             eprintln!("head {} v, skull {} v, white {}+{} v, pial {}+{} v, src {}", an.head.rr.len(), an.inner_skull.rr.len(),
                 an.white[0].rr.len(), an.white[1].rr.len(), an.pial[0].rr.len(), an.pial[1].rr.len(), an.src.rr.len());
             let mut cnt = vec![0usize; 68];
-            for &d in &an.src.dk { cnt[d as usize] += 1; }
+            for &d in &an.src.dk { if d != u16::MAX { cnt[d as usize] += 1; } }
             eprintln!("dk counts {:?}", cnt);
             let out = &args[5];
             std::fs::create_dir_all(out).unwrap();

@@ -25,33 +25,46 @@ export function ticks(a, b, n = 6) {
   return out;
 }
 
-function font(pal, size, weight = '') { return `${weight ? weight + ' ' : ''}${size}px ${pal.font}`; }
+/** Font / spacing scale: 1 on screen; publication exports set pal.fscale so
+ * that the 11 px label size becomes the requested point size. */
+export const K = (pal) => pal.fscale || 1;
+const LW = (pal) => pal.lwscale || 1;
+function font(pal, size, weight = '') { return `${weight ? weight + ' ' : ''}${+(size * K(pal)).toFixed(2)}px ${pal.font}`; }
+/** Width of the widest y tick label for a range (for automatic margins). */
+function yTickWidth(ctx, pal, yr, h) {
+  ctx.save(); ctx.font = font(pal, 10.5);
+  let m = 0; for (const v of ticks(yr[0], yr[1], Math.max(2, Math.round(h / 55)))) m = Math.max(m, ctx.measureText(fmt(v)).width);
+  ctx.restore(); return m;
+}
 
 /** Axes frame with grid and tick labels. L = {x, y, w, h, xr, yr} (yr optional). */
 export function axes(ctx, L, pal, o = {}) {
   const X = v => L.x + L.w * (v - L.xr[0]) / (L.xr[1] - L.xr[0]);
+  const k = K(pal);
   ctx.save();
-  ctx.lineWidth = 1; ctx.font = font(pal, 10.5); ctx.fillStyle = pal.dim; ctx.strokeStyle = pal.grid;
+  ctx.lineWidth = 0.8 * LW(pal); ctx.font = font(pal, 10.5); ctx.fillStyle = pal.dim; ctx.strokeStyle = pal.grid;
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-  for (const v of ticks(L.xr[0], L.xr[1], o.nx || Math.max(3, Math.round(L.w / 90)))) {
+  for (const v of ticks(L.xr[0], L.xr[1], o.nx || Math.max(3, Math.round(L.w / (90 * k))))) {
     const x = X(v); if (x < L.x - 0.5 || x > L.x + L.w + 0.5) continue;
-    ctx.beginPath(); ctx.moveTo(x, L.y); ctx.lineTo(x, L.y + L.h); ctx.stroke();
-    ctx.fillText(o.xfmt ? o.xfmt(v) : fmt(v), x, L.y + L.h + 5);
+    if (!pal.nogrid) { ctx.beginPath(); ctx.moveTo(x, L.y); ctx.lineTo(x, L.y + L.h); ctx.stroke(); }
+    if (pal.ticks) { ctx.save(); ctx.strokeStyle = pal.axis; ctx.beginPath(); ctx.moveTo(x, L.y + L.h); ctx.lineTo(x, L.y + L.h + 3 * k); ctx.stroke(); ctx.restore(); }
+    ctx.fillText(o.xfmt ? o.xfmt(v) : fmt(v), x, L.y + L.h + 5 * k);
   }
   if (L.yr && !o.noy) {
     const Y = v => L.y + L.h - L.h * (v - L.yr[0]) / (L.yr[1] - L.yr[0]);
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    for (const v of ticks(L.yr[0], L.yr[1], o.ny || Math.max(2, Math.round(L.h / 55)))) {
+    for (const v of ticks(L.yr[0], L.yr[1], o.ny || Math.max(2, Math.round(L.h / (55 * k))))) {
       const y = Y(v); if (y < L.y - 0.5 || y > L.y + L.h + 0.5) continue;
-      ctx.beginPath(); ctx.moveTo(L.x, y); ctx.lineTo(L.x + L.w, y); ctx.stroke();
-      ctx.fillText(fmt(v), L.x - 6, y);
+      if (!pal.nogrid) { ctx.beginPath(); ctx.moveTo(L.x, y); ctx.lineTo(L.x + L.w, y); ctx.stroke(); }
+      if (pal.ticks) { ctx.save(); ctx.strokeStyle = pal.axis; ctx.beginPath(); ctx.moveTo(L.x - 3 * k, y); ctx.lineTo(L.x, y); ctx.stroke(); ctx.restore(); }
+      ctx.fillText(fmt(v), L.x - 6 * k, y);
     }
   }
-  ctx.strokeStyle = pal.axis;
+  ctx.strokeStyle = pal.axis; ctx.lineWidth = 1 * LW(pal);
   ctx.beginPath(); ctx.moveTo(L.x, L.y + L.h); ctx.lineTo(L.x + L.w, L.y + L.h); if (!o.noy) { ctx.moveTo(L.x, L.y); ctx.lineTo(L.x, L.y + L.h); } ctx.stroke();
   ctx.fillStyle = pal.fg; ctx.font = font(pal, 11);
-  if (o.xlabel) { ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.fillText(o.xlabel, L.x + L.w / 2, L.y + L.h + 32); }
-  if (o.ylabel) { ctx.save(); ctx.translate(13, L.y + L.h / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(o.ylabel, 0, 0); ctx.restore(); }
+  if (o.xlabel) { ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.fillText(o.xlabel, L.x + L.w / 2, L.y + L.h + 31 * k); }
+  if (o.ylabel) { ctx.save(); ctx.translate(Math.max(8 * k, L.x - (L.yw || 30 * k) - 13 * k), L.y + L.h / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(o.ylabel, 0, 0); ctx.restore(); }
   ctx.restore();
 }
 
@@ -68,7 +81,8 @@ function mapper(L) {
 // ------------------------------------------------------------ raw traces
 /** Stacked min/max envelopes. d: {mm, nch, nout, names, t0, dur, scale, colors, hi (index)} */
 export function traces(ctx, w, h, pal, d) {
-  const L = mapper({ x: 74, y: 8, w: w - 84, h: h - 40, xr: [d.t0, d.t0 + d.dur], yr: [d.nch, 0], kind: 'traces' });
+  const k = K(pal);
+  const L = mapper({ x: 74 * k, y: 8 * k, w: w - 84 * k, h: h - 40 * k, xr: [d.t0, d.t0 + d.dur], yr: [d.nch, 0], kind: 'traces' });
   axes(ctx, L, pal, { noy: true, xlabel: 'time (s)' });
   const dy = L.h / Math.max(d.nch, 1);
   L.dy = dy;
@@ -77,13 +91,15 @@ export function traces(ctx, w, h, pal, d) {
     const yc = L.y + dy * (c + 0.5), hi = d.hi === c;
     ctx.fillStyle = hi ? pal.acc : pal.dim; ctx.font = font(pal, 9.5, hi ? 'bold' : '');
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    if (dy > 8.5 || hi) ctx.fillText(d.names[c] || '', L.x - 6, yc);
-    ctx.strokeStyle = hi ? pal.acc : (d.colors ? d.colors[c] : pal.trace); ctx.lineWidth = hi ? 1.4 : 0.9;
+    const sel = d.sel ? d.sel[c] : false;
+    if (dy > 8.5 * k || hi || sel) { ctx.fillStyle = hi ? pal.acc : sel ? pal.fg : pal.dim; ctx.fillText(d.names[c] || '', L.x - 6 * k, yc); }
+    ctx.strokeStyle = hi ? pal.acc : (d.colors ? d.colors[c] : pal.trace); ctx.lineWidth = (hi ? 1.4 : sel ? 1.2 : 0.9) * LW(pal);
+    const sc = Array.isArray(d.scale) ? d.scale[c] : d.scale;
     ctx.beginPath();
     for (let o = 0; o < d.nout; o++) {
       const x = L.x + L.w * o / d.nout;
       const a = d.mm[(c * d.nout + o) * 2], b = d.mm[(c * d.nout + o) * 2 + 1];
-      ctx.moveTo(x, yc - a * d.scale * dy); ctx.lineTo(x, yc - b * d.scale * dy - 0.5);
+      ctx.moveTo(x, yc - a * sc * dy); ctx.lineTo(x, yc - b * sc * dy - 0.5);
     }
     ctx.stroke();
   }
@@ -116,8 +132,11 @@ export function lines(ctx, w, h, pal, d) {
   if (hi === lo) hi = lo + 1;
   const pad = (hi - lo) * 0.06;
   const yr = d.view?.y || d.ylim || [lo - pad, hi + pad];
-  const left = d.ylabel ? 62 : 50;
-  const L = mapper({ x: left, y: 10, w: w - left - 12, h: h - (d.xlabel ? 46 : 30), xr, yr, kind: 'lines', full: { x: xr0, y: [lo - pad, hi + pad] } });
+  const k = K(pal), hh = h - (d.xlabel ? 46 : 30) * k;
+  const yw = yTickWidth(ctx, pal, yr, hh);
+  const left = yw + (d.ylabel ? 26 : 12) * k;
+  const L = mapper({ x: left, y: 10 * k, w: w - left - 12 * k, h: hh - 4 * k, xr, yr, kind: 'lines', full: { x: xr0, y: [lo - pad, hi + pad] }, yw });
+  if (d.logx) L.logx = true;
   axes(ctx, L, pal, { xlabel: d.xlabel, ylabel: d.ylabel, xfmt: d.xfmt });
   clipRect(ctx, L);
   if (d.bands) for (const b of d.bands) { ctx.fillStyle = b.color; ctx.fillRect(L.X(b.x0), L.y, L.X(b.x1) - L.X(b.x0), L.h); }
@@ -134,9 +153,18 @@ export function lines(ctx, w, h, pal, d) {
   // decimate long series to ~2 points per pixel (min/max)
   const n = d.xs.length;
   d.ys.forEach((y, k) => {
+    if (d.shade && d.shade[k]) {
+      // shaded band (mean ± sd): shade[k] = [lo[], hi[]]
+      const [a, b] = d.shade[k];
+      ctx.save(); ctx.fillStyle = d.colors ? d.colors[k % d.colors.length] : pal.series[k % pal.series.length]; ctx.globalAlpha = 0.16; ctx.beginPath();
+      for (let i = 0; i < n; i++) { const x = L.X(d.xs[i]), y2 = L.Y(b[i]); i ? ctx.lineTo(x, y2) : ctx.moveTo(x, y2); }
+      for (let i = n - 1; i >= 0; i--) ctx.lineTo(L.X(d.xs[i]), L.Y(a[i]));
+      ctx.closePath(); ctx.fill(); ctx.restore();
+    }
     const isHi = d.hi === k;
     ctx.strokeStyle = isHi ? pal.acc : (d.colors ? d.colors[k % d.colors.length] : pal.series[k % pal.series.length]);
-    ctx.lineWidth = isHi ? (d.lw || 1) + 1.4 : (d.lw || 1);
+    ctx.lineWidth = (isHi ? (d.lw || 1) + 1.4 : (d.lws ? d.lws[k] : d.lw || 1)) * LW(pal);
+    if (d.dash && d.dash[k]) ctx.setLineDash(d.dash[k]); else ctx.setLineDash([]);
     ctx.globalAlpha = d.hi !== undefined && d.hi !== null && d.hi >= 0 && !isHi && d.dimOthers ? 0.35 : 1;
     ctx.beginPath();
     let started = false;
@@ -163,7 +191,7 @@ export function lines(ctx, w, h, pal, d) {
     }
     ctx.stroke();
   });
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = 1; ctx.setLineDash([]);
   if (d.hi !== undefined && d.hi !== null && d.hi >= 0 && d.ys[d.hi]) {
     // redraw highlighted on top
     const y = d.ys[d.hi]; ctx.strokeStyle = pal.acc; ctx.lineWidth = (d.lw || 1) + 1.4; ctx.beginPath();
@@ -172,16 +200,20 @@ export function lines(ctx, w, h, pal, d) {
   }
   ctx.restore();
   if (d.legend) {
+    const kk = K(pal), maxN = d.legendMax || 14, items = d.legend.map((l, i) => [l, i]).filter(x => x[0] != null && x[0] !== '').slice(0, maxN);
     ctx.save(); ctx.font = font(pal, 10.5); ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-    const lw = Math.max(...d.legend.map(l => ctx.measureText(l).width)) + 34;
-    const x0 = L.x + L.w - lw - 6, y0 = L.y + 6;
-    ctx.fillStyle = pal.mode === 'dark' ? 'rgba(10,16,40,0.55)' : 'rgba(255,255,255,0.75)';
-    ctx.beginPath(); ctx.roundRect(x0, y0, lw, 16 * d.legend.length + 8, 6); ctx.fill();
-    d.legend.forEach((l, k) => {
-      ctx.strokeStyle = d.colors ? d.colors[k % d.colors.length] : pal.series[k % pal.series.length]; ctx.lineWidth = 2.4;
-      ctx.beginPath(); ctx.moveTo(x0 + 8, y0 + 12 + 16 * k); ctx.lineTo(x0 + 24, y0 + 12 + 16 * k); ctx.stroke();
-      ctx.fillStyle = d.hi === k ? pal.acc : pal.fg; ctx.fillText(l, x0 + 30, y0 + 12 + 16 * k);
+    const lh = 15 * kk, lw = Math.max(...items.map(([l]) => ctx.measureText(l).width)) + 34 * kk;
+    const x0 = L.x + L.w - lw - 6 * kk, y0 = L.y + 6 * kk;
+    ctx.fillStyle = pal.mode === 'dark' ? 'rgba(10,16,40,0.55)' : 'rgba(255,255,255,0.8)';
+    ctx.beginPath(); ctx.roundRect(x0, y0, lw, lh * items.length + 8 * kk, 6 * kk); ctx.fill();
+    items.forEach(([l, i], r) => {
+      ctx.strokeStyle = d.colors ? d.colors[i % d.colors.length] : pal.series[i % pal.series.length]; ctx.lineWidth = 2.2 * LW(pal);
+      if (d.dash && d.dash[i]) ctx.setLineDash(d.dash[i]); else ctx.setLineDash([]);
+      const yy = y0 + 4 * kk + lh * (r + 0.5);
+      ctx.beginPath(); ctx.moveTo(x0 + 8 * kk, yy); ctx.lineTo(x0 + 24 * kk, yy); ctx.stroke();
+      ctx.fillStyle = d.hi === i ? pal.acc : pal.fg; ctx.fillText(l, x0 + 30 * kk, yy);
     });
+    ctx.setLineDash([]);
     ctx.restore();
   }
   return L;
@@ -203,9 +235,9 @@ export function colorbar(ctx, x, y, w, h, cmap, lo, hi, label, pal, vertical = f
     ctx.fillText(fmt(hi), x + w + 4, y + 4); ctx.fillText(fmt(lo), x + w + 4, y + h - 4);
     if (label) { ctx.save(); ctx.translate(x + w + 4, y + h / 2); ctx.fillText(label, 0, 0); ctx.restore(); }
   } else {
-    ctx.textBaseline = 'top'; ctx.textAlign = 'left'; ctx.fillText(fmt(lo), x, y + h + 3);
-    ctx.textAlign = 'right'; ctx.fillText(fmt(hi), x + w, y + h + 3);
-    if (label) { ctx.textAlign = 'center'; ctx.fillText(label, x + w / 2, y + h + 3); }
+    ctx.textBaseline = 'top'; ctx.textAlign = 'left'; ctx.fillText(fmt(lo), x, y + h + 3 * K(pal));
+    ctx.textAlign = 'right'; ctx.fillText(fmt(hi), x + w, y + h + 3 * K(pal));
+    if (label) { ctx.textAlign = 'center'; ctx.fillText(label, x + w / 2, y + h + 3 * K(pal)); }
   }
   ctx.restore();
 }
@@ -269,11 +301,17 @@ export function topomap(ctx, w, h, pal, d) {
       sens.push([x, y]);
       if (d.small) continue;
       const isHi = d.hi && d.names && d.names[i] && d.names[i].split(/[ ,/]+/).includes(d.hi);
-      ctx.fillStyle = isHi ? pal.acc : (pal.mode === 'dark' ? 'rgba(10,14,30,0.6)' : 'rgba(20,24,43,0.55)');
-      ctx.beginPath(); ctx.arc(x, y, isHi ? 4 : 1.5, 0, Math.PI * 2); ctx.fill();
+      const isSel = d.sel && d.sel.has(i), k = K(pal);
+      if (isSel) {
+        ctx.fillStyle = pal.acc; ctx.globalAlpha = 0.9; ctx.beginPath(); ctx.arc(x, y, (d.big ? 5.5 : 3.6) * k, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+        if (d.big) { ctx.strokeStyle = pal.mode === 'dark' ? '#fff' : '#14182b'; ctx.lineWidth = 0.8 * k; ctx.stroke(); }
+      }
+      ctx.fillStyle = isHi ? pal.acc2 : (pal.mode === 'dark' ? 'rgba(200,210,240,0.75)' : 'rgba(20,24,43,0.6)');
+      ctx.beginPath(); ctx.arc(x, y, (isHi ? 4.2 : d.big ? 2.4 : 1.5) * k, 0, Math.PI * 2); ctx.fill();
+      if (d.labelsOn && d.names) { ctx.save(); ctx.font = font(pal, 7); ctx.fillStyle = pal.dim; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(String(d.names[i]).split(/[ ,/]+/)[0].replace(/^MEG ?/, ''), x, y + 3 * k); ctx.restore(); }
     }
   }
-  if (!d.small) colorbar(ctx, w / 2 - 80, h - 24, 160, 7, cmaps.ufdiv, -m, m, d.unit || '', pal);
+  if (!d.small) { const k = K(pal); colorbar(ctx, w / 2 - 80 * k, h - 24 * k, 160 * k, 7 * k, cmaps.ufdiv, -m, m, d.unit || '', pal); }
   return { kind: 'topo', cx, cy, R, sens, vmax: m };
 }
 
@@ -383,9 +421,10 @@ export function chord(ctx, w, h, pal, d) {
 // --------------------------------------------------------- simple bars
 /** Horizontal bar chart. d: {labels, values, colors, xlabel, hi} */
 export function bars(ctx, w, h, pal, d) {
-  const n = d.labels.length, left = Math.min(170, w * 0.4);
+  const k = K(pal), n = d.labels.length;
+  ctx.save(); ctx.font = font(pal, 11); const left = Math.min(Math.max(...d.labels.map(l => ctx.measureText(l).width), 20) + 14 * k, w * 0.45); ctx.restore();
   const vmax = Math.max(...d.values.map(Math.abs), 1e-12);
-  const L = mapper({ x: left, y: 6, w: w - left - 16, h: h - 34, xr: [0, vmax * 1.05], yr: [n, 0], kind: 'bars' });
+  const L = mapper({ x: left, y: 6 * k, w: w - left - 16 * k, h: h - 38 * k, xr: [0, vmax * 1.05], yr: [n, 0], kind: 'bars' });
   axes(ctx, L, pal, { noy: true, xlabel: d.xlabel });
   const bh = L.h / Math.max(1, n);
   L.bh = bh;
@@ -394,8 +433,8 @@ export function bars(ctx, w, h, pal, d) {
     ctx.fillStyle = d.colors ? d.colors[i] : pal.acc2; ctx.globalAlpha = isHi ? 1 : 0.85;
     ctx.beginPath(); ctx.roundRect(L.x, y + bh * 0.15, Math.max(1, L.X(Math.abs(d.values[i])) - L.x), bh * 0.7, 3); ctx.fill();
     ctx.globalAlpha = 1;
-    ctx.fillStyle = isHi ? pal.acc : pal.fg; ctx.font = font(pal, Math.min(11, bh * 0.75), isHi ? 'bold' : '');
-    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(d.labels[i], L.x - 6, y + bh / 2);
+    ctx.fillStyle = isHi ? pal.acc : pal.fg; ctx.font = font(pal, Math.min(11, bh * 0.75 / k), isHi ? 'bold' : '');
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(d.labels[i], L.x - 6 * k, y + bh / 2);
   }
   return L;
 }

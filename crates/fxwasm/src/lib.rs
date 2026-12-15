@@ -151,11 +151,42 @@ impl Engine {
         let cb = move |l: usize, n: usize| pf.call(l as u32, n as u32);
         self.s.segment_cpu(model, bin, &cb).map(js).map_err(jerr)
     }
-    pub fn build_anatomy(&mut self, spacing: f64, progress: Function) -> Result<String, JsValue> {
+    /// opts: {"spacing": mm, "vol_spacing": mm (0 = cortex only), "mesh_mm": display mesh resolution, "deep_meshes": bool}
+    pub fn build_anatomy(&mut self, opts: &str, progress: Function) -> Result<String, JsValue> {
         let cb = |s: &str, f: f64| {
             let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
         };
-        self.s.build_anatomy(spacing, &cb).map(js).map_err(jerr)
+        let o: Value = serde_json::from_str(opts).map_err(|e| jerr(e.to_string()))?;
+        self.s.build_anatomy_with(&o, &cb).map(js).map_err(jerr)
+    }
+    pub fn mni_registration(&mut self) -> Result<String, JsValue> {
+        self.s.mni_registration().map(js).map_err(jerr)
+    }
+    /// Add an MNI-space atlas (gzipped NIfTI bytes + its index.json entry) to the subject.
+    pub fn load_mni_atlas(&mut self, buf: &[u8], meta: &str) -> Result<String, JsValue> {
+        self.s.load_mni_atlas(buf, meta).map(js).map_err(jerr)
+    }
+    pub fn combine_atlases(&mut self, a: usize, b: usize) -> Result<String, JsValue> {
+        self.s.combine_atlases(a, b).map(js).map_err(jerr)
+    }
+    /// Subject-space label volume of an atlas (256^3, conformed LIA voxels; 0 = none, k+1 = parcel k).
+    pub fn atlas_volume(&self, i: usize) -> Result<js_sys::Uint16Array, JsValue> {
+        self.s.atlas_volume(i).map(|v| js_sys::Uint16Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn vol_sources(&self) -> Result<String, JsValue> {
+        self.s.vol_sources().map(js).map_err(jerr)
+    }
+    pub fn region_psd(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: SpectrumRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.region_psd(&r).map(js).map_err(jerr)
+    }
+    pub fn source_band_power(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: SpectrumRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.source_band_power(&r).map(js).map_err(jerr)
+    }
+    pub fn source_psd(&mut self, src: usize, json: &str) -> Result<String, JsValue> {
+        let r: SpectrumRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.source_psd(src, &r).map(js).map_err(jerr)
     }
     pub fn surface_positions(&self, name: &str) -> Result<Float32Array, JsValue> {
         self.s.surface(name).map(|s| Float32Array::from(&s.flat_positions_f32()[..])).map_err(jerr)

@@ -9,9 +9,16 @@ FieldTrip, Brainstorm or a plain matrix; EEGLAB `.set`), a T1-weighted MRI (`.ni
 `.mgz` or a DICOM series), or a whole BIDS folder (runs, `events.tsv`, bad channels from
 `channels.tsv`, the subject's T1w and its anatomical landmarks). No FreeSurfer, FSL or Python is needed.
 
+**Viewing:** a brainchop-style MRI viewer (axial, coronal, sagittal and a 3D view of the head with
+textured slice planes, cortex and deep structures, cut away at the crosshair) with T1 colour maps,
+window/level, overlay opacity or outlines, and per-label colour and visibility. Channels, sensors,
+channel types, regions, connectivity methods and frequency bands can all be multi-selected.
+
 **Outputs:** every figure is zoomable, linked to the others (time cursor, hovered channel,
 region, connection) and can carry pinned annotations; each section exports SVG, PDF, CSV and
-JSON, and a full report is typeset in the browser with Typst (WebAssembly) as PDF. A session
+JSON. A *Publication figure* export renders any figure at a journal column width (89/120/183 mm or
+custom), 300–1200 dpi, with the base font set in points and adjustable line weights, as PNG (with DPI
+metadata), TIFF, SVG or vector PDF; 3D views are re-rendered at the target resolution. A full report is typeset in the browser with Typst (WebAssembly) as PDF. A session
 saves to JSON (pipeline steps, parameters, UI state, annotations and the segmentation) and
 re-opens to rebuild the analysis.
 
@@ -27,11 +34,12 @@ recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 | Preprocess | MNE-identical zero-phase FIR band-pass and notch, SSP, FastICA with automatic EOG/ECG component detection |
 | Epochs and ERF | Epoching with baseline and peak-to-peak rejection, averaging, noise covariance (regularized), topomaps (biharmonic spline) |
 | MRI | NIfTI/MGZ reader, FreeSurfer-style conform to 256³ 1 mm, **brainchop MeshNet** (mindsnap 104-region DK, mindmap 18-class, fast 16-channel) on WebGPU (wgpu) or multithreaded CPU |
-| Anatomy | Head surface, white/pial surfaces per hemisphere (marching tetrahedra and Taubin smoothing), shrink-wrapped inner skull (ico-4), cortical source space with patch-averaged normals |
-| Atlases | Desikan-Killiany 68, lobes 12, DK subdivided ~120, ~228, ~451 (Lausanne-style multiscale) |
+| Anatomy | Head surface, white/pial surfaces per hemisphere (marching tetrahedra and Taubin smoothing; draft / standard / HD / full-resolution meshes), shrink-wrapped inner skull (ico-4), 19 subcortical and cerebellar display meshes, **mixed source space**: cortical sources with patch-averaged normals + a volume grid in thalamus, basal ganglia, hippocampus, amygdala, accumbens, ventral DC, brain stem and cerebellum |
+| Atlases | Subject: Desikan-Killiany 68, lobes 12, DK subdivided ~120/~228/~451, brainchop subcortical + cerebellum 19. MNI (sampled through a landmark affine + RBF warp to MNI152NLin2009cAsym): Schaefer 100/200/400 × 7/17 networks, Yeo 7/17, Harvard-Oxford cortical 96 and subcortical 15, thalamic nuclei (MIAL) 14, MASSP subcortical nuclei 56, cerebellar lobules (Diedrichsen) 34, Buckner cerebellar networks 7/17. Any cortical atlas can be combined with any deep atlas. |
 | Coregistration | Multi-start robust point-to-plane ICP of digitized head shape to the MRI scalp, manual nudges, or load `-trans.fif` |
 | Forward | Single-shell linear-collocation BEM with accurate coil integration (MNE port) |
-| Inverse | MNE, dSPM, sLORETA, eLORETA (loose orientation, depth weighting) and LCMV beamformer |
+| Inverse | MNE, dSPM, sLORETA, eLORETA (loose orientation for cortex, free orientation for volume sources, depth weighting) and LCMV beamformer |
+| Spectra | Welch PSD of sensors (several channel types, selections, mean ± SD), of atlas regions (label time courses incl. PCA-flip for volume labels), band power per region (δ θ α β γ, relative, α peak above the 1/f trend), source band-power maps from the band-limited sensor cross-spectrum, PSD of any clicked source |
 | Connectivity | Coherence, imaginary coherence, PLV, PLI, wPLI, debiased wPLI², AEC, orthogonalized AEC, correlation, PDC, DTF, conditional Granger causality, sliding-window dynamics |
 | Graph theory | Strength, Onnela clustering, betweenness, global/local efficiency, characteristic path length, Louvain modularity |
 
@@ -46,6 +54,9 @@ recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 | brainchop 18-class (CPU f32 / f16 / WebGPU) | brainchop reference labels | 99.996% / 99.995% / 99.995% voxel agreement |
 | brainchop 104-class DK | brainchop reference labels | 99.958% voxel agreement, mean Dice 0.987 |
 | Auto-coregistration | manual MNE sample trans | 5 mm mean error (MNE's own auto-ICP: 7.9 mm on the same data) |
+| Mixed (cortical + subcortical) inverse | MNE `setup_volume_source_space` + `apply_inverse`, loose = {surface 0.2, volume 1} | relative error 6e-8 to 7e-8 for all four methods, r = 1.0 |
+| Source band power | integral of the Welch PSD of each source | relative error 5e-8 |
+| MNI registration (sample subject) | 96 label centroids vs MNI152 | RMS 1.6 mm, leave-one-out 2.7 mm |
 
 ## Build and run
 
@@ -81,3 +92,8 @@ worker when the server does not send them.
 
 fixelMEG code: BSD-3-Clause. brainchop models: MIT (neuroneural). MNE coil definitions: BSD-3-Clause.
 Typst: Apache-2.0. KaTeX: MIT. Fonts: see `web/fonts/LICENSES.md`.
+MNI atlases in `web/atlases` (built by `tools/atlases/build_atlases.py` from TemplateFlow and the
+Diedrichsen lab cerebellar atlas collection; licences and citations in `web/atlases/index.json`):
+Schaefer/Yeo (MIT-style, CBIG), Harvard-Oxford (FSL, CC BY-SA 4.0 via TemplateFlow HOCPA/HOSPA),
+MIAL thalamic nuclei (CC BY-SA 4.0), MASSP (CC BY 4.0), Diedrichsen cerebellar lobules (CC BY-SA 4.0, as in FSL),
+Buckner cerebellar networks (research use; check the original terms before redistribution).

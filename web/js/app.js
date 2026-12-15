@@ -12,6 +12,8 @@ import * as IN from './inputs.js';
 import * as SES from './session.js';
 import * as EX from './exporter.js';
 import * as REP from './report.js';
+import './pubexport.js';
+import { MultiSelect } from './multisel.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';
@@ -101,11 +103,25 @@ hooks.annotationsChanged = renderNotes;
 // =============================================================== DATA
 const TYPE_SCALE = { mag: 1.5e-12, grad: 3e-11, eeg: 60e-6, eog: 200e-6, ecg: 1e-3, stim: 5, misc: 1, emg: 1e-4 };
 S.raw = { mm: null, key: '', want: '', fetching: false };
+/** Channel selection shared by raw traces, sensor layout, PSD, butterfly and topographies. */
+S.chSel = new Set();
+let chSeq = 0;
+export function setChannelSelection(names, src) {
+  S.chSel = new Set(names);
+  msChans.set([...S.chSel], true);
+  $('ch-sel-note').textContent = S.chSel.size ? `${S.chSel.size} selected` : '';
+  bus.set('chanSel', ++chSeq, src);
+}
+const msTypes = new MultiSelect($('raw-types'), { placeholder: 'load a recording', onChange: () => { S.raw.key = ''; fRaw.redraw(); fSensors.redraw(); } });
+const msChans = new MultiSelect($('raw-chans'), { placeholder: 'load a recording', noneLabel: 'none (all shown)', max: 3, onChange: (sel) => setChannelSelection(sel, 'picker') });
+const msPsdTypes = new MultiSelect($('psd-types'), { placeholder: 'no MEG/EEG channels' });
+const typeColor = (pal, t) => ({ mag: pal.trace, grad: pal.trace2, eeg: pal.mode === 'dark' ? 'rgba(80,210,140,0.6)' : 'rgba(22,128,74,0.55)' })[t] || pal.dim;
 
-function rawPicks(type) {
-  let picks = S.info.channels.map((c, i) => [c, i]).filter(([c]) => c.kind === type).map(([, i]) => i);
+function rawPicks() {
+  const types = new Set(msTypes.value);
+  let picks = S.info.channels.map((c, i) => [c, i]).filter(([c]) => types.has(c.kind) && (!S.chSel.size || S.chSel.has(c.name))).map(([, i]) => i);
   const maxN = +$('raw-n').value;
-  const stride = Math.ceil(picks.length / maxN); picks = picks.filter((_, k) => k % stride === 0);
+  if (picks.length > maxN) { const stride = Math.ceil(picks.length / maxN); picks = picks.filter((_, k) => k % stride === 0); }
   return picks;
 }
 function rawWindow(f) {
@@ -114,11 +130,11 @@ function rawWindow(f) {
 }
 async function fetchRaw(f) {
   if (S.raw.fetching) { S.raw.again = true; return; }
-  const type = $('raw-type').value, [t0, t1] = rawWindow(f);
-  const picks = rawPicks(type);
+  const [t0, t1] = rawWindow(f);
+  const picks = rawPicks();
   const nout = Math.max(200, Math.min(2000, Math.floor(f.body.clientWidth)));
-  const key = `${type}|${t0.toFixed(4)}|${t1.toFixed(4)}|${nout}|${picks.length}`;
-  if (key === S.raw.key || !picks.length) { if (!picks.length) { S.raw.mm = null; S.raw.key = key; f.draw(); } return; }
+  const key = `${picks.join(',')}|${t0.toFixed(4)}|${t1.toFixed(4)}|${nout}`;
+  if (key === S.raw.key || !picks.length) { if (!picks.length) { S.raw.mm = null; S.raw.picks = []; S.raw.key = key; f.draw(); } return; }
   S.raw.fetching = true;
   try {
     const mm = await eng.call('raw_window', [new Uint32Array(picks), Math.max(0, t0), t1 - t0, nout]);
@@ -126,7 +142,7 @@ async function fetchRaw(f) {
       let s = 0; for (let o = 0; o < nout * 2; o++) s += mm[c * nout * 2 + o];
       const m = s / (nout * 2); for (let o = 0; o < nout * 2; o++) mm[c * nout * 2 + o] -= m;
     }
-    Object.assign(S.raw, { mm, key, picks, nout, t0, dur: t1 - t0, type, names: picks.map(i => S.info.channels[i].name) });
+    Object.assign(S.raw, { mm, key, picks, nout, t0, dur: t1 - t0, names: picks.map(i => S.info.channels[i].name), kinds: picks.map(i => S.info.channels[i].kind) });
   } finally { S.raw.fetching = false; }
   f.draw();
   if (S.raw.again) { S.raw.again = false; fetchRaw(f); }
@@ -136,31 +152,39 @@ function eventTimes() {
   return S.events.samples.map((s, k) => [(s - S.info.first_samp) / S.info.sfreq, S.events.ids[k]]);
 }
 const fRaw = new Figure($('f-raw'), {
-  id: 'raw', section: 'data', title: 'Raw recording', subtitle: 'min/max envelope, decimated in Rust', zoom: 'x', height: 440,
+  id: 'raw', section: 'data', title: 'Raw recording', subtitle: 'min/max envelope, decimated in Rust · click a name to select', zoom: 'x', height: 440,
   empty: 'Load a MEG/EEG recording to browse it here.',
   ready: () => !!S.info,
   render(ctx, w, h, f, pal) {
     const [t0, t1] = rawWindow(f);
-    const want = `${$('raw-type').value}|${t0.toFixed(4)}|${t1.toFixed(4)}`;
+    const picks = rawPicks();
+    const want = `${picks.join(',')}|${t0.toFixed(4)}|${t1.toFixed(4)}`;
     if (!S.raw.key.startsWith(want)) fetchRaw(f);
-    if (!S.raw.mm) { ctx.fillStyle = pal.dim; ctx.font = `12px ${pal.font}`; ctx.fillText(S.raw.picks?.length === 0 ? 'No channels of this type' : 'loading…', 20, 30); return null; }
-    const r = S.raw, type = r.type;
-    const scale = 0.5 / (TYPE_SCALE[type] || 1) * Math.pow(10, +$('raw-scale').value);
+    if (!S.raw.mm) { ctx.fillStyle = pal.dim; ctx.font = `12px ${pal.font}`; ctx.fillText(S.raw.picks?.length === 0 ? 'No channels of the selected types' : 'loading…', 20, 30); return null; }
+    const r = S.raw, amp = Math.pow(10, +$('raw-scale').value);
     const ch = bus.get('channel');
-    const colors = r.picks.map(i => S.info.channels[i].bad ? pal.bad : (type === 'grad' ? pal.trace2 : pal.trace));
-    const L = P.traces(ctx, w, h, pal, { mm: r.mm, nch: r.picks.length, nout: r.nout, names: r.names, t0: r.t0, dur: r.dur, scale, colors, hi: r.names.indexOf(ch), events: eventTimes() });
+    const scale = r.kinds.map(k => 0.5 / (TYPE_SCALE[k] || 1) * amp);
+    const colors = r.picks.map((i, c) => S.info.channels[i].bad ? pal.bad : typeColor(pal, r.kinds[c]));
+    const L = P.traces(ctx, w, h, pal, { mm: r.mm, nch: r.picks.length, nout: r.nout, names: r.names, t0: r.t0, dur: r.dur, scale, colors, hi: r.names.indexOf(ch), events: eventTimes(), sel: r.names.map(n => S.chSel.has(n)) });
     L.full = { x: [0, S.info.duration] };
     return L;
   },
   hover(px, py, f) {
     const L = f.L; if (!L || !S.raw.mm) return null;
     const c = Math.floor((py - L.y) / L.dy), t = L.iX(px);
-    if (c < 0 || c >= S.raw.picks.length || px < L.x) return null;
+    if (c < 0 || c >= S.raw.picks.length) return null;
     const name = S.raw.names[c];
-    return { html: `<b>${esc(name)}</b> ${S.info.channels[S.raw.picks[c]].bad ? '(bad)' : ''}<br>t = ${t.toFixed(3)} s`, text: `${name}\nt = ${t.toFixed(3)} s`,
+    return { html: `<b>${esc(name)}</b> ${S.info.channels[S.raw.picks[c]].bad ? '(bad)' : ''}${S.chSel.has(name) ? ' · selected' : ''}<br>t = ${t.toFixed(3)} s`, text: `${name}\nt = ${t.toFixed(3)} s`,
       anchor: { space: 'data', x: t, y: c + 0.5 }, onHover: () => { bus.set('channel', name, 'raw'); inspectHover(`<b>${esc(name)}</b> · ${S.info.channels[S.raw.picks[c]].kind}<br>t = ${t.toFixed(3)} s`); } };
   },
-  click(px, py, hit, f) { if (f.L) bus.set('rawTime', f.L.iX(px), 'raw'); },
+  click(px, py, hit, f, e) {
+    if (!f.L) return;
+    if (px < f.L.x && S.raw.mm) { // trace name: toggle selection
+      const c = Math.floor((py - f.L.y) / f.L.dy), name = S.raw.names[c]; if (!name) return;
+      const s = new Set(S.chSel); s.has(name) ? s.delete(name) : s.add(name); setChannelSelection(s, 'raw'); return;
+    }
+    bus.set('rawTime', f.L.iX(px), 'raw');
+  },
   wheelY(fac) { $('raw-scale').value = (+$('raw-scale').value - Math.log10(fac)).toFixed(2); fRaw.redraw(); },
   select(r) { inspectSelection(r?.x ? `raw window ${r.x[0].toFixed(3)}–${r.x[1].toFixed(3)} s (${(r.x[1] - r.x[0]).toFixed(3)} s)` : null); },
   viewChanged() { const [a] = rawWindow(fRaw); bus.set('rawWin', a, 'raw'); },
@@ -170,12 +194,13 @@ const fRaw = new Figure($('f-raw'), {
     for (let o = 0; o < r.nout; o++) rows.push([(r.t0 + r.dur * (o + 0.5) / r.nout).toFixed(5), ...r.picks.map((_, c) => r.mm[(c * r.nout + o) * 2 + 1].toExponential(5))]);
     return csvRows(['time_s', ...r.names.map(n => n + '_max')], rows);
   },
-  json() { return S.raw.mm ? { t0: S.raw.t0, dur: S.raw.dur, channels: S.raw.names, note: 'per-pixel min/max envelope', nout: S.raw.nout } : null; },
+  json() { return S.raw.mm ? { t0: S.raw.t0, dur: S.raw.dur, channels: S.raw.names, selected: [...S.chSel], note: 'per-pixel min/max envelope', nout: S.raw.nout } : null; },
 });
 fRaw.L = null;
-['raw-type', 'raw-n', 'raw-scale'].forEach(id => $(id).addEventListener('input', () => { S.raw.key = ''; fRaw.redraw(); fSensors.redraw(); }));
+['raw-n', 'raw-scale'].forEach(id => $(id).addEventListener('input', () => { S.raw.key = ''; fRaw.redraw(); fSensors.redraw(); }));
 $('raw-dur').addEventListener('change', () => { const [a] = rawWindow(fRaw); const d = +$('raw-dur').value; fRaw.view.x = [a, Math.min(S.info?.duration || d, a + d)]; S.raw.key = ''; fRaw.redraw(); });
 bus.on('channel', () => { fRaw.redraw(); fSensors.redraw(); fButterfly.redraw(); fTopo.redraw(); fPsd.redraw(); });
+bus.on('chanSel', () => { S.raw.key = ''; fRaw.redraw(); fSensors.redraw(); fButterfly.redraw(); fTopo.redraw(); fPsd.redraw(); fGfp.redraw(); fSeries.redraw(); });
 bus.on('rawTime', (t) => { fRaw.markers.t = { x: t }; fRaw.drawOverlay(); fIca.markers.t = { x: t }; fIca.drawOverlay(); });
 const plRaw = new Player($('pl-raw'), {
   get: () => S.info ? rawWindow(fRaw)[0] : null,
@@ -185,18 +210,26 @@ const plRaw = new Player($('pl-raw'), {
   label: (v) => `${v.toFixed(1)} s`,
 });
 
-// sensor layout (linked with channels)
+// sensor layout: click to select sensors, Shift+drag a box, Ctrl/⌘+click to add
+const layType = document.createElement('select'); layType.title = 'sensor type shown';
+const selTools = document.createElement('span'); selTools.className = 'seltools';
+selTools.innerHTML = '<button class="btn small" data-s="all">all</button><button class="btn small" data-s="none">none</button><button class="btn small" data-s="inv">invert</button><button class="btn small" data-s="lbl" title="sensor names">abc</button>';
+function layout() { return S.topo.find(t => t.kind === layType.value) || S.topo[0]; }
+const layNames = (lay, i) => String(lay.names[i]).split(/[ ,/]+/);
+function sensorNames(lay, idx) { return idx.flatMap(i => layNames(lay, i)).filter(n => S.info.channels.some(c => c.name === n)); }
+let showLabels = false;
+function sensorSel(lay) { const sel = new Set(); if (S.chSel.size) lay.names.forEach((nm, i) => { if (String(nm).split(/[ ,/]+/).some(x => S.chSel.has(x))) sel.add(i); }); return sel; }
 const fSensors = new Figure($('f-sensors'), {
-  id: 'sensors', section: 'data', title: 'Sensor layout', subtitle: 'hover links to traces', zoom: 'px',
+  id: 'sensors', section: 'data', title: 'Sensor layout', subtitle: 'click / Shift+drag to select', zoom: 'px',
   empty: 'Sensor positions appear after loading a recording with sensor geometry.',
   ready: () => !!S.topo?.length,
   render(ctx, w, h, f, pal) {
-    const type = $('raw-type').value;
-    const lay = S.topo.find(t => t.kind === type) || S.topo[0];
+    const lay = layout();
     const n = 2, grid = new Float32Array(n * n).fill(NaN);
-    const L = P.topomap(ctx, w, h, pal, { grid, n, pos: lay.pos, names: lay.names, radius: lay.radius, small: false, hi: bus.get('channel'), unit: '' });
-    // erase colorbar region with sensor count label
-    ctx.fillStyle = pal.dim; ctx.font = `11px ${pal.font}`; ctx.textAlign = 'left'; ctx.fillText(`${lay.pos.length} ${lay.kind} sensor locations`, 10, h - 8);
+    const sel = new Set(); lay.names.forEach((nm, i) => { if (String(nm).split(/[ ,/]+/).some(x => S.chSel.has(x))) sel.add(i); });
+    const L = P.topomap(ctx, w, h, pal, { grid, n, pos: lay.pos, names: lay.names, radius: lay.radius, small: false, hi: bus.get('channel'), unit: '', sel, big: true, labelsOn: showLabels });
+    ctx.fillStyle = pal.dim; ctx.font = `${11 * P.K(pal)}px ${pal.font}`; ctx.textAlign = 'left';
+    ctx.fillText(`${lay.pos.length} ${lay.kind} locations · ${sel.size} selected`, 10 * P.K(pal), h - 8 * P.K(pal));
     L.lay = lay;
     return L;
   },
@@ -205,52 +238,103 @@ const fSensors = new Figure($('f-sensors'), {
     let best = -1, bd = 14;
     L.sens.forEach((s, i) => { const d = Math.hypot(s[0] - px, s[1] - py); if (d < bd) { bd = d; best = i; } });
     if (best < 0) return null;
-    const names = String(L.lay.names[best]).split(/[ ,/]+/);
-    return { html: `<b>${esc(names.join(' · '))}</b>`, text: names.join(' / '), anchor: { space: 'px', x: L.sens[best][0], y: L.sens[best][1] }, onHover: () => bus.set('channel', names[0], 'sensors') };
+    const names = layNames(L.lay, best);
+    return { html: `<b>${esc(names.join(' · '))}</b>${names.some(n => S.chSel.has(n)) ? '<br>selected' : ''}`, text: names.join(' / '), anchor: { space: 'px', x: L.sens[best][0], y: L.sens[best][1] }, best, onHover: () => bus.set('channel', names[0], 'sensors') };
   },
-  csv() { const lay = S.topo.find(t => t.kind === $('raw-type').value) || S.topo[0]; return csvRows(['names', 'x', 'y'], lay.pos.map((p, i) => [lay.names[i], p[0], p[1]])); },
+  click(px, py, hit, f, e) {
+    if (!hit || hit.best == null) return;
+    const names = sensorNames(f.L.lay, [hit.best]), s = new Set(S.chSel);
+    const on = names.every(n => s.has(n));
+    if (!(e?.ctrlKey || e?.metaKey) && !on && s.size && !e?.shiftKey) { /* plain click on an unselected sensor adds it too */ }
+    names.forEach(n => on ? s.delete(n) : s.add(n));
+    setChannelSelection(s, 'sensors');
+  },
+  select(r, f) {
+    if (!r?.px || !f.L) return;
+    const [a, b] = r.px, x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
+    const idx = f.L.sens.map((s, i) => [s, i]).filter(([s]) => s[0] >= x0 && s[0] <= x1 && s[1] >= y0 && s[1] <= y1).map(([, i]) => i);
+    if (idx.length) setChannelSelection(new Set([...S.chSel, ...sensorNames(f.L.lay, idx)]), 'sensors');
+    setTimeout(() => f.clearSelection(), 0);
+  },
+  csv() { const lay = layout(); return csvRows(['names', 'x', 'y', 'selected'], lay.pos.map((p, i) => [lay.names[i], p[0], p[1], layNames(lay, i).some(n => S.chSel.has(n)) ? 1 : 0])); },
+  json() { return { type: layout()?.kind, selected: [...S.chSel] }; },
 });
+fSensors.extra.append(layType, selTools);
+layType.onchange = () => fSensors.redraw();
+selTools.onclick = (e) => {
+  const a = e.target.closest('[data-s]')?.dataset.s; if (!a || !S.topo?.length) return;
+  const lay = layout(), all = sensorNames(lay, lay.names.map((_, i) => i));
+  if (a === 'lbl') { showLabels = !showLabels; e.target.classList.toggle('on', showLabels); fSensors.redraw(); return; }
+  setChannelSelection(a === 'all' ? new Set([...S.chSel, ...all]) : a === 'none' ? new Set() : new Set([...S.chSel].filter(n => !all.includes(n)).concat(all.filter(n => !S.chSel.has(n)))), 'sensors');
+};
 
-// PSD
+// PSD: every good channel of the chosen types; the selection is drawn on top
 const fPsd = new Figure($('f-psd'), {
-  id: 'psd', section: 'data', title: 'Power spectral density', subtitle: 'Welch, all channels + mean', zoom: 'xy',
+  id: 'psd', section: 'data', title: 'Power spectral density', subtitle: 'Welch · selected channels and mean', zoom: 'xy',
   empty: 'Compute the spectrum from the controls panel.',
   ready: () => !!S.psd,
   render(ctx, w, h, f, pal) {
-    const r = S.psd, ch = bus.get('channel');
-    const hi = r.names ? r.names.indexOf(ch) : -1;
-    const ys = [...r.ys, r.mean];
-    const colors = [...r.ys.map(() => pal.mode === 'dark' ? 'rgba(120,160,255,0.16)' : 'rgba(0,33,165,0.12)'), pal.acc];
-    return P.lines(ctx, w, h, pal, { xs: r.freqs, ys, colors, lw: 1, view: f.view, xlabel: 'frequency (Hz)', ylabel: 'power (dB)', hi: hi >= 0 ? hi : null });
+    const r = S.psd, ch = bus.get('channel'), show = $('psd-show').value, sc = $('psd-scale').value;
+    const conv = (y) => sc === 'db' ? y : sc === 'log' ? Array.from(y, v => v / 10) : Array.from(y, v => Math.pow(10, v / 10));
+    const ys = [], colors = [], legend = [], lws = [], shade = [];
+    const selIdx = r.names.map((n, i) => S.chSel.has(n) ? i : -1).filter(i => i >= 0);
+    for (const t of r.types) {
+      const idx = r.names.map((n, i) => r.kinds[i] === t ? i : -1).filter(i => i >= 0);
+      const base = typeColor(pal, t);
+      if (show === 'all') idx.forEach(i => { ys.push(conv(r.ys[i])); colors.push(base); legend.push(null); lws.push(0.6); shade.push(null); });
+      const use = show === 'sel' && selIdx.some(i => r.kinds[i] === t) ? idx.filter(i => S.chSel.has(r.names[i])) : idx;
+      if (show === 'sel') use.forEach(i => { if (S.chSel.has(r.names[i])) { ys.push(conv(r.ys[i])); colors.push(base); legend.push(null); lws.push(0.9); shade.push(null); } });
+      const mean = new Float64Array(r.freqs.length), sd = new Float64Array(r.freqs.length);
+      use.forEach(i => r.ys[i].forEach((v, k) => mean[k] += v / use.length));
+      use.forEach(i => r.ys[i].forEach((v, k) => sd[k] += (v - mean[k]) ** 2 / Math.max(1, use.length - 1)));
+      for (let k = 0; k < sd.length; k++) sd[k] = Math.sqrt(sd[k]);
+      ys.push(conv(mean)); colors.push(t === 'grad' ? pal.acc : t === 'mag' ? pal.acc2 : pal.series[2]); lws.push(2);
+      legend.push(`${t} mean (${use.length}${show === 'sel' && use.length < idx.length ? ' selected' : ''})`);
+      shade.push(show === 'mean' ? [conv(mean.map((m, k) => m - sd[k])), conv(mean.map((m, k) => m + sd[k]))] : null);
+    }
+    f._ys = ys;
+    const hi = ch ? r.names.indexOf(ch) : -1;
+    if (hi >= 0) { ys.push(conv(r.ys[hi])); colors.push(pal.acc); legend.push(ch); lws.push(1.6); shade.push(null); }
+    return P.lines(ctx, w, h, pal, { xs: r.freqs, ys, colors, lws, legend, shade, view: f.view, xlabel: 'frequency (Hz)', ylabel: sc === 'db' ? 'power (dB)' : sc === 'log' ? 'log10 power' : 'power' });
   },
   hover(px, py, f) {
     const L = f.L, r = S.psd; if (!L || px < L.x) return null;
     const fq = L.iX(px); let k = 0; while (k < r.freqs.length - 1 && r.freqs[k] < fq) k++;
-    const yv = L.iY(py); let best = -1, bd = Infinity;
-    r.ys.forEach((y, c) => { const d = Math.abs(y[k] - yv); if (d < bd) { bd = d; best = c; } });
-    const nm = r.names?.[best];
-    return { html: `<b>${r.freqs[k].toFixed(2)} Hz</b><br>mean ${r.mean[k].toFixed(1)} dB${nm ? `<br>${esc(nm)}: ${r.ys[best][k].toFixed(1)} dB` : ''}`, text: `${r.freqs[k].toFixed(1)} Hz · ${r.mean[k].toFixed(1)} dB`,
-      anchor: { space: 'data', x: r.freqs[k], y: r.mean[k] }, onHover: () => nm && bd < 3 && bus.set('channel', nm, 'psd') };
+    const sc = $('psd-scale').value, yv = L.iY(py), cv = (v) => sc === 'db' ? v : sc === 'log' ? v / 10 : Math.pow(10, v / 10);
+    let best = -1, bd = Infinity;
+    r.ys.forEach((y, c) => { const d = Math.abs(cv(y[k]) - yv); if (d < bd) { bd = d; best = c; } });
+    const nm = r.names[best];
+    return { html: `<b>${r.freqs[k].toFixed(2)} Hz</b><br>${esc(nm)} (${r.kinds[best]}): ${r.ys[best][k].toFixed(1)} dB`, text: `${nm} · ${r.freqs[k].toFixed(1)} Hz · ${r.ys[best][k].toFixed(1)} dB`,
+      anchor: { space: 'data', x: r.freqs[k], y: cv(r.ys[best][k]) }, onHover: () => bus.set('channel', nm, 'psd') };
   },
+  click(px, py, hit, f, e) { const nm = bus.get('channel'); if (!nm || !(e?.ctrlKey || e?.metaKey || e?.shiftKey)) return; const s = new Set(S.chSel); s.has(nm) ? s.delete(nm) : s.add(nm); setChannelSelection(s, 'psd'); },
   select(r) {
     if (!r?.x || !S.psd) return inspectSelection(null);
-    const p = S.psd; let sum = 0, n = 0, pk = -Infinity, pf = 0;
-    p.freqs.forEach((fq, k) => { if (fq >= r.x[0] && fq <= r.x[1]) { sum += p.mean[k]; n++; if (p.mean[k] > pk) { pk = p.mean[k]; pf = fq; } } });
-    inspectSelection(`band ${r.x[0].toFixed(1)}–${r.x[1].toFixed(1)} Hz<br>mean ${(sum / Math.max(n, 1)).toFixed(1)} dB · peak ${pk.toFixed(1)} dB at ${pf.toFixed(1)} Hz`);
+    const p = S.psd, use = p.names.map((n, i) => (!S.chSel.size || S.chSel.has(n)) ? i : -1).filter(i => i >= 0);
+    let sum = 0, n = 0, pk = -Infinity, pf = 0;
+    p.freqs.forEach((fq, k) => { if (fq >= r.x[0] && fq <= r.x[1]) { const m = use.reduce((a, i) => a + p.ys[i][k], 0) / use.length; sum += m; n++; if (m > pk) { pk = m; pf = fq; } } });
+    inspectSelection(`band ${r.x[0].toFixed(1)}–${r.x[1].toFixed(1)} Hz · ${use.length} channels<br>mean ${(sum / Math.max(n, 1)).toFixed(1)} dB · peak ${pk.toFixed(1)} dB at ${pf.toFixed(1)} Hz`);
   },
-  csv() { const p = S.psd; return csvRows(['freq_hz', 'mean_db', ...(p.names || p.ys.map((_, i) => 'ch' + i))], p.freqs.map((f, k) => [f, p.mean[k].toFixed(3), ...p.ys.map(y => y[k].toFixed(3))])); },
-  json() { return { type: S.psd.type, freqs: S.psd.freqs, mean_db: Array.from(S.psd.mean) }; },
+  csv() { const p = S.psd; return csvRows(['freq_hz', ...p.names.map((n, i) => `${n} (${p.kinds[i]})`)], p.freqs.map((f, k) => [f, ...p.ys.map(y => y[k].toFixed(3))])); },
+  json() { return { types: S.psd.types, freqs: S.psd.freqs, unit: 'dB re 1 unit²/Hz', channels: S.psd.names, selected: [...S.chSel] }; },
 });
-export async function runPsd(type = $('psd-type').value) {
+['psd-show', 'psd-scale'].forEach(id => $(id).addEventListener('change', () => { fPsd.view = { x: null, y: null }; fPsd.redraw(); }));
+export async function runPsd(types = msPsdTypes.value) {
   if (!S.info) return;
+  if (typeof types === 'string') types = [types];
+  if (!types.length) return toast('Choose at least one channel type for the PSD', true);
   const fmax = Math.min(S.info.sfreq / 2 - 1, 120);
-  const r = await job('PSD', () => eng.json('psd', [0.5, fmax, type]));
-  const nf = r.nf, ys = [], mean = new Float64Array(nf);
-  for (let c = 0; c < r.n_ch; c++) { const y = r.psd_db.slice(c * nf, (c + 1) * nf); ys.push(y); for (let k = 0; k < nf; k++) mean[k] += y[k] / r.n_ch; }
-  const names = S.info.channels.filter(c => c.kind === type && !c.bad).map(c => c.name);
-  S.psd = { freqs: r.freqs, ys, mean, type, names: names.length === ys.length ? names : null, label: S.filterDesc || 'raw' };
-  S.psdHist = (S.psdHist || []).filter(x => x.label !== S.psd.label || x.type !== type).concat([{ label: S.psd.label, type, freqs: r.freqs, mean }]).slice(-4);
-  record('psd', { type });
+  const out = { freqs: null, ys: [], names: [], kinds: [], types: [], label: S.filterDesc || 'raw' };
+  for (const type of types) {
+    const r = await job('PSD ' + type, () => eng.json('psd', [0.5, fmax, type]));
+    const nf = r.nf;
+    out.freqs = r.freqs; out.types.push(type);
+    for (let c = 0; c < r.n_ch; c++) { out.ys.push(r.psd_db.slice(c * nf, (c + 1) * nf)); out.names.push(r.names?.[c] ?? `${type}${c}`); out.kinds.push(type); }
+    const mean = new Float64Array(nf); for (let c = 0; c < r.n_ch; c++) for (let k = 0; k < nf; k++) mean[k] += r.psd_db[c * nf + k] / r.n_ch;
+    S.psdHist = (S.psdHist || []).filter(x => x.label !== out.label || x.type !== type).concat([{ label: out.label, type, freqs: r.freqs, mean }]).slice(-6);
+  }
+  S.psd = out; S.psd.type = types[0];
+  record('psd', { type: types[0], types });
   fPsd.view = { x: null, y: null }; fPsd.redraw(); fPsd2.redraw();
 }
 $('psd-run').onclick = async () => { const b = $('psd-run'); busy(b, true); try { await runPsd(); } catch (e) { } finally { busy(b, false); } };
@@ -286,10 +370,14 @@ export async function onRecordingLoaded(r, name) {
   $('drop-meg').classList.add('loaded');
   S.topo = JSON.parse(await eng.call('topo_layout'));
   const firstType = ['mag', 'grad', 'eeg', 'misc'].find(t => types[t]);
-  if (firstType && !types[$('raw-type').value]) $('raw-type').value = firstType;
+  const kinds = Object.keys(types).sort((a, b) => ['mag', 'grad', 'eeg', 'eog', 'ecg', 'emg', 'misc', 'stim'].indexOf(a) - ['mag', 'grad', 'eeg', 'eog', 'ecg', 'emg', 'misc', 'stim'].indexOf(b));
+  msTypes.setOptions(kinds.map(k => ({ value: k, label: `${k} (${types[k]})` })), false); if (firstType) msTypes.set([firstType], true);
+  msChans.setOptions(r.channels.map(c => ({ value: c.name, label: c.name + (c.bad ? ' (bad)' : ''), group: c.kind })), false);
+  S.chSel = new Set(); $('ch-sel-note').textContent = '';
+  layType.innerHTML = S.topo.map(t => `<option value="${t.kind}">${t.kind}</option>`).join('');
   if (!S.topo.find(t => t.kind === $('ev-type').value) && S.topo[0]) $('ev-type').value = S.topo[0].kind;
   const dataKinds = ['mag', 'grad', 'eeg'].filter(t => types[t]);
-  $('psd-type').innerHTML = dataKinds.length ? dataKinds.map(t => `<option>${t}</option>`).join('') : '<option value="">no MEG/EEG channels</option>';
+  msPsdTypes.setOptions(dataKinds.map(k => ({ value: k, label: k })), false); msPsdTypes.set(dataKinds, true);
   $('psd-run').disabled = !dataKinds.length;
   fRaw.view = { x: null, y: null }; S.raw.key = ''; S.raw.mm = null;
   renderEvents(r.events);
@@ -327,7 +415,7 @@ export async function runFilter(p) {
   $('f-out').textContent = `${r.desc} · ${r.taps} taps · ${fmtMs(r.ms)}`;
   record('filter', p);
   S.raw.key = ''; fRaw.redraw(); markDone('pre'); renderHistory();
-  if (S.psd) await runPsd(S.psd.type);
+  if (S.psd) await runPsd(S.psd.types);
 }
 $('f-run').onclick = async () => {
   const b = $('f-run'); busy(b, true);
@@ -478,8 +566,16 @@ const fButterfly = new Figure($('f-butterfly'), {
     const g = sm.gfp[evType()]?.map(v => v * E.u);
     const hi = E.names.indexOf(bus.get('channel'));
     f._E = E;
-    return P.lines(ctx, w, h, pal, { xs: ts, ys: E.ys, colors: [pal.trace], lw: 0.9, view: f.view, xlabel: 'time (s)', ylabel: `${evType()} (${E.unit})`, zero: true,
-      fill: g ? { y: g, color: 'rgba(250,70,22,0.30)', base: 0 } : null, hi: hi >= 0 ? hi : null, bands: [{ x0: sm.tmin, x1: 0, color: pal.mode === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.025)' }] });
+    // selected channels drawn on top in series colours, the rest stay as a pale butterfly
+    const selC = E.names.map((n, i) => S.chSel.has(n) ? i : -1).filter(i => i >= 0);
+    const order = selC.length ? E.ys.map((_, i) => i).filter(i => !S.chSel.has(E.names[i])).concat(selC) : null;
+    const ys = order ? order.map(i => E.ys[i]) : E.ys;
+    const colors = order ? order.map((i, k) => k < order.length - selC.length ? pal.trace : pal.series[(k - order.length + selC.length) % pal.series.length]) : [pal.trace];
+    const lws = order ? order.map((i, k) => k < order.length - selC.length ? 0.7 : 1.6) : null;
+    const legend = order && selC.length <= 8 ? order.map((i, k) => k < order.length - selC.length ? null : E.names[i]) : null;
+    const hiN = order ? order.indexOf(hi) : hi;
+    return P.lines(ctx, w, h, pal, { xs: ts, ys, colors, lws, legend, lw: 0.9, view: f.view, xlabel: 'time (s)', ylabel: `${evType()} (${E.unit})`, zero: true,
+      fill: g ? { y: g, color: 'rgba(250,70,22,0.30)', base: 0 } : null, hi: hiN >= 0 ? hiN : null, bands: [{ x0: sm.tmin, x1: 0, color: pal.mode === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.025)' }] });
   },
   hover(px, py, f) {
     const L = f.L, E = f._E; if (!L || !E || px < L.x) return null;
@@ -530,7 +626,7 @@ const fTopo = new Figure($('f-topo'), {
     loadTopo();
     const c = S.topoCur; if (!c) return null;
     f.host.querySelector('.fig-title small').textContent = `${S.evSummary[evCond()]?.name || ''} · ${(c.t * 1000).toFixed(0)} ms${bus.get('hoverTime') != null ? ' (hover)' : ''}`;
-    const L = P.topomap(ctx, w, h, pal, { grid: c.img, n: c.lay.grid, pos: c.lay.pos, names: c.lay.names, radius: c.lay.radius, unit: c.unit, hi: bus.get('channel') });
+    const L = P.topomap(ctx, w, h, pal, { grid: c.img, n: c.lay.grid, pos: c.lay.pos, names: c.lay.names, radius: c.lay.radius, unit: c.unit, hi: bus.get('channel'), sel: sensorSel(c.lay) });
     L.lay = c.lay; return L;
   },
   hover(px, py, f) {
@@ -538,7 +634,12 @@ const fTopo = new Figure($('f-topo'), {
     let best = -1, bd = 12; L.sens.forEach((s, i) => { const d = Math.hypot(s[0] - px, s[1] - py); if (d < bd) { bd = d; best = i; } });
     if (best < 0) return null;
     const names = String(L.lay.names[best]).split(/[ ,/]+/);
-    return { html: `<b>${esc(names.join(' · '))}</b>`, text: names[0], anchor: { space: 'px', x: L.sens[best][0], y: L.sens[best][1] }, onHover: () => bus.set('channel', names[0], 'topo') };
+    return { html: `<b>${esc(names.join(' · '))}</b><br><span class="dim">click to select</span>`, text: names[0], anchor: { space: 'px', x: L.sens[best][0], y: L.sens[best][1] }, best, onHover: () => bus.set('channel', names[0], 'topo') };
+  },
+  click(px, py, hit, f) {
+    if (hit?.best == null || !f.L) return;
+    const names = sensorNames(f.L.lay, [hit.best]), s = new Set(S.chSel), on = names.every(n => s.has(n));
+    names.forEach(n => on ? s.delete(n) : s.add(n)); setChannelSelection(s, 'topo');
   },
   csv() { const c = S.topoCur; if (!c) return null; const n = c.lay.grid, rows = []; for (let r = 0; r < n; r++) rows.push([...c.img.slice(r * n, (r + 1) * n)].map(v => isFinite(v) ? v.toPrecision(5) : '')); return csvRows([...Array(n).keys()].map(i => 'col' + i), rows); },
   json() { const c = S.topoCur; return c ? { time_s: c.t, unit: c.unit, grid_n: c.lay.grid, note: 'row 0 = posterior' } : null; },

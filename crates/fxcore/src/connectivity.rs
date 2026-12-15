@@ -806,7 +806,9 @@ pub fn label_operator(src_parcel: &[u32], n_labels: usize, normals: &[[f64; 3]],
     let mut op = Mat::zeros(n_labels, ns);
     let mut members: Vec<Vec<usize>> = vec![vec![]; n_labels];
     for (i, &p) in src_parcel.iter().enumerate() {
-        members[p as usize].push(i);
+        if (p as usize) < n_labels {
+            members[p as usize].push(i);
+        }
     }
     for (l, m) in members.iter().enumerate() {
         if m.is_empty() {

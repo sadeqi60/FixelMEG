@@ -22,4 +22,5 @@ pub mod topomap;
 pub mod mat;
 pub mod dicom;
 pub mod ggseg;
+pub mod atlas;
 pub mod session;

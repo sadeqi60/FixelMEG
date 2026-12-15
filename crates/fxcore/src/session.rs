@@ -85,6 +85,101 @@ pub struct Session {
     pub dicom: Option<crate::dicom::DicomSet>,
     pub native_affine: Option<[[f64; 4]; 4]>,
     pub ggseg_cache: Vec<(usize, Value)>,
+    /// brainchop label names / colours (index = label value)
+    pub seg_names: Vec<String>,
+    pub seg_colors: Vec<[u8; 3]>,
+    /// subject-space label volume of each atlas (label index + 1), cropped
+    pub atlas_vols: Vec<Option<CropVol>>,
+    pub mni: Option<crate::atlas::MniReg>,
+    /// the inverse operator includes the volume (subcortical/cerebellar) sources
+    pub inv_mixed: bool,
+}
+
+/// A cropped u16 volume in conformed space.
+#[derive(Clone, Default)]
+pub struct CropVol {
+    pub lo: [usize; 3],
+    pub dims: [usize; 3],
+    pub data: Vec<u16>,
+}
+impl CropVol {
+    pub fn from_full(v: &[u16]) -> CropVol {
+        let d = crate::mri::D;
+        let (mut lo, mut hi) = ([d; 3], [0usize; 3]);
+        for (i, &x) in v.iter().enumerate() {
+            if x != 0 {
+                let p = [i % d, (i / d) % d, i / (d * d)];
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+        }
+        if lo[0] > hi[0] {
+            return CropVol::default();
+        }
+        let dims = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1];
+        let mut data = vec![0u16; dims[0] * dims[1] * dims[2]];
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                let s0 = (lo[0]) + d * ((y + lo[1]) + d * (z + lo[2]));
+                let o0 = dims[0] * (y + dims[1] * z);
+                data[o0..o0 + dims[0]].copy_from_slice(&v[s0..s0 + dims[0]]);
+            }
+        }
+        CropVol { lo, dims, data }
+    }
+    pub fn full(&self) -> Vec<u16> {
+        let d = crate::mri::D;
+        let mut v = vec![0u16; crate::mri::NV];
+        for z in 0..self.dims[2] {
+            for y in 0..self.dims[1] {
+                let s0 = self.lo[0] + d * ((y + self.lo[1]) + d * (z + self.lo[2]));
+                let o0 = self.dims[0] * (y + self.dims[1] * z);
+                v[s0..s0 + self.dims[0]].copy_from_slice(&self.data[o0..o0 + self.dims[0]]);
+            }
+        }
+        v
+    }
+    pub fn remap(&mut self, m: &[u32]) {
+        for x in self.data.iter_mut() {
+            if *x != 0 {
+                let n = m[*x as usize - 1];
+                *x = if n == anatomy::NONE { 0 } else { n as u16 + 1 };
+            }
+        }
+    }
+}
+
+/// Request for region / source power spectra.
+#[derive(Deserialize, Clone)]
+#[serde(default)]
+pub struct SpectrumRequest {
+    pub atlas: usize,
+    /// "raw" (continuous), "epochs" or "auto"
+    pub source: String,
+    pub condition: Option<usize>,
+    pub tmin: f64,
+    pub tmax: f64,
+    pub fmin: f64,
+    pub fmax: f64,
+    /// Welch segment length (s)
+    pub seg_len: f64,
+    pub inverse: String,
+    pub snr: f64,
+    pub flip: bool,
+    /// include volume sources in the inverse (auto-enabled for deep atlases)
+    pub mixed: bool,
+    /// band for source power maps
+    pub band: (f64, f64),
+    /// normalization band for relative power
+    pub total: (f64, f64),
+}
+impl Default for SpectrumRequest {
+    fn default() -> Self {
+        SpectrumRequest { atlas: 0, source: "auto".into(), condition: None, tmin: 0.0, tmax: 300.0, fmin: 1.0, fmax: 45.0, seg_len: 2.0, inverse: "dSPM".into(), snr: 1.0,
+            flip: true, mixed: false, band: (8.0, 13.0), total: (1.0, 45.0) }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -125,10 +220,12 @@ pub struct InverseRequest {
     pub pick_ori: String,
     pub condition: usize,
     pub lcmv_reg: f64,
+    /// mixed source space: add the subcortical / cerebellar volume sources
+    pub mixed: bool,
 }
 impl Default for InverseRequest {
     fn default() -> Self {
-        InverseRequest { method: "dSPM".into(), snr: 3.0, loose: 0.2, depth: Some(0.8), pick_ori: "norm".into(), condition: 0, lcmv_reg: 0.05 }
+        InverseRequest { method: "dSPM".into(), snr: 3.0, loose: 0.2, depth: Some(0.8), pick_ori: "norm".into(), condition: 0, lcmv_reg: 0.05, mixed: false }
     }
 }
 
@@ -152,6 +249,7 @@ pub struct ConnRequest {
     pub sliding_win: Option<f64>,
     pub sliding_step: f64,
     pub flip: bool,
+    pub mixed: bool,
 }
 impl Default for ConnRequest {
     fn default() -> Self {
@@ -172,6 +270,7 @@ impl Default for ConnRequest {
             sliding_win: None,
             sliding_step: 1.0,
             flip: true,
+            mixed: false,
         }
     }
 }
@@ -723,6 +822,7 @@ impl Session {
         self.native_affine = Some(vol.affine);
         self.conformed = Some(c);
         self.labels = None;
+        self.mni = None;
         self.anat = None;
         self.atlases.clear();
         self.ggseg_cache.clear();
@@ -743,6 +843,7 @@ impl Session {
         let mut lab = crate::meshnet::infer(&net, &c.data, progress);
         crate::cleanup::class_cleanup(&mut lab);
         self.labels = Some(lab);
+        self.mni = None;
         Ok(json!({"ms": now_ms() - t0, "device": "cpu"}))
     }
 
@@ -754,6 +855,7 @@ impl Session {
             crate::cleanup::class_cleanup(&mut lab);
         }
         self.labels = Some(lab);
+        self.mni = None;
         Ok(())
     }
 
@@ -764,55 +866,201 @@ impl Session {
                 return; // not a DK (104-class) colormap
             }
             self.dk_colors = (1..=68).map(|i| [r[i].as_u64().unwrap_or(128) as u8, g[i].as_u64().unwrap_or(128) as u8, b[i].as_u64().unwrap_or(128) as u8]).collect();
+            self.seg_colors = (0..r.len()).map(|i| [r[i].as_u64().unwrap_or(128) as u8, g[i].as_u64().unwrap_or(128) as u8, b[i].as_u64().unwrap_or(128) as u8]).collect();
+            self.seg_names = cm["labels"].as_array().map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
         }
     }
 
     pub fn build_anatomy(&mut self, spacing: f64, progress: &dyn Fn(&str, f64)) -> Res<Value> {
+        self.build_anatomy_with(&json!({"spacing": spacing}), progress)
+    }
+
+    /// Anatomy with options: {spacing, vol_spacing (0 = cortex only), mesh_mm (display mesh
+    /// resolution: 1.2 standard, 0.8 high, 0 full), deep_meshes}.
+    pub fn build_anatomy_with(&mut self, o: &Value, progress: &dyn Fn(&str, f64)) -> Res<Value> {
         let t0 = now_ms();
         let c = self.conformed.as_ref().ok_or("no MRI")?;
         let lab = self.labels.as_ref().ok_or("run segmentation first")?;
-        let p = anatomy::AnatomyParams { spacing_mm: spacing, ..Default::default() };
+        let d = anatomy::AnatomyParams::default();
+        let p = anatomy::AnatomyParams {
+            spacing_mm: o["spacing"].as_f64().unwrap_or(d.spacing_mm),
+            vol_spacing_mm: o["vol_spacing"].as_f64().unwrap_or(d.vol_spacing_mm),
+            display_decim_mm: o["mesh_mm"].as_f64().unwrap_or(d.display_decim_mm),
+            deep_meshes: o["deep_meshes"].as_bool().unwrap_or(true),
+            ..d
+        };
         let an = anatomy::build(&c.data, lab, &p, progress);
+        let deep = anatomy::deep_parcellation(&an.src, &self.seg_names, &self.seg_colors);
+        let dk = anatomy::dk_parcellation(&an.src, &self.dk_colors);
         self.atlases = vec![
-            anatomy::dk_parcellation(&an.src, &self.dk_colors),
+            dk.clone(),
             anatomy::lobe_parcellation(&an.src),
             anatomy::subdivided_parcellation(&an.src, 114),
             anatomy::subdivided_parcellation(&an.src, 219),
             anatomy::subdivided_parcellation(&an.src, 448),
         ];
-        let out = json!({"ms": now_ms() - t0, "n_src": an.src.rr.len(), "head_v": an.head.rr.len(), "pial_v": [an.pial[0].rr.len(), an.pial[1].rr.len()],
-            "skull_v": an.inner_skull.rr.len(), "atlases": self.atlases.iter().map(|a| json!({"name": a.name, "n": a.labels.len()})).collect::<Vec<_>>(),
+        // subject label volumes for display: DK and deep structures from brainchop
+        let dkv: Vec<u16> = lab.iter().map(|&l| if (1..=68).contains(&l) { l as u16 } else { 0 }).collect();
+        self.atlas_vols = vec![Some(CropVol::from_full(&dkv)), None, None, None, None];
+        if an.src.vol_label.len() > 0 {
+            let set: Vec<u8> = anatomy::DEEP_LABELS.iter().cloned().filter(|l| !(95..=96).contains(l)).collect();
+            let names_in: Vec<String> = set.iter().map(|&l| self.seg_names.get(l as usize).cloned().unwrap_or_default().replace('*', "")).collect();
+            let dv: Vec<u16> = lab
+                .iter()
+                .map(|&l| {
+                    let l = if l == 95 || l == 96 { l + 2 } else { l };
+                    match set.iter().position(|&x| x == l) {
+                        Some(i) => deep.labels.iter().position(|n| *n == names_in[i]).map(|k| k as u16 + 1).unwrap_or(0),
+                        None => 0,
+                    }
+                })
+                .collect();
+            let comb = anatomy::combine(&dk, &deep, an.src.n_surf);
+            self.atlases.push(deep);
+            self.atlas_vols.push(Some(CropVol::from_full(&dv)));
+            self.atlases.push(comb);
+            self.atlas_vols.push(None);
+        }
+        let out = json!({"ms": now_ms() - t0, "n_src": an.src.rr.len(), "n_surf": an.src.n_surf, "n_vol": an.src.vol_label.len(), "head_v": an.head.rr.len(),
+            "pial_v": [an.pial[0].rr.len(), an.pial[1].rr.len()], "skull_v": an.inner_skull.rr.len(),
+            "deep_meshes": an.deep.iter().map(|(l, s)| json!({"label": l, "name": self.seg_names.get(*l as usize).cloned().unwrap_or_default().replace('*', ""),
+                "color": self.seg_colors.get(*l as usize).cloned().unwrap_or([200, 200, 200]), "n_vertices": s.rr.len()})).collect::<Vec<_>>(),
+            "atlases": self.atlases.iter().map(|a| self.atlas_brief(a)).collect::<Vec<_>>(),
             "timings": an.timings});
         self.anat = Some(an);
         self.gain = None;
         self.inv = None;
+        self.ggseg_cache.clear();
         Ok(out)
+    }
+
+    fn atlas_brief(&self, a: &Parcellation) -> Value {
+        json!({"name": a.name, "n": a.labels.len(), "kind": a.kind, "id": a.id})
+    }
+
+    /// Register the subject to MNI152 (lazily; cached).
+    pub fn mni_registration(&mut self) -> Res<Value> {
+        if self.mni.is_none() {
+            let lab = self.labels.as_ref().ok_or("run segmentation first")?;
+            self.mni = Some(crate::atlas::register(lab)?);
+        }
+        Ok(serde_json::to_value(self.mni.as_ref().unwrap()).unwrap_or(Value::Null))
+    }
+
+    /// Load an MNI atlas (label NIfTI + metadata JSON from web/atlases/index.json), sample it
+    /// into the subject and add it to the atlas list. Returns {index, ...}.
+    pub fn load_mni_atlas(&mut self, buf: &[u8], meta_json: &str) -> Res<Value> {
+        let t0 = now_ms();
+        let meta: crate::atlas::AtlasMeta = serde_json::from_str(meta_json).map_err(|e| e.to_string())?;
+        if let Some(i) = self.atlases.iter().position(|a| a.id == meta.id) {
+            return Ok(json!({"index": i, "cached": true, "atlas": self.atlas_brief(&self.atlases[i])}));
+        }
+        let reg_info = self.mni_registration()?;
+        let at = crate::atlas::MniAtlas::load(buf, meta)?;
+        let lab = self.labels.as_ref().ok_or("run segmentation first")?;
+        let an = self.anat.as_ref().ok_or("build the anatomy first")?;
+        let reg = self.mni.as_ref().unwrap();
+        let t1 = now_ms();
+        let vol = crate::atlas::subject_volume(&at, reg, lab);
+        let t2 = now_ms();
+        let p = crate::atlas::parcellate(&at.meta, &vol, lab, &an.src, [(&an.pial[0].rr, &an.pial[0].nn), (&an.pial[1].rr, &an.pial[1].nn)]);
+        if p.counts().iter().all(|&c| c == 0) {
+            return Err(if p.kind == "cortical" { "no source falls in this atlas".into() } else { "no volume sources in these structures: rebuild the anatomy with deep sources".into() });
+        }
+        let (p, remap) = p.drop_empty_remap();
+        let mut cv = CropVol::from_full(&vol);
+        cv.remap(&remap);
+        let i = self.atlases.len();
+        let brief = self.atlas_brief(&p);
+        self.atlases.push(p);
+        self.atlas_vols.push(Some(cv));
+        Ok(json!({"index": i, "atlas": brief, "registration": reg_info, "ms": {"register_sample": t2 - t1, "total": now_ms() - t0}}))
+    }
+
+    /// New atlas = cortical atlas `a` + deep / cerebellar atlas `b`.
+    pub fn combine_atlases(&mut self, a: usize, b: usize) -> Res<Value> {
+        let an = self.anat.as_ref().ok_or("no anatomy")?;
+        let (pa, pb) = (self.atlases.get(a).ok_or("no atlas")?, self.atlases.get(b).ok_or("no atlas")?);
+        let id = format!("{}+{}", pa.id, pb.id);
+        if let Some(i) = self.atlases.iter().position(|x| x.id == id) {
+            return Ok(json!({"index": i, "atlas": self.atlas_brief(&self.atlases[i])}));
+        }
+        let mut pa = pa.clone();
+        if pa.vert_parcel.is_none() {
+            pa.vert_parcel = Some([self.atlas_vertex_parcels(a, 0)?, self.atlas_vertex_parcels(a, 1)?]);
+        }
+        let c = anatomy::combine(&pa, pb, an.src.n_surf);
+        let i = self.atlases.len();
+        let brief = self.atlas_brief(&c);
+        self.atlases.push(c);
+        self.atlas_vols.push(None);
+        Ok(json!({"index": i, "atlas": brief}))
+    }
+
+    /// Subject-space label volume of atlas i (label index + 1, 0 = none), 256^3.
+    pub fn atlas_volume(&self, i: usize) -> Res<Vec<u16>> {
+        match self.atlas_vols.get(i) {
+            Some(Some(v)) => Ok(v.full()),
+            _ => Err("this atlas has no volume representation".into()),
+        }
+    }
+
+    /// Volume sources for display: positions (mm) and brainchop labels.
+    pub fn vol_sources(&self) -> Res<Value> {
+        let an = self.anat.as_ref().ok_or("no anatomy")?;
+        let s = &an.src;
+        let rr: Vec<f32> = s.rr[s.n_surf..].iter().flat_map(|r| [(r[0] * 1e3) as f32, (r[1] * 1e3) as f32, (r[2] * 1e3) as f32]).collect();
+        Ok(json!({"n_surf": s.n_surf, "rr": rr, "label": s.vol_label}))
     }
 
     pub fn surface(&self, name: &str) -> Res<&Surface> {
         let an = self.anat.as_ref().ok_or("no anatomy")?;
         Ok(match name {
             "head" => &an.head,
+            "head-hd" => &an.head_display,
             "skull" => &an.inner_skull,
             "lh" => &an.pial[0],
             "rh" => &an.pial[1],
+            "lh-white" => &an.white[0],
+            "rh-white" => &an.white[1],
+            n if n.starts_with("deep") => {
+                let l: u8 = n[4..].parse().map_err(|_| "bad deep surface")?;
+                return an.deep.iter().find(|(x, _)| *x == l).map(|(_, s)| s).ok_or_else(|| "no such structure".to_string());
+            }
             _ => return Err("unknown surface".into()),
         })
     }
 
     pub fn atlas_json(&self, i: usize) -> Res<Value> {
         let a = self.atlases.get(i).ok_or("no atlas")?;
-        let cent = anatomy::parcel_centroids(&self.anat.as_ref().unwrap().src, a);
-        Ok(json!({"name": a.name, "labels": a.labels, "colors": a.colors, "hemi": a.hemi, "centroids": cent}))
+        let an = self.anat.as_ref().ok_or("no anatomy")?;
+        let cent = anatomy::parcel_centroids(&an.src, a);
+        let counts = a.counts();
+        let n_surf = an.src.n_surf;
+        let vol: Vec<bool> = {
+            let mut v = vec![false; a.labels.len()];
+            for (i, &p) in a.src_parcel.iter().enumerate() {
+                if p != anatomy::NONE && i >= n_surf {
+                    v[p as usize] = true;
+                }
+            }
+            v
+        };
+        Ok(json!({"name": a.name, "id": a.id, "kind": a.kind, "labels": a.labels, "colors": a.colors, "hemi": a.hemi, "centroids": cent, "counts": counts,
+            "volume": vol, "citation": a.citation, "n_surf": n_surf,
+            "vol_parcel": a.src_parcel.get(n_surf..).unwrap_or(&[]).iter().map(|&p| if p == anatomy::NONE { -1i64 } else { p as i64 }).collect::<Vec<_>>(), "has_volume_map": matches!(self.atlas_vols.get(i), Some(Some(_)))}))
     }
 
     /// Per pial vertex parcel index for atlas i, hemisphere h.
     pub fn atlas_vertex_parcels(&self, i: usize, h: usize) -> Res<Vec<u32>> {
         let a = self.atlases.get(i).ok_or("no atlas")?;
         let an = self.anat.as_ref().ok_or("no anatomy")?;
-        Ok(if i == 0 {
+        if let Some(vp) = &a.vert_parcel {
+            return Ok(vp[h].clone());
+        }
+        Ok(if a.id == "dk" {
             an.pial_dk[h].iter().map(|&d| d as u32).collect()
-        } else if i == 1 {
+        } else if a.id == "lobes" {
             an.pial_dk[h].iter().map(|&d| { let hh = d as usize / anatomy::N_DK; (hh * anatomy::LOBE_NAMES.len() + anatomy::DK_LOBE[d as usize % anatomy::N_DK] as usize) as u32 }).collect()
         } else {
             an.pial_to_src[h].iter().map(|&s| a.src_parcel[s as usize]).collect()
@@ -830,6 +1078,9 @@ impl Session {
         }
         let t0 = now_ms();
         let n = self.atlases.get(i).ok_or("no atlas")?.labels.len();
+        if !matches!(self.atlases[i].kind.as_str(), "cortical" | "whole-brain") {
+            return Ok(json!({"atlas": i, "views": [], "ms": 0}));
+        }
         let vl = [self.atlas_vertex_parcels(i, 0)?, self.atlas_vertex_parcels(i, 1)?];
         let an = self.anat.as_ref().ok_or("no anatomy")?;
         let views = crate::ggseg::build([(&an.pial[0].rr, &an.pial[0].tris), (&an.pial[1].rr, &an.pial[1].tris)], [&vl[0], &vl[1]], n, 2.0);
@@ -949,17 +1200,28 @@ impl Session {
         Ok(json!({"ms": now_ms() - t0, "bem_ms": t2 - t1, "field_ms": t3 - t2, "n_src": an.src.rr.len(), "n_chan": self.meg_picks.len(), "bem_vertices": an.inner_skull.rr.len()}))
     }
 
-    fn ensure_inverse(&mut self, loose: f64, depth: Option<f64>) -> Res<f64> {
+    fn ensure_inverse(&mut self, loose: f64, depth: Option<f64>, mixed: bool) -> Res<f64> {
         let t0 = now_ms();
-        if self.inv.as_ref().map_or(false, |i| (i.loose - loose).abs() < 1e-9) {
+        let mixed = mixed && self.anat.as_ref().map_or(false, |a| a.src.rr.len() > a.src.n_surf);
+        if self.inv.as_ref().map_or(false, |i| (i.loose - loose).abs() < 1e-9) && self.inv_mixed == mixed {
             return Ok(0.0);
         }
         if self.gain.is_none() {
             self.forward()?;
         }
         let info = self.info()?;
-        let gain = self.gain.as_ref().unwrap();
         let an = self.anat.as_ref().unwrap();
+        let n_surf = an.src.n_surf;
+        let full = self.gain.as_ref().unwrap();
+        // cortical-only operator: the first 3 * n_surf gain columns
+        let sub;
+        let gain = if mixed || full.cols == 3 * n_surf {
+            full
+        } else {
+            let cols: Vec<usize> = (0..3 * n_surf).collect();
+            sub = full.select(&(0..full.rows).collect::<Vec<_>>(), &cols);
+            &sub
+        };
         let names: Vec<String> = self.meg_picks.iter().map(|&c| info.chs[c].name.clone()).collect();
         let noise = match &self.noise_cov {
             Some(c) => c.clone(),
@@ -974,8 +1236,9 @@ impl Session {
         let grads: Vec<usize> = (0..n).filter(|&i| info.chs[self.meg_picks[i]].is_grad()).collect();
         let depth_chs = if grads.is_empty() { (0..n).collect() } else { grads };
         let params = InverseParams { loose, depth, ..Default::default() };
-        let inv = inverse::make_inverse_operator(gain, Some(&an.src.nn), &pc, &proj, &depth_chs, &params);
+        let inv = inverse::make_inverse_operator(gain, Some(&an.src.nn[..n_surf]), &pc, &proj, &depth_chs, &params);
         self.inv = Some(inv);
+        self.inv_mixed = mixed;
         Ok(now_ms() - t0)
     }
 
@@ -989,7 +1252,7 @@ impl Session {
 
     pub fn inverse(&mut self, req: &InverseRequest) -> Res<Value> {
         let t0 = now_ms();
-        let inv_ms = self.ensure_inverse(req.loose, req.depth)?;
+        let inv_ms = self.ensure_inverse(req.loose, req.depth, req.mixed)?;
         let ev = self.evokeds.get(req.condition).ok_or("make epochs/evoked first")?;
         let d = self.meg_rows(&ev.data, ev.nt);
         let lambda2 = 1.0 / (req.snr * req.snr);
@@ -1019,7 +1282,8 @@ impl Session {
             (k.apply(&d, ev.nt), req.pick_ori == "normal")
         };
         let t2 = now_ms();
-        let ns = self.anat.as_ref().unwrap().src.rr.len();
+        let ns = stc.len() / ev.nt;
+        let n_surf = self.anat.as_ref().unwrap().src.n_surf;
         // peak
         let (mut pk, mut pt, mut pv) = (0, 0, 0f32);
         for s in 0..ns {
@@ -1035,15 +1299,18 @@ impl Session {
         let tstep = 1.0 / self.sfreq;
         let out = json!({"ms": now_ms() - t0, "make_inverse_ms": inv_ms, "apply_ms": t2 - t1, "n_src": ns, "nt": ev.nt, "tmin": ev.tmin, "tstep": tstep,
             "peak": {"src": pk, "t": ev.tmin + pt as f64 * tstep, "value": pv, "pos": scale(self.anat.as_ref().unwrap().src.rr[pk], 1e3),
-                      "label": self.atlases.first().map(|a| a.labels[a.src_parcel[pk] as usize].clone())}, "signed": signed});
+                      "label": self.atlases.iter().find(|a| a.src_parcel[pk] != anatomy::NONE).map(|a| a.labels[a.src_parcel[pk] as usize].clone())},
+            "signed": signed, "mixed": self.inv_mixed, "n_surf": n_surf});
         self.stc = Some(Stc { data: stc, n_src: ns, nt: ev.nt, tmin: ev.tmin, tstep, signed, method: req.method.clone(), cond: ev.name.clone() });
         Ok(out)
     }
 
     fn lcmv_filters(&self, reg: f64, cond: usize) -> Res<Mat> {
         let info = self.info()?;
-        let gain = self.gain.as_ref().ok_or("no forward")?;
+        let full = self.gain.as_ref().ok_or("no forward")?;
         let an = self.anat.as_ref().unwrap();
+        let n_src = if self.inv_mixed { an.src.rr.len() } else { an.src.n_surf };
+        let gain = &full.select(&(0..full.rows).collect::<Vec<_>>(), &(0..3 * n_src).collect::<Vec<_>>());
         let (_, ep) = self.epochs.get(cond).ok_or("no epochs")?;
         let picks = &self.meg_picks;
         let segs: Vec<Vec<f32>> = ep.segments(0.0, ep.tmin + (ep.n_times - 1) as f64 / ep.sfreq).iter().map(|s| {
@@ -1069,7 +1336,7 @@ impl Session {
         let pc = cov::prepare_noise_cov(&noise.data, &proj, &[(0..n).collect()], &[rank]);
         let w = cov::whitener(&pc);
         let wp = w.matmul(&proj);
-        Ok(inverse::lcmv(gain, &dc.data, &wp, Some(&an.src.nn), reg))
+        Ok(inverse::lcmv(gain, &dc.data, &wp, Some(&an.src.nn[..n_src]), reg))
     }
 
     pub fn stc_data(&self) -> Res<&[f32]> {
@@ -1083,7 +1350,10 @@ impl Session {
         let nl = a.labels.len();
         let mut out = vec![0f32; nl * s.nt];
         let mut cnt = vec![0f32; nl];
-        for (i, &p) in a.src_parcel.iter().enumerate() {
+        for (i, &p) in a.src_parcel.iter().enumerate().take(s.n_src) {
+            if p == anatomy::NONE {
+                continue;
+            }
             cnt[p as usize] += 1.0;
             for t in 0..s.nt {
                 out[p as usize * s.nt + t] += s.data[i * s.nt + t];
@@ -1101,18 +1371,22 @@ impl Session {
     pub fn connectivity(&mut self, req: &ConnRequest) -> Res<Value> {
         let t0 = now_ms();
         let method = ConnMethod::parse(&req.method).ok_or("unknown connectivity method")?;
-        self.ensure_inverse(0.2, Some(0.8))?;
-        let t_inv = now_ms();
         let a = self.atlases.get(req.atlas).ok_or("no atlas")?.clone();
-        let an = self.anat.as_ref().unwrap();
+        let n_surf = self.anat.as_ref().ok_or("no anatomy")?.src.n_surf;
+        let mixed = req.mixed || a.has_volume(n_surf);
+        self.ensure_inverse(0.2, Some(0.8), mixed)?;
+        let t_inv = now_ms();
         let nl = a.labels.len();
-        let inv = self.inv.as_ref().unwrap();
-        let lambda2 = 1.0 / (req.snr * req.snr);
-        let k = inv.kernel(lambda2, Method::parse(&req.inverse), PickOri::Normal);
-        let ks = k.signed_matrix(); // n_src x n_meg
-        let lop = conn::label_operator(&a.src_parcel, nl, &an.src.nn, req.flip);
-        let lk = lop.matmul(&ks); // n_labels x n_meg
         let nmeg = self.meg_picks.len();
+        let lk = if a.has_volume(n_surf) {
+            let sp = SpectrumRequest { atlas: req.atlas, source: req.source.clone(), condition: req.condition, tmin: req.tmin, tmax: req.tmax, fmin: req.fmin, fmax: req.fmax,
+                seg_len: req.seg_len, inverse: req.inverse.clone(), snr: req.snr, flip: req.flip, mixed: true, ..Default::default() };
+            let (segs, _, _) = self.sensor_segments(&sp)?;
+            let c = sensor_cov(&segs, nmeg);
+            self.label_kernel(&a, &req.inverse, req.snr, req.flip, Some(&c))?
+        } else {
+            self.label_kernel(&a, &req.inverse, req.snr, req.flip, None)?
+        };
         let apply = |x: &[f32], nt: usize| -> Vec<f32> {
             let mut out = vec![0f32; nl * nt];
             out.par_chunks_mut(nt).enumerate().for_each(|(l, row)| {
@@ -1224,6 +1498,265 @@ impl Session {
         self.last_conn = Some((m, req.atlas));
         Ok(out)
     }
+
+    // ------------------------------------------------------ spectra
+    /// MEG sensor data for spectral analyses: continuous data (low-passed and decimated,
+    /// cut in `seg_len` segments) or epochs. Returns (segments [n_meg x nt], nt, sfreq).
+    pub fn sensor_segments(&self, req: &SpectrumRequest) -> Res<(Vec<Vec<f32>>, usize, f64)> {
+        let nmeg = self.meg_picks.len();
+        if nmeg == 0 {
+            return Err("no MEG channels".into());
+        }
+        let use_epochs = match req.source.as_str() {
+            "epochs" => true,
+            "raw" => false,
+            _ => !self.epochs.is_empty(),
+        };
+        if use_epochs {
+            let sel: Vec<&preproc::Epochs> = match req.condition {
+                Some(c) => vec![&self.epochs.get(c).ok_or("no such condition")?.1],
+                None => self.epochs.iter().map(|(_, e)| e).collect(),
+            };
+            let first = sel.first().ok_or("no epochs: make epochs or use continuous data")?;
+            let nt = first.n_times;
+            let segs: Vec<Vec<f32>> = sel.iter().flat_map(|e| e.data.iter()).map(|ep| self.meg_rows(ep, nt)).collect();
+            return Ok((segs, nt, self.sfreq));
+        }
+        let s0 = ((req.tmin.max(0.0) * self.sfreq) as usize).min(self.n_times);
+        let s1 = ((req.tmax * self.sfreq) as usize).min(self.n_times);
+        if s1 <= s0 + 16 {
+            return Err("empty time span".into());
+        }
+        let n = s1 - s0;
+        let mut x = Vec::with_capacity(nmeg * n);
+        for &c in &self.meg_picks {
+            x.extend_from_slice(&self.data[c * self.n_times + s0..c * self.n_times + s1]);
+        }
+        // same decimation for every spectral view of one request (PSD range, band and total band)
+        let target = (req.fmax.max(req.band.1).max(req.total.1) * 4.0).max(100.0);
+        let dec = ((self.sfreq / target).floor() as usize).max(1);
+        if dec > 1 {
+            if let Some(f) = signal::design_filter(self.sfreq, None, Some(self.sfreq / dec as f64 / 2.5)) {
+                signal::apply_fir_zero_phase(&mut x, n, &f);
+            }
+        }
+        let nd = n / dec;
+        let sfreq = self.sfreq / dec as f64;
+        let seg = ((req.seg_len * sfreq) as usize).clamp(16, nd);
+        let nseg = nd / seg;
+        let segs: Vec<Vec<f32>> = (0..nseg)
+            .map(|k| {
+                let mut out = Vec::with_capacity(nmeg * seg);
+                for c in 0..nmeg {
+                    for t in 0..seg {
+                        out.push(x[c * n + (k * seg + t) * dec]);
+                    }
+                }
+                out
+            })
+            .collect();
+        Ok((segs, seg, sfreq))
+    }
+
+    /// Linear operator label time course = row . sensor data (n_labels x n_meg).
+    /// Cortical labels: mean of the signed normal-component source time courses (with
+    /// MNE's sign flip). Volume labels (free orientation): first principal component
+    /// of the label's source components under the data covariance `cov` (PCA-flip).
+    pub fn label_kernel(&self, a: &Parcellation, inverse: &str, snr: f64, flip: bool, cov: Option<&Mat>) -> Res<Mat> {
+        let an = self.anat.as_ref().ok_or("no anatomy")?;
+        let inv = self.inv.as_ref().ok_or("no inverse operator")?;
+        let k = inv.kernel(1.0 / (snr * snr), Method::parse(inverse), PickOri::Normal);
+        let n_surf = an.src.n_surf.min(inv.n_src);
+        let nl = a.labels.len();
+        let sp: Vec<u32> = a.src_parcel[..n_surf].to_vec();
+        let lop = conn::label_operator(&sp, nl, &an.src.nn[..n_surf], flip);
+        let ks = k.signed_matrix();
+        let mut lk = lop.matmul(&ks);
+        if inv.n_src > n_surf {
+            let mut members: Vec<Vec<usize>> = vec![vec![]; nl];
+            for i in n_surf..inv.n_src {
+                let p = a.src_parcel[i];
+                if p != anatomy::NONE {
+                    members[p as usize].push(i);
+                }
+            }
+            let nmeg = ks.cols;
+            let rows: Vec<(usize, Vec<f64>)> = members
+                .par_iter()
+                .enumerate()
+                .filter(|(_, m)| !m.is_empty())
+                .map(|(l, m)| {
+                    let r: Vec<Vec<f64>> = m.iter().flat_map(|&s| k.source_rows(s)).collect();
+                    let q = r.len();
+                    // power iteration for the leading eigenvector of R C R^T
+                    let mut u = vec![1.0 / (q as f64).sqrt(); q];
+                    let mut lam = 0.0;
+                    for _ in 0..300 {
+                        let mut v = vec![0.0; nmeg];
+                        for (j, rj) in r.iter().enumerate() {
+                            for c in 0..nmeg {
+                                v[c] += u[j] * rj[c];
+                            }
+                        }
+                        let z: Vec<f64> = match cov {
+                            Some(cm) => (0..nmeg).map(|i| crate::linalg::dot(cm.row(i), &v)).collect(),
+                            None => v,
+                        };
+                        let mut u2: Vec<f64> = r.iter().map(|rj| crate::linalg::dot(rj, &z)).collect();
+                        let nrm = u2.iter().map(|x| x * x).sum::<f64>().sqrt();
+                        if nrm <= 0.0 {
+                            break;
+                        }
+                        u2.iter_mut().for_each(|x| *x /= nrm);
+                        let d: f64 = u2.iter().zip(&u).map(|(a, b)| (a - b).abs()).sum();
+                        u = u2;
+                        let done = (nrm - lam).abs() <= 1e-12 * nrm || d < 1e-10;
+                        lam = nrm;
+                        if done {
+                            break;
+                        }
+                    }
+                    // deterministic sign: the largest weight is positive
+                    let imax = (0..q).max_by(|&a, &b| u[a].abs().partial_cmp(&u[b].abs()).unwrap()).unwrap_or(0);
+                    let sg = if u[imax] < 0.0 { -1.0 } else { 1.0 };
+                    let sc = sg / (m.len() as f64).sqrt();
+                    let mut w = vec![0.0; nmeg];
+                    for (j, rj) in r.iter().enumerate() {
+                        for c in 0..nmeg {
+                            w[c] += sc * u[j] * rj[c];
+                        }
+                    }
+                    (l, w)
+                })
+                .collect();
+            for (l, w) in rows {
+                lk.row_mut(l).copy_from_slice(&w);
+            }
+        }
+        Ok(lk)
+    }
+
+    /// Welch power spectra of atlas regions (label time courses through the inverse operator).
+    pub fn region_psd(&mut self, req: &SpectrumRequest) -> Res<Value> {
+        let t0 = now_ms();
+        let a = self.atlases.get(req.atlas).ok_or("no atlas")?.clone();
+        let n_surf = self.anat.as_ref().ok_or("build the anatomy first")?.src.n_surf;
+        let vol = a.has_volume(n_surf);
+        self.ensure_inverse(0.2, Some(0.8), req.mixed || vol)?;
+        let t_inv = now_ms();
+        let (segs, nt, sfreq) = self.sensor_segments(req)?;
+        let nmeg = self.meg_picks.len();
+        let cov = if vol { Some(sensor_cov(&segs, nmeg)) } else { None };
+        let lk = self.label_kernel(&a, &req.inverse, req.snr, req.flip, cov.as_ref())?;
+        let nl = a.labels.len();
+        let mut freqs = vec![];
+        let mut acc: Vec<f64> = vec![];
+        for x in &segs {
+            let lt = apply_operator(&lk, x, nt);
+            let (f, p) = signal::psd_welch(&lt, nl, nt, sfreq, nt, req.fmin, req.fmax);
+            if acc.is_empty() {
+                acc = vec![0.0; p.len()];
+                freqs = f;
+            }
+            for (a, b) in acc.iter_mut().zip(p) {
+                *a += b / segs.len() as f64;
+            }
+        }
+        let nf = freqs.len();
+        let bands = [("delta", 1.0, 4.0), ("theta", 4.0, 8.0), ("alpha", 8.0, 13.0), ("beta", 13.0, 30.0), ("gamma", 30.0, 45.0)];
+        let df = if nf > 1 { freqs[1] - freqs[0] } else { 1.0 };
+        let band_power: Vec<Vec<f64>> = (0..nl)
+            .map(|l| bands.iter().map(|(_, lo, hi)| (0..nf).filter(|&k| freqs[k] >= *lo && freqs[k] < *hi).map(|k| acc[l * nf + k] * df).sum()).collect())
+            .collect();
+        let peak: Vec<Value> = (0..nl)
+            .map(|l| {
+                let ks: Vec<usize> = (0..nf).filter(|&k| freqs[k] >= 7.0 && freqs[k] <= 14.0).collect();
+                // alpha peak: maximum above the 1/f trend (log-log line through the band edges)
+                if ks.len() < 3 {
+                    return Value::Null;
+                }
+                let (k0, k1) = (ks[0], ks[ks.len() - 1]);
+                let (lf0, lf1) = (freqs[k0].ln(), freqs[k1].ln());
+                let (lp0, lp1) = (acc[l * nf + k0].max(1e-300).ln(), acc[l * nf + k1].max(1e-300).ln());
+                let mut best = (f64::MIN, 0.0);
+                for &k in &ks {
+                    let trend = lp0 + (lp1 - lp0) * (freqs[k].ln() - lf0) / (lf1 - lf0);
+                    let e = acc[l * nf + k].max(1e-300).ln() - trend;
+                    if e > best.0 {
+                        best = (e, freqs[k]);
+                    }
+                }
+                if best.0 > 0.05 { json!(best.1) } else { Value::Null }
+            })
+            .collect();
+        Ok(json!({"freqs": freqs, "n": nl, "nf": nf, "psd": acc.iter().map(|v| *v as f32).collect::<Vec<f32>>(), "labels": a.labels, "colors": a.colors,
+            "bands": bands.iter().map(|b| json!({"name": b.0, "fmin": b.1, "fmax": b.2})).collect::<Vec<_>>(), "band_power": band_power, "peak_alpha": peak,
+            "counts": a.counts(), "n_segments": segs.len(), "seg_times": nt, "sfreq": sfreq, "mixed": self.inv_mixed, "method": req.inverse,
+            "unit": if req.inverse.eq_ignore_ascii_case("MNE") { "A²m²/Hz" } else { "(noise-normalized)²/Hz" },
+            "ms": {"inverse": t_inv - t0, "total": now_ms() - t0}}))
+    }
+
+    /// Band power of every source (and relative to the `total` band):
+    /// P_s = sum_j k_sj C_band k_sj^T, with C_band the band-limited Welch cross-spectrum of the
+    /// sensors (exactly the integral of the source PSD over the band).
+    pub fn source_band_power(&mut self, req: &SpectrumRequest) -> Res<Value> {
+        let t0 = now_ms();
+        self.ensure_inverse(0.2, Some(0.8), req.mixed)?;
+        let (segs, nt, sfreq) = self.sensor_segments(req)?;
+        let nmeg = self.meg_picks.len();
+        let cb = band_csd(&segs, nmeg, nt, sfreq, req.band.0, req.band.1);
+        let ct = band_csd(&segs, nmeg, nt, sfreq, req.total.0, req.total.1);
+        let inv = self.inv.as_ref().unwrap();
+        let k = inv.kernel(1.0 / (req.snr * req.snr), Method::parse(&req.inverse), PickOri::Norm);
+        let ns = inv.n_src;
+        let pw = |c: &Mat| -> Vec<f64> {
+            let kc = k.k.matmul(c);
+            (0..ns)
+                .into_par_iter()
+                .map(|s| {
+                    let nn = k.noise_norm.as_ref().map(|v| v[s]).unwrap_or(1.0);
+                    (0..3).map(|j| crate::linalg::dot(kc.row(3 * s + j), k.k.row(3 * s + j))).sum::<f64>() * nn * nn
+                })
+                .collect()
+        };
+        let p = pw(&cb);
+        let pt = pw(&ct);
+        let rel: Vec<f32> = p.iter().zip(&pt).map(|(a, b)| if *b > 0.0 { (a / b) as f32 } else { 0.0 }).collect();
+        let pmax = p.iter().cloned().fold(0.0, f64::max);
+        Ok(json!({"n_src": ns, "power": p.iter().map(|v| *v as f32).collect::<Vec<f32>>(), "relative": rel, "vmax": pmax, "band": req.band, "total": req.total,
+            "n_segments": segs.len(), "mixed": self.inv_mixed, "method": req.inverse, "ms": now_ms() - t0}))
+    }
+
+    /// Welch power spectrum of one source (sum over its orientation components).
+    pub fn source_psd(&mut self, src: usize, req: &SpectrumRequest) -> Res<Value> {
+        self.ensure_inverse(0.2, Some(0.8), req.mixed)?;
+        let (segs, nt, sfreq) = self.sensor_segments(req)?;
+        let inv = self.inv.as_ref().unwrap();
+        if src >= inv.n_src {
+            return Err("source index out of range".into());
+        }
+        let k = inv.kernel(1.0 / (req.snr * req.snr), Method::parse(&req.inverse), PickOri::Norm);
+        let rows = k.source_rows(src);
+        let m = Mat::from_vec(rows.len(), rows[0].len(), rows.concat());
+        let mut freqs = vec![];
+        let mut acc = vec![];
+        for x in &segs {
+            let lt = apply_operator(&m, x, nt);
+            let (f, p) = signal::psd_welch(&lt, rows.len(), nt, sfreq, nt, req.fmin, req.fmax);
+            let nf = f.len();
+            if acc.is_empty() {
+                acc = vec![0.0; nf];
+                freqs = f;
+            }
+            for r in 0..rows.len() {
+                for i in 0..nf {
+                    acc[i] += p[r * nf + i] / segs.len() as f64;
+                }
+            }
+        }
+        let an = self.anat.as_ref().unwrap();
+        Ok(json!({"src": src, "freqs": freqs, "psd": acc, "pos": scale(an.src.rr[src], 1e3), "volume": src >= an.src.n_surf}))
+    }
 }
 
 fn apply_rows(data: &mut [f32], nt: usize, rows: &[usize], f: &signal::FirFilter) {
@@ -1267,4 +1800,139 @@ fn rigid_fit(src: &[V3], dst: &[V3]) -> [[f64; 4]; 4] {
     let r = vt.transpose() * d * u.transpose();
     let t = cd - r * cs;
     [[r[(0, 0)], r[(0, 1)], r[(0, 2)], t[0]], [r[(1, 0)], r[(1, 1)], r[(1, 2)], t[1]], [r[(2, 0)], r[(2, 1)], r[(2, 2)], t[2]], [0.0, 0.0, 0.0, 1.0]]
+}
+
+/// rows of `op` (n_out x n_in) applied to channel-major data (n_in x nt)
+fn apply_operator(op: &Mat, x: &[f32], nt: usize) -> Vec<f32> {
+    let nin = op.cols;
+    let mut out = vec![0f32; op.rows * nt];
+    out.par_chunks_mut(nt).enumerate().for_each(|(l, row)| {
+        let w = op.row(l);
+        let mut acc = vec![0f64; nt];
+        for c in 0..nin {
+            let wc = w[c];
+            if wc == 0.0 {
+                continue;
+            }
+            let xr = &x[c * nt..(c + 1) * nt];
+            for t in 0..nt {
+                acc[t] += wc * xr[t] as f64;
+            }
+        }
+        for t in 0..nt {
+            row[t] = acc[t] as f32;
+        }
+    });
+    out
+}
+
+/// Average sensor covariance of demeaned segments.
+pub fn sensor_cov(segs: &[Vec<f32>], n: usize) -> Mat {
+    let mut c = Mat::zeros(n, n);
+    if segs.is_empty() {
+        return c;
+    }
+    let nt = segs[0].len() / n;
+    let parts: Vec<Vec<f64>> = segs
+        .par_iter()
+        .map(|x| {
+            let mut z = vec![0f64; n * nt];
+            for i in 0..n {
+                let r = &x[i * nt..(i + 1) * nt];
+                let m = r.iter().map(|&v| v as f64).sum::<f64>() / nt as f64;
+                for t in 0..nt {
+                    z[i * nt + t] = r[t] as f64 - m;
+                }
+            }
+            let mut out = vec![0f64; n * n];
+            for i in 0..n {
+                for j in i..n {
+                    let v = crate::linalg::dot(&z[i * nt..(i + 1) * nt], &z[j * nt..(j + 1) * nt]) / nt as f64;
+                    out[i * n + j] = v;
+                    out[j * n + i] = v;
+                }
+            }
+            out
+        })
+        .collect();
+    for p in parts {
+        for (a, b) in c.data.iter_mut().zip(p) {
+            *a += b / segs.len() as f64;
+        }
+    }
+    c
+}
+
+/// Band-limited sensor cross-spectrum (real part), Welch-scaled like `psd_welch`:
+/// diag = integral of the channel PSD over [fmin, fmax].
+pub fn band_csd(segs: &[Vec<f32>], n: usize, nt: usize, sfreq: f64, fmin: f64, fmax: f64) -> Mat {
+    use rustfft::{num_complex::Complex64, FftPlanner};
+    let win = signal::hamming_periodic(nt);
+    let wss: f64 = win.iter().map(|w| w * w).sum();
+    let nfull = nt / 2 + 1;
+    let keep: Vec<usize> = (0..nfull).filter(|&k| { let f = k as f64 * sfreq / nt as f64; f >= fmin && f <= fmax }).collect();
+    let nk = keep.len();
+    let df = sfreq / nt as f64;
+    let mut planner = FftPlanner::<f64>::new();
+    let fft = planner.plan_fft_forward(nt);
+    let mut c = Mat::zeros(n, n);
+    if nk == 0 || segs.is_empty() {
+        return c;
+    }
+    for x in segs {
+        // spectra of all channels at the kept bins
+        let spec: Vec<Vec<Complex64>> = (0..n)
+            .into_par_iter()
+            .map(|i| {
+                let r = &x[i * nt..(i + 1) * nt];
+                let m = r.iter().map(|&v| v as f64).sum::<f64>() / nt as f64;
+                let mut buf: Vec<Complex64> = (0..nt).map(|t| Complex64::new((r[t] as f64 - m) * win[t], 0.0)).collect();
+                fft.process(&mut buf);
+                keep.iter().map(|&k| {
+                    let one_sided = if k != 0 && !(nt % 2 == 0 && k == nt / 2) { 2.0f64.sqrt() } else { 1.0 };
+                    buf[k] * one_sided
+                }).collect()
+            })
+            .collect();
+        let scale = df / (sfreq * wss * segs.len() as f64);
+        let rows: Vec<Vec<f64>> = (0..n)
+            .into_par_iter()
+            .map(|i| (0..n).map(|j| (0..nk).map(|k| (spec[i][k] * spec[j][k].conj()).re).sum::<f64>() * scale).collect())
+            .collect();
+        for (i, r) in rows.iter().enumerate() {
+            for j in 0..n {
+                c.data[i * n + j] += r[j];
+            }
+        }
+    }
+    c
+}
+
+#[cfg(test)]
+mod spectra_tests {
+    use super::*;
+    #[test]
+    fn band_csd_matches_welch() {
+        let (n, nt, sf) = (5usize, 400usize, 200.2);
+        let mut seed = 1u64;
+        let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f64 / (1u64 << 31) as f64) - 0.5 };
+        let segs: Vec<Vec<f32>> = (0..4).map(|_| (0..n * nt).map(|_| rnd() as f32).collect()).collect();
+        let w: Vec<f64> = (0..n).map(|_| rnd()).collect();
+        let c = band_csd(&segs, n, nt, sf, 8.0, 13.0);
+        let mut cw = vec![0.0; n];
+        for i in 0..n { for j in 0..n { cw[i] += c.data[i * n + j] * w[j]; } }
+        let p: f64 = (0..n).map(|i| w[i] * cw[i]).sum();
+        let op = Mat::from_vec(1, n, w.clone());
+        let mut acc = 0.0;
+        let mut df = 0.0;
+        for x in &segs {
+            let lt = apply_operator(&op, x, nt);
+            let (f, ps) = signal::psd_welch(&lt, 1, nt, sf, nt, 8.0, 13.0);
+            df = f[1] - f[0];
+            acc += ps.iter().sum::<f64>() / segs.len() as f64;
+        }
+        let q = acc * df;
+        eprintln!("csd {} welch {} rel {:e}", p, q, (p - q).abs() / q);
+        assert!((p - q).abs() / q < 1e-5);
+    }
 }
