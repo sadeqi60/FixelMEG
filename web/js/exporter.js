@@ -56,7 +56,7 @@ function sectionJson(sec) {
   };
 }
 function allJson() { return { app: 'fixelMEG', exported: new Date().toISOString(), dataset: S.dataset, recipe: S.recipe, results: sessionResults(), sections: Object.fromEntries(Object.keys(SECTION_NAMES).map(s => [s, sectionJson(s)])) }; }
-const opSection = (op) => ({ load_meg: 'data', load_bids: 'data', set_bads: 'data', set_events: 'data', psd: 'data', filter: 'pre', ica_fit: 'pre', ica_apply: 'pre', epochs: 'evoked', load_mri: 'mri', load_dicom: 'mri', load_bids_t1: 'mri', segment: 'mri', build_anatomy: 'mri', set_trans: 'coreg', inverse: 'source', connectivity: 'conn' })[op];
+const opSection = (op) => ({ load_meg: 'data', load_bids: 'data', set_bads: 'data', set_events: 'data', psd: 'data', filter: 'pre', ica_fit: 'pre', ica_apply: 'pre', epochs: 'evoked', load_mri: 'mri', load_dicom: 'mri', load_bids_t1: 'mri', segment: 'mri', build_anatomy: 'mri', set_trans: 'coreg', inverse: 'source', region_psd: 'source', band_map: 'source', load_atlas: 'mri', combine_atlases: 'mri', connectivity: 'conn' })[op];
 
 export function renderSectionExport(sec) {
   const name = SECTION_NAMES[sec] || sec;

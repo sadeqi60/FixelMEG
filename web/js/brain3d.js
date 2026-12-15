@@ -5,9 +5,11 @@ import { OrbitControls } from '../vendor/OrbitControls.js';
 import { cmaps } from './theme.js';
 
 export class Scene3D {
-  constructor(el) {
-    this.el = el;
+  /** o: { look: 'studio' | 'flat', bg } */
+  constructor(el, o = {}) {
+    this.el = el; this.o = o;
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    this.hd = 1;
     this.renderer.setPixelRatio(window.devicePixelRatio || 1);
     el.appendChild(this.renderer.domElement);
     this.scene = new THREE.Scene();
@@ -16,8 +18,8 @@ export class Scene3D {
     this.camera.position.set(-520, 0, 60);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-    const d1 = new THREE.DirectionalLight(0xffffff, 1.6); this.camera.add(d1); d1.position.set(0.3, 0.6, 1);
+    this.lights = new THREE.Group();
+    this.setLook(o.look || 'studio');
     this.scene.add(this.camera);
     this.groups = {};
     this.dirty = true;
@@ -34,6 +36,42 @@ export class Scene3D {
     };
     loop();
   }
+  /**
+   * Lighting rig. 'studio': soft hemisphere fill + camera-attached key, fill and rim lights,
+   * which gives depth to sulci and subcortical shapes; 'flat': the previous ambient + key.
+   */
+  setLook(look) {
+    this.look = look;
+    this.camera.remove(this.lights); this.scene.remove(this.ambient || new THREE.Object3D());
+    this.lights = new THREE.Group();
+    if (look === 'flat') {
+      this.ambient = new THREE.AmbientLight(0xffffff, 0.55); this.scene.add(this.ambient);
+      const d1 = new THREE.DirectionalLight(0xffffff, 1.6); d1.position.set(0.3, 0.6, 1); this.lights.add(d1);
+    } else {
+      this.ambient = new THREE.HemisphereLight(0xf4f6ff, 0x2a2622, 0.75); this.ambient.position.set(0, 0, 1); this.scene.add(this.ambient);
+      const key = new THREE.DirectionalLight(0xfff6ec, 1.55); key.position.set(-0.55, 0.65, 1); this.lights.add(key);
+      const fill = new THREE.DirectionalLight(0xe8efff, 0.45); fill.position.set(0.8, -0.2, 0.6); this.lights.add(fill);
+      const rim = new THREE.DirectionalLight(0xffffff, 0.55); rim.position.set(0.1, 0.4, -1); this.lights.add(rim);
+    }
+    this.camera.add(this.lights); this.dirty = true;
+  }
+  /** Render quality: 1 = screen, 2 = HD (supersampled). */
+  setHD(k) { this.hd = k; this.renderer.setPixelRatio((window.devicePixelRatio || 1) * k); this.resize(); }
+  /** Render the current view to a canvas of w x h device pixels (for print exports). */
+  renderAt(w, h) {
+    const r = this.renderer, size = new THREE.Vector2(); r.getSize(size);
+    const pr = r.getPixelRatio(), maxS = r.capabilities.maxTextureSize || 8192;
+    const k = Math.min(1, maxS / Math.max(w, h));
+    const W = Math.round(w * k), H = Math.round(h * k);
+    r.setPixelRatio(1); r.setSize(W, H, false);
+    this.camera.aspect = W / H; this.camera.updateProjectionMatrix();
+    r.render(this.scene, this.camera);
+    const out = document.createElement('canvas'); out.width = W; out.height = H;
+    out.getContext('2d').drawImage(r.domElement, 0, 0);
+    r.setPixelRatio(pr); r.setSize(size.x, size.y, false);
+    this.resize(); r.render(this.scene, this.camera);
+    return out;
+  }
   resize() {
     const w = this.el.clientWidth || 400, h = this.el.clientHeight || 300;
     this.renderer.setSize(w, h, false);
@@ -46,7 +84,7 @@ export class Scene3D {
     this.dirty = true;
   }
   view(v, dist = 360) {
-    const P = { 'lat-l': [-dist, 0, 20], 'lat-r': [dist, 0, 20], top: [0, -1, dist], bottom: [0, 1, -dist], back: [0, -dist, 40], front: [0, dist, 40] }[v] || [-dist, 0, 20];
+    const P = { oblique: [-dist * 0.66, dist * 0.55, dist * 0.5], 'lat-l': [-dist, 0, 20], 'lat-r': [dist, 0, 20], top: [0, -1, dist], bottom: [0, 1, -dist], back: [0, -dist, 40], front: [0, dist, 40] }[v] || [-dist, 0, 20];
     this.camera.position.set(...P); this.controls.target.set(0, -15, 10); this.controls.update(); this.dirty = true;
   }
   png() { this.renderer.render(this.scene, this.camera); return this.renderer.domElement.toDataURL('image/png'); }
@@ -201,4 +239,36 @@ export function connectome(cent, M, n, colors, strength, topk, directed, focus =
   im.userData.nodes = true;
   grp.add(im);
   return grp;
+}
+
+/** Oriented disc glyphs (e.g. MEG sensors): pts [[x,y,z]], normals [[nx,ny,nz]], colors [[r,g,b] 0..1]. */
+export function glyphs(pts, normals, colors, radius = 4, thick = 1.2) {
+  const g = new THREE.CylinderGeometry(radius, radius, thick, 20, 1);
+  g.rotateX(Math.PI / 2); // axis along +z
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35, metalness: 0.25 });
+  const im = new THREE.InstancedMesh(g, m, pts.length);
+  const M = new THREE.Matrix4(), q = new THREE.Quaternion(), z = new THREE.Vector3(0, 0, 1), c = new THREE.Color(), one = new THREE.Vector3(1, 1, 1);
+  pts.forEach((p, i) => {
+    const n = new THREE.Vector3(...(normals[i] || [0, 0, 1])).normalize();
+    q.setFromUnitVectors(z, n);
+    M.compose(new THREE.Vector3(p[0], p[1], p[2]), q, one); im.setMatrixAt(i, M);
+    c.setRGB(...(colors[i] || colors[0] || [0.8, 0.8, 0.8])); im.setColorAt(i, c);
+  });
+  return im;
+}
+
+/** Camera-facing text label at a 3D point (crisp: drawn at 4x on a canvas texture). */
+export function label3d(text, pos, o = {}) {
+  const fs = 44, pad = 14, c = document.createElement('canvas'), ctx = c.getContext('2d');
+  ctx.font = `700 ${fs}px Arimo, Helvetica, Arial, sans-serif`;
+  const w = Math.ceil(ctx.measureText(text).width) + pad * 2, h = fs + pad * 1.4;
+  c.width = w; c.height = h;
+  ctx.font = `700 ${fs}px Arimo, Helvetica, Arial, sans-serif`;
+  ctx.fillStyle = o.bg || 'rgba(14,20,44,0.82)'; ctx.beginPath(); ctx.roundRect(0, 0, w, h, 16); ctx.fill();
+  ctx.fillStyle = o.color || '#ffffff'; ctx.textBaseline = 'middle'; ctx.fillText(text, pad, h / 2 + 2);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  const sh = o.size || 9; sp.scale.set(sh * w / h, sh, 1);
+  sp.position.set(pos[0] + (o.dx || 0), pos[1] + (o.dy || 0), pos[2] + (o.dz || 0)); sp.renderOrder = 50;
+  return sp;
 }

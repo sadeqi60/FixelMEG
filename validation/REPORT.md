@@ -59,3 +59,18 @@ MNE sample (20 s) + ds000117 T1 (pipeline smoke test with mismatched subject):
 
 On machines with a WebGPU-capable GPU the segmentation runs through the wgpu
 path instead of CPU threads.
+
+## 4. Mixed source space, spectra and MNI atlases (December 2026)
+
+| Check | Reference | Result |
+|---|---|---|
+| Mixed source space inverse (516 cortical oct-4 + 377 volume sources in aseg structures, 7 mm grid) | MNE `setup_volume_source_space(volume_label=…)` + `make_inverse_operator(loose={surface: 0.2, volume: 1.0})` + `apply_inverse` | rel. error MNE 6.9e-8, dSPM 6.4e-8, sLORETA 6.7e-8, eLORETA 6.0e-8; r = 1.0000000 (`val_mixed.py`) |
+| Cortical-only inverse after the change | `val_inv.py` (unchanged reference) | rel. error 6.1e-8 – 8.8e-8, all methods and orientations |
+| Source band power (band-limited sensor CSD) | integral of the Welch PSD of the same source | max rel. difference 4.7e-8 (cortical) / 5.2e-8 (mixed) over sampled sources |
+| Band CSD unit test | Welch PSD of a random linear combination | rel. error < 1e-5 (`cargo test band_csd_matches_welch`) |
+| MNI registration, MNE sample subject | 96 brainchop label centroids vs MNI152NLin2009cAsym aparc+aseg | weighted affine RMS 3.0 mm; affine + RBF warp RMS 1.6 mm; leave-one-out 2.7 mm |
+
+Native timings on the MNE sample subject (5 mm spacing, 5273 cortical + 1685 volume sources): anatomy with
+19 deep meshes 8.6 s; MNI registration < 0.1 s; sampling a cortical MNI atlas 0.8–1.4 s, a subcortical or
+cerebellar atlas ~50 ms; region PSD for 219 regions (Schaefer 200 + deep) 0.32 s; source band-power map
+0.8 s (cortical) / 1.4 s (mixed); wPLI on DK + 19 deep structures (87 regions) 5.4 s including the mixed inverse.

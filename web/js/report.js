@@ -27,6 +27,7 @@ export function init() {
   $('rep-build').onclick = () => build();
   $('rep-download').onclick = () => lastPdf && download(lastPdf.name, new Blob([lastPdf.bytes], { type: 'application/pdf' }));
   hooks.pdf = (f) => figurePdf(f);
+  hooks.pdfSized = (f, s) => figurePdfSized(f, s);
 }
 
 export function renderOptions() {
@@ -94,14 +95,20 @@ function tableData(t, max = 40) {
   return { title: t.title, columns: t.head.map(String), rows, num: numc, more: Math.max(0, t.rows.length - max) };
 }
 
+// Figures are laid out at their printed size (A4 text width 174 mm = 658 px at 96 px/in), so the
+// 11 px base font of every plot prints at 8 pt and lines keep their intended weight.
+const TEXT_W_PX = Math.round(174 / 25.4 * 96);
 function figureFile(f, idx, files) {
-  const [w0, h0] = f.size(); const W = 760, H = Math.round(Math.min(1.25, h0 / w0) * W);
+  const [w0, h0] = f.size(), frac = h0 / w0 > 0.95 ? 0.72 : 1.0;
+  const W = Math.round(TEXT_W_PX * frac), H = Math.round(Math.min(1.25, h0 / w0) * W);
   let path, svg = null;
-  try { svg = f.toSVG(printPalette(), [W, H]); } catch (e) { console.warn('svg export failed', f.id, e); }
+  const pal = { ...printPalette(), fscale: 1, lwscale: 1, print: true };
+  f._sizeOverride = [W, H];
+  try { svg = f.toSVG(pal, [W, H]); } catch (e) { console.warn('svg export failed', f.id, e); } finally { f._sizeOverride = null; }
   if (svg) { path = `fig/${String(idx).padStart(2, '0')}-${f.id}.svg`; files[path] = svg; }
   else return null;
   const cap = [f.host.querySelector('.fig-title small')?.textContent || f.spec.subtitle || '', f.annos.length ? `Pinned annotations: ${f.annos.map(a => `“${a.text}”`).join(', ')}.` : ''].filter(Boolean).join(' ');
-  return { path, title: f.spec.title, caption: cap, width: H / W > 0.95 ? 0.72 : 1.0 };
+  return { path, title: f.spec.title, caption: cap, width: frac };
 }
 
 const TYP = String.raw`
@@ -327,6 +334,18 @@ export async function sectionPdf(sec) {
   } catch (e) { console.error(e); toast('PDF failed: ' + (e.message || e), true); }
 }
 
+/** Vector PDF of one figure at an exact physical size (publication export). */
+async function figurePdfSized(f, s) {
+  const files = {};
+  files['fig.svg'] = f.toSVG(s.pal, [s.w, s.h]);
+  files['data.json'] = JSON.stringify({ w: s.wmm, h: s.hmm });
+  files['main.typ'] = String.raw`#let D = json("data.json")
+#set page(width: D.w * 1mm, height: D.h * 1mm, margin: 0mm)
+#image("fig.svg", width: 100%, height: 100%)
+`;
+  const r = await compile(files);
+  download(`fixelmeg-${f.id}-${Math.round(s.wmm)}mm.pdf`, new Blob([r.pdf], { type: 'application/pdf' }));
+}
 async function figurePdf(f) {
   try {
     const files = {};

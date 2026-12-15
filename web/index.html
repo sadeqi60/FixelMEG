@@ -124,10 +124,14 @@
 <!-- ================================================================= MRI -->
 <section id="view-mri" class="view" data-title="MRI, segmentation and atlases">
   <div class="sec-head">
-    <div><div class="kicker">Step 4</div><h1>MRI · brainchop · atlases</h1><p class="lede">MeshNet segmentation in Rust on WebGPU or CPU threads, surfaces, source space and five atlases.</p></div>
+    <div><div class="kicker">Step 4</div><h1>MRI · brainchop · atlases</h1><p class="lede">MeshNet segmentation in Rust on WebGPU or CPU threads, an interactive slice + 3D viewer, surfaces, a mixed cortical/subcortical/cerebellar source space and 20+ atlases.</p></div>
     <div class="sec-tools" data-section="mri"></div>
   </div>
-  <div class="grid g-2"><div class="fig" id="f-slices"></div><div class="fig" id="f-anat3d"></div></div>
+  <div class="grid g-31"><div class="fig" id="f-slices"></div>
+    <div class="glass-card tablecard"><div class="card-head"><h3>Labels</h3><span class="note" id="mv-lab-note"></span></div>
+      <div class="labtools"><input id="mv-lab-q" type="search" placeholder="search labels…"><button class="btn small" id="mv-lab-all">all</button><button class="btn small" id="mv-lab-none">none</button><button class="btn small" id="mv-lab-inv">invert</button><button class="btn small" id="mv-lab-reset" title="Restore atlas colours">colours</button></div>
+      <div id="mv-labels" class="scroll xtall"></div></div></div>
+  <div class="grid g-2"><div class="fig" id="f-anat3d"></div><div class="fig" id="f-deep"></div></div>
   <div class="grid g-21"><div class="fig" id="f-ggseg-atlas"></div><div class="glass-card tablecard"><div class="card-head"><h3>Atlas regions</h3><span class="note" id="atlas-note"></span></div><div id="atlas-table" class="scroll tall"></div></div></div>
 </section>
 
@@ -149,6 +153,10 @@
   <div class="playerbar glass-card" id="pl-source"></div>
   <div class="grid g-21"><div class="fig xtall" id="f-src3d"></div><div class="fig" id="f-srctc"></div></div>
   <div class="grid g-21"><div class="fig" id="f-ggseg-src"></div><div class="glass-card tablecard"><div class="card-head"><h3>Active regions</h3><span class="note" id="roi-note"></span></div><div id="roi-table" class="scroll tall"></div></div></div>
+  <div class="sec-sub"><h2>Power spectra of regions and sources</h2><p class="lede">Welch spectra of atlas-region time courses and band-power maps of every source (cortical, subcortical and cerebellar). Set them up under “Spectra” in the controls panel.</p></div>
+  <div class="grid g-21"><div class="fig" id="f-rpsd"></div><div class="glass-card tablecard"><div class="card-head"><h3>Band power by region</h3><span class="note" id="sp-note"></span></div><div id="sp-table" class="scroll tall"></div></div></div>
+  <div class="grid g-2"><div class="fig" id="f-bandmap"></div><div class="fig" id="f-ggband"></div></div>
+  <div class="grid g-1"><div class="fig" id="f-srcpsd"></div></div>
 </section>
 
 <!-- ================================================================ CONN -->
@@ -193,9 +201,14 @@
       <div class="pane on" data-pane="controls">
         <!-- data -->
         <div class="ctl" data-view="data">
+          <h4>Channels</h4>
+          <div class="form col">
+            <label>channel types<div id="raw-types"></div></label>
+            <label>channels <span class="note" id="ch-sel-note"></span><div id="raw-chans"></div></label>
+          </div>
+          <p class="hint">Select channels here, by clicking sensors on the layout (Shift+drag: box, Ctrl/⌘+click: add) or by clicking trace names. The selection follows you to the PSD, butterfly and topographies.</p>
           <h4>Raw viewer</h4>
           <div class="form">
-            <label>channel type<select id="raw-type"><option>mag</option><option>grad</option><option>eeg</option><option>eog</option><option>ecg</option><option>stim</option><option>misc</option></select></label>
             <label>window (s)<select id="raw-dur"><option>2</option><option>5</option><option selected>10</option><option>20</option><option>60</option></select></label>
             <label>max channels<select id="raw-n"><option>20</option><option selected>40</option><option>80</option><option>160</option></select></label>
             <label>amplitude<input id="raw-scale" type="range" min="-3" max="3" step="0.1" value="0"></label>
@@ -203,7 +216,8 @@
           <p class="hint">Wheel: zoom time · Shift+wheel: amplitude · drag: scroll · Shift+drag: select · Alt+click: pin a note</p>
           <div class="playerbar" id="pl-raw"></div>
           <h4>Power spectrum</h4>
-          <div class="form"><label>type<select id="psd-type"><option>mag</option><option>grad</option><option>eeg</option></select></label><button id="psd-run" class="btn primary">Compute PSD</button></div>
+          <div class="form"><label>types<div id="psd-types"></div></label><label>scale<select id="psd-scale"><option value="db">dB</option><option value="log">log10</option><option value="lin">linear</option></select></label>
+            <label>show<select id="psd-show"><option value="sel">selection + mean</option><option value="all">all channels</option><option value="mean">mean ± SD</option></select></label><button id="psd-run" class="btn primary">Compute PSD</button></div>
           <div class="formula" data-formula="welch"></div>
           <h4>Extra files</h4>
           <div class="form col">
@@ -252,11 +266,40 @@
               <option value="model16chan18cls">fast · 18 classes (16 channels)</option></select></label>
             <label>device<select id="seg-dev"><option value="auto">auto (WebGPU → CPU)</option><option value="cpu">CPU threads</option></select></label>
             <label>source spacing (mm)<select id="src-spacing"><option>4</option><option selected>5</option><option>7</option></select></label>
+            <label>surface meshes<select id="an-mesh"><option value="draft">draft (2 mm, fastest)</option><option value="standard" selected>standard (1.2 mm)</option><option value="hd">HD (0.8 mm)</option><option value="ultra">ultra (full resolution)</option></select></label>
+            <label class="check"><input id="an-deep" type="checkbox" checked> subcortical + cerebellar sources (mixed source space)</label>
           </div>
           <button id="seg-run" class="btn primary wide">Segment &amp; build anatomy</button>
           <div class="progress"><div id="seg-bar"></div></div><div class="out" id="seg-out"></div>
-          <h4>View</h4>
-          <div class="form col"><label>atlas<select id="atlas-sel"></select></label><label>label opacity<input id="sl-alpha" type="range" min="0" max="1" step="0.05" value="0.55"></label></div>
+          <h4>Viewer</h4>
+          <div class="seg-btns" role="group" aria-label="layout">
+            <button class="btn small on" data-mvl="2x2" title="3 slices + 3D">2×2</button><button class="btn small" data-mvl="row" title="slices in a row + 3D">1×4</button>
+            <button class="btn small" data-mvl="ax">axial</button><button class="btn small" data-mvl="co">coronal</button><button class="btn small" data-mvl="sa">sagittal</button><button class="btn small" data-mvl="3d">3D</button></div>
+          <div class="form col">
+            <label>overlay<select id="mv-ov"><option value="none">none</option></select></label>
+            <label>overlay opacity<input id="sl-alpha" type="range" min="0" max="1" step="0.05" value="0.55"></label>
+          </div>
+          <div class="form">
+            <label>T1 colours<select id="mv-cmap"><option>gray</option><option>bone</option><option>hot</option><option>inferno</option><option>viridis</option><option>winter</option><option value="invert">inverted</option></select></label>
+            <label>window<span class="pair"><input id="mv-lo" type="number" value="0" step="5"><input id="mv-hi" type="number" value="255" step="5"></span></label>
+          </div>
+          <div class="checks">
+            <label class="check"><input id="mv-outline" type="checkbox"> outlines</label><label class="check"><input id="mv-smooth" type="checkbox" checked> smooth T1</label><label class="check"><input id="mv-cross" type="checkbox" checked> crosshair</label>
+          </div>
+          <h4>3D scene</h4>
+          <div class="checks">
+            <label class="check"><input data-mv3="head" type="checkbox" checked> head</label><label class="check"><input data-mv3="cortex" type="checkbox" checked> cortex</label><label class="check"><input data-mv3="deep" type="checkbox" checked> deep structures</label>
+            <label class="check"><input data-mv3="planes" type="checkbox" checked> slice planes</label><label class="check"><input data-mv3="cut" type="checkbox" checked> cut-away at crosshair</label>
+          </div>
+          <div class="form">
+            <label>head opacity<input id="mv-headop" type="range" min="0" max="1" step="0.02" value="0.28"></label>
+            <label>camera<select id="mv-view3d"><option value="oblique">oblique</option><option value="lat-l">left</option><option value="lat-r">right</option><option value="front">front</option><option value="back">back</option><option value="top">top</option><option value="bottom">bottom</option></select></label>
+          </div>
+          <div class="row"><button class="btn small" id="mv-reset">reset views</button><label class="check"><input id="mv-hd" type="checkbox"> HD rendering (2× supersampling)</label></div>
+          <h4>Atlas</h4>
+          <div class="form col"><label>atlas<select id="atlas-sel"></select></label>
+            <label>add deep structures<span class="pair"><select id="atlas-deep"><option value="aseg_deep">brainchop subcortical + cerebellum</option><option value="ho_subcortical">Harvard-Oxford subcortical</option><option value="massp">MASSP subcortical nuclei</option><option value="thalamic_nuclei">thalamic nuclei</option><option value="cereb_lobules">cerebellar lobules</option></select><button class="btn small" id="atlas-combine" title="New atlas: the selected cortical atlas + these deep structures">combine</button></span></label></div>
+          <div class="out" id="mni-reg"></div>
           <div class="formula" data-formula="meshnet"></div>
         </div>
         <!-- coreg -->
@@ -268,6 +311,14 @@
           <h4>Manual nudge</h4>
           <div class="nudge"><span>translate</span><button data-n="tx-">x−</button><button data-n="tx+">x+</button><button data-n="ty-">y−</button><button data-n="ty+">y+</button><button data-n="tz-">z−</button><button data-n="tz+">z+</button></div>
           <div class="nudge"><span>rotate</span><button data-n="rx-">rx−</button><button data-n="rx+">rx+</button><button data-n="ry-">ry−</button><button data-n="ry+">ry+</button><button data-n="rz-">rz−</button><button data-n="rz+">rz+</button></div>
+          <h4>Display</h4>
+          <div class="checks">
+            <label class="check"><input id="co-head" type="checkbox" checked> scalp (HD)</label><label class="check"><input id="co-brain" type="checkbox" checked> cortex</label>
+            <label class="check"><input id="co-sens" type="checkbox" checked> MEG sensors</label><label class="check"><input id="co-dig" type="checkbox" checked> digitized points</label>
+            <label class="check"><input id="co-labels" type="checkbox" checked> fiducial labels</label><label class="check"><input id="co-skull" type="checkbox"> inner skull (BEM)</label>
+          </div>
+          <div class="form"><label>scalp opacity<input id="co-op" type="range" min="0.05" max="1" step="0.05" value="0.35"></label>
+            <label>camera<select id="co-view"><option value="lat-l">left</option><option value="lat-r">right</option><option value="front">front</option><option value="back">back</option><option value="top">top</option></select></label></div>
           <div class="formula" data-formula="icp"></div>
         </div>
         <!-- source -->
@@ -286,6 +337,24 @@
             <label>view<select id="src-view"><option value="lat-l">left</option><option value="lat-r">right</option><option value="top">top</option><option value="back">back</option><option value="bottom">bottom</option><option value="front">front</option></select></label>
             <label>ROI atlas<select id="src-atlas"></select></label>
           </div>
+          <label class="check"><input id="src-mixed" type="checkbox"> include subcortical + cerebellar sources</label>
+          <h4>Spectra (regions &amp; sources)</h4>
+          <div class="form">
+            <label>atlas<select id="sp-atlas"></select></label>
+            <label>data<select id="sp-src"><option value="auto">auto</option><option value="raw">continuous</option><option value="epochs">epochs</option></select></label>
+            <label>fmin (Hz)<input id="sp-fmin" type="number" value="1" step="0.5" min="0"></label>
+            <label>fmax (Hz)<input id="sp-fmax" type="number" value="45" step="1"></label>
+            <label>segment (s)<input id="sp-seg" type="number" value="2" step="0.5" min="0.25"></label>
+            <label>scale<select id="sp-scale"><option value="db">dB</option><option value="log">log10</option><option value="lin">linear</option></select></label>
+          </div>
+          <div class="form col"><label>regions shown<div id="sp-regions"></div></label></div>
+          <button id="sp-run" class="btn primary wide">Compute region spectra</button>
+          <div class="form">
+            <label>map band<select id="sp-band"><option value="1,4">δ 1–4 Hz</option><option value="4,8">θ 4–8 Hz</option><option value="8,13" selected>α 8–13 Hz</option><option value="13,30">β 13–30 Hz</option><option value="30,45">γ 30–45 Hz</option></select></label>
+            <label>map value<select id="sp-rel"><option value="rel">relative (÷ 1–45 Hz)</option><option value="abs">absolute</option></select></label>
+          </div>
+          <button id="sp-map" class="btn wide">Source band-power map</button>
+          <div class="out" id="sp-out"></div>
           <div class="formula" data-formula="mne"></div><div class="formula" data-formula="dspm"></div><div class="formula" data-formula="lcmv"></div>
         </div>
         <!-- conn -->
@@ -293,16 +362,13 @@
           <h4>Connectivity</h4>
           <div class="form">
             <label>atlas<select id="cn-atlas"></select></label>
-            <label>method<select id="cn-method">
-              <option value="wpli">wPLI</option><option value="wpli2_debiased">debiased wPLI²</option><option value="pli">PLI</option><option value="plv">PLV</option>
-              <option value="coh">coherence</option><option value="imcoh">imaginary coherence</option><option value="aec_orth">orthogonalized AEC</option><option value="aec">AEC</option>
-              <option value="corr">correlation</option><option value="pdc">PDC (directed)</option><option value="dtf">DTF (directed)</option><option value="granger">Granger (directed)</option></select></label>
-            <label>band<select id="cn-band"><option value="1,4">δ 1–4 Hz</option><option value="4,8">θ 4–8 Hz</option><option value="8,13" selected>α 8–13 Hz</option><option value="13,30">β 13–30 Hz</option><option value="30,45">γ 30–45 Hz</option></select></label>
+            <label>methods<div id="cn-methods"></div></label>
+            <label>bands<div id="cn-bands"></div></label>
             <label>data<select id="cn-src"><option value="auto">auto</option><option value="epochs">epochs</option><option value="raw">continuous (resting)</option></select></label>
             <label>graph density<input id="cn-dens" type="number" value="0.15" step="0.05" min="0.02" max="1"></label>
             <label class="check"><input id="cn-slide" type="checkbox"> sliding windows (20 s)</label>
           </div>
-          <button id="cn-run" class="btn primary wide">Compute connectivity</button><div class="out" id="cn-out"></div>
+          <button id="cn-run" class="btn primary wide">Compute connectivity</button><p class="hint">Several methods × bands run as a batch; switch between results on the matrix figure.</p><div class="out" id="cn-out"></div>
           <div class="formula" data-formula="wpli"></div><div class="formula" data-formula="coh"></div><div class="formula" data-formula="aec"></div><div class="formula" data-formula="graph"></div>
         </div>
         <!-- report -->

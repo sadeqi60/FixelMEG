@@ -49,6 +49,9 @@ pub struct InverseOperator {
     pub loose: f64,
     pub bases: Vec<[V3; 3]>, // per source orientation basis (rows: t1, t2, n)
     pub depth_prior: Vec<f64>,
+    /// Sources [0, n_surf) are surface (loose orientation); [n_surf, n_src)
+    /// are volume sources with free orientation (MNE mixed source space).
+    pub n_surf: usize,
 }
 
 pub struct InverseParams {
@@ -82,7 +85,10 @@ pub fn rotate_gain(g: &Mat, bases: &[[V3; 3]]) -> Mat {
 
 /// Make an inverse operator.
 /// - `gain`: n_chan x 3n free-orientation gain (MRI/head xyz basis) for the good channels
-/// - `normals`: per-source surface normals (same frame), or None for volume sources (free ori)
+/// - `normals`: per-source surface normals (same frame), or None for volume sources (free ori).
+///   A mixed source space passes fewer normals than sources: the first `normals.len()` sources are
+///   surface sources (loose orientation), the rest volume sources (free orientation, loose = 1),
+///   like MNE's `loose=dict(surface=loose, volume=1.0)`.
 /// - `depth_chs`: channel indices (rows of gain) to use for depth weighting (e.g. gradiometers)
 pub fn make_inverse_operator(
     gain: &Mat,
@@ -94,11 +100,17 @@ pub fn make_inverse_operator(
 ) -> InverseOperator {
     let nch = gain.rows;
     let ns = gain.cols / 3;
-    let (bases, loose) = match normals {
-        Some(nn) => (nn.iter().map(|n| normal_orth(*n)).collect::<Vec<_>>(), params.loose),
-        None => (vec![[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]; ns], 1.0),
+    const EYE: [V3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let (bases, loose, n_surf) = match normals {
+        Some(nn) => {
+            let n_surf = nn.len().min(ns);
+            let mut b: Vec<[V3; 3]> = nn[..n_surf].iter().map(|n| normal_orth(*n)).collect();
+            b.resize(ns, EYE);
+            (b, params.loose, n_surf)
+        }
+        None => (vec![EYE; ns], 1.0, 0),
     };
-    let g_rot = if normals.is_some() { rotate_gain(gain, &bases) } else { gain.clone() };
+    let g_rot = if n_surf > 0 { rotate_gain(gain, &bases) } else { gain.clone() };
     // depth prior (spectral norm of 3x3 Gram per source, restricted channels)
     let mut depth_prior = vec![1.0; 3 * ns];
     if let Some(exp) = params.depth {
@@ -142,7 +154,7 @@ pub fn make_inverse_operator(
     // orientation prior
     let mut source_std: Vec<f64> = depth_prior.clone();
     if loose < 1.0 {
-        for s in 0..ns {
+        for s in 0..n_surf {
             source_std[3 * s] *= loose;
             source_std[3 * s + 1] *= loose;
         }
@@ -176,6 +188,7 @@ pub fn make_inverse_operator(
         loose,
         bases,
         depth_prior,
+        n_surf,
     }
 }
 
@@ -189,14 +202,31 @@ pub enum PickOri {
 
 /// A ready-to-apply imaging kernel.
 pub struct Kernel {
-    /// rows: 3n (if combine) or n
+    /// rows: 3n (if combine) or n (normal pick; volume sources of a mixed
+    /// space keep their three rows after the surface rows)
     pub k: Mat,
     pub noise_norm: Option<Vec<f64>>, // per source
     pub combine: bool,
     pub n_src: usize,
+    /// first volume source (== n_src without volume sources)
+    pub split: usize,
 }
 
 impl InverseOperator {
+    fn pick_kernel(&self, k: Mat, noise_norm: Option<Vec<f64>>, pick: PickOri) -> Kernel {
+        let ns = self.n_src;
+        let split = self.n_surf.min(ns);
+        match pick {
+            PickOri::Norm => Kernel { k, noise_norm, combine: true, n_src: ns, split: ns },
+            PickOri::Normal => {
+                // surface sources: the component normal to the cortex; volume
+                // sources (no normal) keep x, y, z and are combined on apply
+                let mut idx: Vec<usize> = (0..split).map(|s| 3 * s + 2).collect();
+                idx.extend(3 * split..3 * ns);
+                Kernel { k: k.select_rows(&idx), noise_norm, combine: false, n_src: ns, split }
+            }
+        }
+    }
     pub fn kernel(&self, lambda2: f64, method: Method, pick: PickOri) -> Kernel {
         self.kernel_nave(lambda2, method, pick, 1.0)
     }
@@ -243,13 +273,7 @@ impl InverseOperator {
                 Some((0..ns).map(|s| nave.sqrt() / (nn[3 * s] + nn[3 * s + 1] + nn[3 * s + 2]).sqrt()).collect())
             }
         };
-        match pick {
-            PickOri::Norm => Kernel { k, noise_norm, combine: true, n_src: ns },
-            PickOri::Normal => {
-                let idx: Vec<usize> = (0..ns).map(|s| 3 * s + 2).collect();
-                Kernel { k: k.select_rows(&idx), noise_norm, combine: false, n_src: ns }
-            }
-        }
+        self.pick_kernel(k, noise_norm, pick)
     }
 
     /// eLORETA, a port of MNE's `_compute_eloreta` (independent orientation weights).
@@ -264,11 +288,13 @@ impl InverseOperator {
         g.scale_cols(&inv_std);
         let nch = g.rows;
         let lp = if self.loose < 1.0 { self.loose.sqrt() } else { 1.0 };
-        let sstd = [lp, lp, 1.0];
-        let src_std: Vec<f64> = (0..3 * ns).map(|i| sstd[i % 3]).collect();
+        let n_surf = self.n_surf.min(ns);
+        let sstd_of = |s: usize| -> [f64; 3] { if s < n_surf { [lp, lp, 1.0] } else { [1.0, 1.0, 1.0] } };
+        let src_std: Vec<f64> = (0..3 * ns).map(|i| sstd_of(i / 3)[i % 3]).collect();
         g.scale_cols(&src_std);
         let mut r: Vec<[[f64; 3]; 3]> = vec![[[0.0; 3]; 3]; ns];
-        for rs in r.iter_mut() {
+        for (s, rs) in r.iter_mut().enumerate() {
+            let sstd = sstd_of(s);
             for i in 0..3 {
                 rs[i][i] = sstd[i] * sstd[i];
             }
@@ -354,6 +380,7 @@ impl InverseOperator {
                         }
                     }
                     let mut rs = sym_pow(&m, -0.5);
+                    let sstd = sstd_of(s);
                     for i in 0..3 {
                         for j in 0..3 {
                             rs[i][j] *= sstd[i] * sstd[j];
@@ -418,13 +445,7 @@ impl InverseOperator {
         let mut trans = u.t().matmul(&wp);
         trans.scale_rows(&reginv);
         let k = leads.matmul(&trans);
-        match pick {
-            PickOri::Norm => Kernel { k, noise_norm: None, combine: true, n_src: ns },
-            PickOri::Normal => {
-                let idx: Vec<usize> = (0..ns).map(|s| 3 * s + 2).collect();
-                Kernel { k: k.select_rows(&idx), noise_norm: None, combine: false, n_src: ns }
-            }
-        }
+        self.pick_kernel(k, None, pick)
     }
 }
 
@@ -440,6 +461,28 @@ impl Kernel {
                 let mut acc = vec![[0.0f64; 3]; nt];
                 for j in 0..3 {
                     let kr = k.row(3 * s + j);
+                    for c in 0..nch {
+                        let w = kr[c];
+                        if w == 0.0 {
+                            continue;
+                        }
+                        let d = &data[c * nt..(c + 1) * nt];
+                        for t in 0..nt {
+                            acc[t][j] += w * d[t] as f64;
+                        }
+                    }
+                }
+                let nn = self.noise_norm.as_ref().map(|v| v[s]).unwrap_or(1.0);
+                for t in 0..nt {
+                    let a = acc[t];
+                    orow[t] = ((a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt() * nn) as f32;
+                }
+            } else if s >= self.split {
+                // volume source of a mixed space: three rows after the surface rows, combined
+                let base = self.split + 3 * (s - self.split);
+                let mut acc = vec![[0.0f64; 3]; nt];
+                for j in 0..3 {
+                    let kr = k.row(base + j);
                     for c in 0..nch {
                         let w = kr[c];
                         if w == 0.0 {
@@ -477,13 +520,28 @@ impl Kernel {
         });
         out
     }
-    /// Effective linear operator rows for signed output (n_src x nch). Only for non-combined kernels.
+    /// Effective linear operator rows for signed output (n_src x nch). Only for non-combined
+    /// kernels without volume sources.
     pub fn signed_matrix(&self) -> Mat {
-        let mut k = self.k.clone();
+        let mut k = self.k.select_rows(&(0..self.split).collect::<Vec<_>>());
         if let Some(nn) = &self.noise_norm {
-            k.scale_rows(nn);
+            k.scale_rows(&nn[..self.split]);
         }
         k
+    }
+    /// Noise-normalized operator rows of source `s`: one row (signed, normal pick) or
+    /// three rows (x, y, z / loose components) for combined or volume sources.
+    pub fn source_rows(&self, s: usize) -> Vec<Vec<f64>> {
+        let nn = self.noise_norm.as_ref().map(|v| v[s]).unwrap_or(1.0);
+        let rows: Vec<usize> = if self.combine {
+            (3 * s..3 * s + 3).collect()
+        } else if s >= self.split {
+            let b = self.split + 3 * (s - self.split);
+            (b..b + 3).collect()
+        } else {
+            vec![s]
+        };
+        rows.iter().map(|&r| self.k.row(r).iter().map(|v| v * nn).collect()).collect()
     }
 }
 

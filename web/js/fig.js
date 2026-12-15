@@ -19,7 +19,7 @@ export const bus = {
 };
 
 export const figures = new Map();
-export const hooks = { pdf: null, annotationsChanged: null };
+export const hooks = { pdf: null, pdfSized: null, pub: null, annotationsChanged: null };
 
 export const ICON = {
   reset: '<path d="M4 4v5h5M20 20v-5h-5M5.6 15A7 7 0 0 0 18 17M18.4 9A7 7 0 0 0 6 7"/>',
@@ -74,7 +74,7 @@ export class Figure {
           ${spec.zoom ? `<button class="tool" data-a="reset" title="Reset zoom (double-click)">${icon('reset')}</button>` : ''}
           <button class="tool" data-a="pin" title="Pin annotations: click a point (or Alt+click any time)">${icon('pin')}</button>
           <div class="menu"><button class="tool" data-a="dl" title="Export this figure">${icon('dl')}</button>
-            <div class="menu-pop"><button data-x="svg">SVG vector</button><button data-x="pdf">PDF (Typst)</button><button data-x="png">PNG image</button><button data-x="csv">CSV data</button><button data-x="json">JSON data</button></div></div>
+            <div class="menu-pop"><button data-x="pub" class="pub-btn">Publication figure…</button><button data-x="svg">SVG vector</button><button data-x="pdf">PDF (Typst)</button><button data-x="png">PNG image</button><button data-x="csv">CSV data</button><button data-x="json">JSON data</button></div></div>
         </div>
       </div>
       <div class="fig-body">
@@ -405,7 +405,7 @@ export class Figure {
   }
 
   // --------------------------------------------------------------- export
-  size() { return [Math.max(320, this.body.clientWidth || 640), Math.max(220, this.body.clientHeight || 360)]; }
+  size() { return this._sizeOverride || [Math.max(320, this.body.clientWidth || 640), Math.max(220, this.body.clientHeight || 360)]; }
   toSVG(pal = printPalette(), size) {
     const [w, h] = size || this.size();
     if (this.spec.toSVG) return this.spec.toSVG(pal, w, h, this);
@@ -421,9 +421,9 @@ export class Figure {
   toPNG(scale = 3, pal = palette()) {
     const [w, h] = this.size();
     if (this.spec.toPNG) return this.spec.toPNG(scale, pal, this);
-    const c = document.createElement('canvas'); c.width = w * scale; c.height = h * scale;
+    const c = document.createElement('canvas'); c.width = Math.round(w * scale); c.height = Math.round(h * scale);
     const ctx = c.getContext('2d');
-    ctx.fillStyle = pal.mode === 'dark' ? '#0d1530' : '#ffffff'; ctx.fillRect(0, 0, c.width, c.height);
+    if (!pal.transparent) { ctx.fillStyle = pal.print ? pal.bg : pal.mode === 'dark' ? '#0d1530' : '#ffffff'; ctx.fillRect(0, 0, c.width, c.height); }
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.save(); if (this.spec.zoom === 'px') ctx.transform(this.pz.k, 0, 0, this.pz.k, this.pz.tx, this.pz.ty);
     const L = this.spec.render(ctx, w, h, this, pal); ctx.restore();
@@ -443,6 +443,7 @@ export class Figure {
       else for (const [k, v] of Object.entries(c)) download(`${base}-${k}.csv`, v, 'text/csv');
     } else if (kind === 'json') download(base + '.json', JSON.stringify({ figure: this.id, title: this.spec.title, annotations: this.annos, data: this.json() }, null, 1), 'application/json');
     else if (kind === 'pdf') hooks.pdf?.(this);
+    else if (kind === 'pub') hooks.pub?.(this);
   }
   state() { return { view: this.view, pz: this.pz, annos: this.annos }; }
   restore(s) { if (!s) return; this.view = s.view || this.view; this.pz = s.pz || this.pz; this.annos = s.annos || []; this.redraw(); }

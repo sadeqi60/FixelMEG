@@ -138,7 +138,7 @@ async function restore(ses, req, got) {
           }
           case 'set_bads': if (haveMeg) { await eng.call('set_bads', [JSON.stringify(p.bads)]); S.info.bads = p.bads; S.info.channels.forEach(c => c.bad = p.bads.includes(c.name)); } break;
           case 'set_events': if (haveMeg) { const r = JSON.parse(await eng.call('set_events', [JSON.stringify(p.events)])); S.eventLabels = { ...(S.eventLabels || {}), ...p.labels }; APP.renderEvents({ ...r, samples: p.events.map(e => e[0]), ids: p.events.map(e => e[1]), channel: p.source }); } break;
-          case 'psd': if (haveMeg) await APP.runPsd(p.type); break;
+          case 'psd': if (haveMeg) await APP.runPsd(p.types || p.type); break;
           case 'filter': if (haveMeg) await APP.runFilter(p); break;
           case 'ica_fit': if (haveMeg) await APP.runIcaFit(p.n, p.seed); break;
           case 'ica_apply': if (haveMeg && S.ica) { S.icaEx = new Set(p.exclude); await APP.runIcaApply(p.exclude); } break;
@@ -149,13 +149,17 @@ async function restore(ses, req, got) {
             if (!haveMri) break;
             const ba = R.slice(k + 1).find(x => x.op === 'build_anatomy');
             const emb = ses.embedded?.labels && ses.embedded.labels.model === p.model ? { labels: b64(ses.embedded.labels.gzip_base64) } : null;
-            await A.runSegment(p.model, p.device, ba?.params.spacing ?? 5, emb);
+            await A.runSegment(p.model, p.device, ba?.params.options ?? ba?.params.spacing ?? 5, emb);
             break;
           }
           case 'build_anatomy': break; // done with segment
+          case 'load_atlas': if (S.anatReady) await A.ensureAtlas('mni:' + p.id); break;
+          case 'combine_atlases': if (S.anatReady) { const ia = S.atlases.findIndex(a => a.id === p.a), ib = S.atlases.findIndex(a => a.id === p.b); if (ia >= 0 && ib >= 0) { const r = JSON.parse(await eng.call('combine_atlases', [ia, ib])); if (!S.atlases.some(x => x.id === r.atlas.id)) S.atlases.push(r.atlas); A.fillAtlasSelects(); } } break;
           case 'set_trans': if (haveMri && haveMeg && S.anatReady) await A.applyTrans(p.trans, p.method); break;
           case 'inverse': if (S.anatReady && haveMeg && S.conds.length) await A.runInverse(p); break;
           case 'connectivity': if (S.anatReady && haveMeg) await A.runConnectivity(p); break;
+          case 'region_psd': if (S.anatReady && haveMeg) await A.runRegionPsd(p); break;
+          case 'band_map': if (S.anatReady && haveMeg) await A.runBandMap(p); break;
           default: break;
         }
       } catch (e) { console.error('restore step failed', op, e); toast(`Restore: step "${op}" failed: ${e.message || e}`, true); }
