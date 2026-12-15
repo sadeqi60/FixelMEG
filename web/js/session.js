@@ -8,6 +8,7 @@ import { bus, figures, download } from './fig.js';
 import * as APP from './app.js';
 import * as A from './anat.js';
 import * as IN from './inputs.js';
+import * as ST from './states.js';
 
 let UI = {};
 export function init(ui) {
@@ -160,6 +161,7 @@ async function restore(ses, req, got) {
           case 'connectivity': if (S.anatReady && haveMeg) await A.runConnectivity(p); break;
           case 'region_psd': if (S.anatReady && haveMeg) await A.runRegionPsd(p); break;
           case 'band_map': if (S.anatReady && haveMeg) await A.runBandMap(p); break;
+          case 'hmm': if (haveMeg && (p.req.data === 'sensors' || S.anatReady)) await ST.runHmm(p.req, p.opts); break;
           default: break;
         }
       } catch (e) { console.error('restore step failed', op, e); toast(`Restore: step "${op}" failed: ${e.message || e}`, true); }

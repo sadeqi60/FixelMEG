@@ -53,7 +53,8 @@
   <button data-view="coreg"><i>5</i><span>Coreg</span></button>
   <button data-view="source"><i>6</i><span>Source</span></button>
   <button data-view="conn"><i>7</i><span>Network</span></button>
-  <button data-view="report"><i>8</i><span>Report</span></button>
+  <button data-view="hmm"><i>8</i><span>States</span></button>
+  <button data-view="report"><i>9</i><span>Report</span></button>
   <div class="spacer"></div>
   <div id="joblog" title="Recent jobs"></div>
 </nav>
@@ -183,10 +184,27 @@
   </div>
 </section>
 
+<!-- ================================================================= HMM -->
+<section id="view-hmm" class="view" data-title="Brain states (HMM)">
+  <div class="sec-head">
+    <div><div class="kicker">Step 8</div><h1>Brain states</h1><p class="lede">Time-delay-embedded or amplitude-envelope hidden Markov model (after osl-dynamic): state time courses, summary statistics, state power maps and coherence networks. Fitted on WebGPU or CPU threads.</p></div>
+    <div class="sec-tools" data-section="hmm"></div>
+  </div>
+  <div class="dash">
+  <div class="fig" id="f-hmm-tc" style="grid-area:tc"></div>
+  <div class="fig" id="f-hmm-trans" style="grid-area:tr"></div>
+  <div class="fig" id="f-hmm-pow" style="grid-area:pw"></div>
+  <div class="fig" id="f-hmm-coh" style="grid-area:coh"></div>
+  <div class="fig" id="f-hmm-stats" style="grid-area:st"></div>
+  <div class="fig" id="f-hmm-psd" style="grid-area:psd"></div>
+  <div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>States</h3><span class="note" id="hmm-note"></span></div><div id="hmm-table" class="scroll"></div></div>
+  </div>
+</section>
+
 <!-- ============================================================== REPORT -->
 <section id="view-report" class="view" data-title="Report">
   <div class="sec-head">
-    <div><div class="kicker">Step 8</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
+    <div><div class="kicker">Step 9</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
     <div class="sec-tools" data-section="report"></div>
   </div>
   <div class="dash">
@@ -332,6 +350,33 @@
           <div class="form"><label>scalp opacity<input id="co-op" type="range" min="0.05" max="1" step="0.05" value="0.35"></label>
             <label>camera<select id="co-view"><option value="lat-l">left</option><option value="lat-r">right</option><option value="front">front</option><option value="back">back</option><option value="top">top</option></select></label></div>
           <div class="formula" data-formula="icp"></div>
+        </div>
+        <!-- hmm -->
+        <div class="ctl" data-view="hmm">
+          <h4>Data</h4>
+          <div class="form">
+            <label>space<select id="hmm-data"><option value="parcels">source parcels</option><option value="sensors">sensors</option></select></label>
+            <label>atlas / sensors<span class="pair"><select id="hmm-atlas"></select><select id="hmm-sensor" hidden><option>grad</option><option>mag</option><option>eeg</option></select></span></label>
+            <label>start (s)<input id="hmm-tmin" type="number" value="0" step="10" min="0"></label>
+            <label>end (s)<input id="hmm-tmax" type="number" value="100000" step="10"></label>
+            <label>band (Hz)<span class="pair"><input id="hmm-fmin" type="number" value="1" step="0.5"><input id="hmm-fmax" type="number" value="45" step="1"></span></label>
+            <label>resample (Hz)<input id="hmm-fs" type="number" value="250" step="25"></label>
+          </div>
+          <label class="check"><input id="hmm-orth" type="checkbox" checked> leakage correction (symmetric orthogonalisation)</label>
+          <h4>Model</h4>
+          <div class="form">
+            <label>observation model<select id="hmm-mode"><option value="tde">TDE-HMM (spectral states)</option><option value="ae">AE-HMM (amplitude envelopes)</option></select></label>
+            <label>states<input id="hmm-k" type="number" value="8" min="2" max="16"></label>
+            <label>embeddings (lags)<input id="hmm-emb" type="number" value="15" min="1" max="41" step="2"></label>
+            <label>PCA dims (0 = auto)<input id="hmm-pca" type="number" value="0" min="0" max="200"></label>
+            <label>initialisations<input id="hmm-ninit" type="number" value="3" min="1" max="20"></label>
+            <label>max EM iterations<input id="hmm-iter" type="number" value="200" min="5" max="2000"></label>
+            <label>seed<input id="hmm-seed" type="number" value="42"></label>
+            <label>device<select id="hmm-dev"><option value="auto">auto (WebGPU → CPU)</option><option value="cpu">CPU threads</option></select></label>
+          </div>
+          <button id="hmm-run" class="btn primary wide">Fit brain-state model</button>
+          <div class="progress"><div id="hmm-bar"></div></div><div class="out" id="hmm-out"></div>
+          <div class="formula" data-formula="hmm"></div>
         </div>
         <!-- source -->
         <div class="ctl" data-view="source">

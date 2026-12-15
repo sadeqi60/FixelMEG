@@ -15,6 +15,7 @@ import * as REP from './report.js';
 import './pubexport.js';
 import { MultiSelect } from './multisel.js';
 import { initLayout } from './layout.js';
+import './states.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';

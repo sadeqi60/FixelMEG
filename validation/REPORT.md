@@ -74,3 +74,23 @@ Native timings on the MNE sample subject (5 mm spacing, 5273 cortical + 1685 vol
 19 deep meshes 8.6 s; MNI registration < 0.1 s; sampling a cortical MNI atlas 0.8–1.4 s, a subcortical or
 cerebellar atlas ~50 ms; region PSD for 219 regions (Schaefer 200 + deep) 0.32 s; source band-power map
 0.8 s (cortical) / 1.4 s (mixed); wPLI on DK + 19 deep structures (87 regions) 5.4 s including the mixed inverse.
+
+## 5. Brain-state HMM (TDE-HMM / AE-HMM)
+
+`val_hmm.py` (results in `val_hmm.json`), run against `fxcli hmm`. osl-dynamic itself could not be installed in the validation
+environment (no wheel for this Python), so each part is checked against the reference implementation of the same algorithm:
+
+| Component | Reference | Result (max relative error) |
+|---|---|---|
+| Baum–Welch EM, zero-mean full-covariance states (TDE-HMM), 15 iterations | hmmlearn 0.3.3 `GaussianHMM` (scaling) | log-likelihood history 8e-13, transition matrix 2e-12, covariances 2e-12, state probabilities 1.6e-10 abs, Viterbi path identical |
+| Baum–Welch EM, learned means (AE-HMM) | same | log-likelihood 3e-15, means 6e-16, covariances 8e-15, Viterbi identical |
+| Time-delay embedding + PCA + standardisation | NumPy port of osl-dynamic `time_embed` / `pca` | embedded data identical, PCA scores 9e-13 |
+| Fractional occupancy, lifetimes, intervals, switching rate | NumPy port of `osl_dynamic.analysis.modes` | ≤ 7e-16 |
+| DPSS tapers (N=500, NW=4, 7 tapers) | `scipy.signal.windows.dpss` | 9e-12 |
+| State multitaper spectra / coherence (α = 1) | direct SciPy multitaper | PSD 1e-12, coherence 2e-13 |
+| Symmetric orthogonalisation (leakage correction) | SVD formula (Colclough 2015) | 8e-8 (f32 data) |
+| WebGPU fitter vs CPU fitter (T=20 000, D=40, K=6, 12 EM iterations) | `fxcli hmmgpu` on Vulkan (lavapipe) | log-likelihood 1e-7, state probabilities 6e-6 abs, covariances 2e-6 abs (f32 GPU arithmetic) |
+| State recovery on simulated data (K=4, D=6, T=20 000) | ground truth | > 95 % of samples assigned to the right state (unit test) |
+
+Browser: sensor-space TDE-HMM on the 20 s MNE sample (203 gradiometers → 40 PCs → 15 lags → 80 PCs, 150 Hz, K=5):
+data preparation 0.5 s, fit 14 s on WebGPU (SwiftShader software adapter in headless Chrome; a hardware GPU is much faster).

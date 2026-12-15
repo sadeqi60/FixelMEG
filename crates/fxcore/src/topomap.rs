@@ -115,6 +115,16 @@ pub fn build(info: &MeasInfo, kind: &str, grid: usize) -> Option<Topo> {
 impl Topo {
     /// vals: per channel (full info.chs indexing). Returns the grid*grid image
     /// (values outside the head circle are extrapolated; callers clip to the circle).
+    /// Like [`Topo::render`] but gradiometer pairs are summed (keeps the sign;
+    /// right for additive quantities such as band power).
+    pub fn render_sum(&self, vals: &[f64]) -> Vec<f32> {
+        let v: Vec<f32> = self.groups.iter().map(|g| g.iter().map(|&c| vals[c]).sum::<f64>() as f32).collect();
+        let n = v.len();
+        (0..self.grid * self.grid)
+            .map(|k| self.interp[k * n..(k + 1) * n].iter().zip(v.iter()).map(|(a, b)| a * b).sum())
+            .collect()
+    }
+
     pub fn render(&self, vals: &[f64]) -> Vec<f32> {
         let v: Vec<f32> = self
             .groups

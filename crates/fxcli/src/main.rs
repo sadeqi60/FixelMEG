@@ -37,6 +37,105 @@ fn fmat(v: &Value) -> linalg::Mat {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args[1].as_str() {
+        "hmm" => {
+            // args: spec.json out.json — numerical checks of fxcore::hmm against Python references
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&args[2]).unwrap()).unwrap();
+            let rd = |k: &str| -> Vec<f64> {
+                std::fs::read(spec[k].as_str().unwrap()).unwrap().chunks(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()
+            };
+            let fv = |v: &Value| -> Vec<f64> { v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect() };
+            let us = |k: &str| spec[k].as_u64().unwrap() as usize;
+            let out = match spec["op"].as_str().unwrap() {
+                "em" => {
+                    let (t, d, k) = (us("t"), us("d"), us("k"));
+                    let s = hmm::Series { x: rd("x"), t, d };
+                    let mut p = hmm::HmmParams { k, d, pi: fv(&spec["pi"]), trans: fv(&spec["trans"]), means: fv(&spec["means"]), covs: fv(&spec["covs"]), learn_means: spec["learn_means"].as_bool().unwrap() };
+                    let eps = spec["eps"].as_f64().unwrap();
+                    let mut lls = vec![];
+                    for _ in 0..us("n_iter") {
+                        lls.push(hmm::em_step(&s, &mut p, eps).loglik);
+                    }
+                    let ll = hmm::log_likelihoods(&s, &p);
+                    let e = hmm::forward_backward(&ll, t, k, &p.pi, &p.trans);
+                    let vit = hmm::viterbi(&ll, t, k, &p.pi, &p.trans);
+                    serde_json::json!({"logliks": lls, "final_loglik": e.loglik, "pi": p.pi, "trans": p.trans, "means": p.means, "covs": p.covs, "gamma": e.gamma, "viterbi": vit})
+                }
+                "tde_pca" => {
+                    let (t, d) = (us("t"), us("d"));
+                    let s = hmm::Series { x: rd("x"), t, d };
+                    let te = hmm::time_embed(&s, us("n_emb"));
+                    let (mut pc, comp, ev) = hmm::pca(&te, us("n_pca"));
+                    pc.standardize();
+                    serde_json::json!({"te_first_row": te.row(0), "te_t": te.t, "pc": pc.x, "pc_t": pc.t, "components": comp.data, "explained": ev})
+                }
+                "stats" => {
+                    let st: Vec<usize> = spec["states"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
+                    serde_json::to_value(hmm::summary_stats(&st, us("k"), spec["fs"].as_f64().unwrap())).unwrap()
+                }
+                "dpss" => serde_json::json!({"tapers": hmm::dpss(us("n"), spec["nw"].as_f64().unwrap(), us("k"))}),
+                "spectra" => {
+                    let (t, d, k) = (us("t"), us("d"), us("k"));
+                    let s = hmm::Series { x: rd("x"), t, d };
+                    let a = rd("alpha");
+                    let r = hmm::state_spectra(&s, &a, k, spec["fs"].as_f64().unwrap(), us("win"), spec["nw"].as_f64().unwrap(), us("n_tapers"), spec["fmin"].as_f64().unwrap(), spec["fmax"].as_f64().unwrap());
+                    serde_json::json!({"freqs": r.freqs, "psd": r.psd, "coh": r.coh})
+                }
+                "orth" => {
+                    let (n, nt) = (us("n"), us("nt"));
+                    let mut x: Vec<f32> = rd("x").iter().map(|v| *v as f32).collect();
+                    hmm::symmetric_orthogonalise(&mut x, n, nt);
+                    serde_json::json!({"x": x})
+                }
+                o => panic!("unknown op {o}"),
+            };
+            std::fs::write(&args[3], out.to_string()).unwrap();
+        }
+        "hmmgpu" => {
+            // args: T D K — compare one-iteration GPU and CPU EM and time full fits
+            let (t, d, k): (usize, usize, usize) = (args[2].parse().unwrap(), args[3].parse().unwrap(), args[4].parse().unwrap());
+            let mut rng = hmm::Rng::new(5);
+            let mut covs = vec![];
+            for j in 0..k {
+                let a: Vec<f64> = (0..d * d).map(|_| rng.normal()).collect();
+                for r in 0..d {
+                    for c in 0..d {
+                        let mut s = 0.0;
+                        for q in 0..d { s += a[r * d + q] * a[c * d + q]; }
+                        covs.push(s / d as f64 + if r == c { 0.5 + j as f64 * 0.1 } else { 0.0 });
+                    }
+                }
+            }
+            let trans: Vec<f64> = (0..k * k).map(|i| if i / k == i % k { 0.97 } else { 0.03 / (k - 1) as f64 }).collect();
+            let p = hmm::HmmParams { k, d, pi: vec![1.0 / k as f64; k], trans, means: vec![0.0; k * d], covs, learn_means: false };
+            let (s, _) = hmm::simulate(&p, t, 9);
+            let ctx = pollster::block_on(fxgpu::GpuContext::new()).unwrap();
+            eprintln!("adapter {} {}", ctx.info.adapter, ctx.info.backend);
+            let o = hmm::FitOptions { k, n_init: 1, n_init_iter: 2, max_iter: 10, tol: 0.0, ..Default::default() };
+            let t0 = std::time::Instant::now();
+            let rc = hmm::fit(&s, &o, &|_, _| {});
+            let tc = t0.elapsed();
+            let t0 = std::time::Instant::now();
+            let rg = pollster::block_on(fxgpu::hmm::fit_gpu(&ctx, &s, &o, &|_, _| {})).unwrap();
+            let tg = t0.elapsed();
+            let dl = rc.history.iter().zip(&rg.history).map(|(a, b)| ((a - b) / a).abs()).fold(0.0, f64::max);
+            let dg = rc.gamma.iter().zip(&rg.gamma).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+            let dc = rc.params.covs.iter().zip(&rg.params.covs).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+            println!("{}", serde_json::json!({"T": t, "D": d, "K": k, "iters": rc.n_iter + 2, "cpu_s": tc.as_secs_f64(), "gpu_s": tg.as_secs_f64(), "adapter": ctx.info.adapter,
+                "max_rel_loglik_diff": dl, "max_abs_gamma_diff": dg, "max_abs_cov_diff": dc}));
+        }
+        "hmme2e" => {
+            // args: raw.fif request.json — sensor/parcel HMM on a recording (parcel mode needs anatomy, use the app)
+            let mut ses = session::Session::new();
+            ses.load_fif(&std::fs::read(&args[2]).unwrap()).unwrap();
+            let req: session_hmm::HmmRequest = serde_json::from_str(&std::fs::read_to_string(&args[3]).unwrap()).unwrap();
+            let t0 = std::time::Instant::now();
+            let meta = ses.hmm_prepare(&req).unwrap();
+            eprintln!("prepare {:?} {}", t0.elapsed(), meta);
+            let o: hmm::FitOptions = serde_json::from_str(&std::fs::read_to_string(&args[3]).unwrap()).unwrap();
+            let r = ses.hmm_fit(&o, &|m, _| eprintln!("{m}")).unwrap();
+            eprintln!("total {:?}", t0.elapsed());
+            println!("{}", serde_json::json!({"stats": r["stats"]["fractional_occupancy"], "lt": r["stats"]["mean_lifetime"], "n_iter": r["n_iter"], "ms": r["ms"], "freqs": r["freqs"].as_array().unwrap().len()}));
+        }
         "filter" => {
             let buf = std::fs::read(&args[2]).unwrap();
             let t0 = std::time::Instant::now();

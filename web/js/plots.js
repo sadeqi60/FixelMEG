@@ -356,7 +356,7 @@ export function matrix(ctx, w, h, pal, d) {
   ctx.strokeStyle = pal.axis; ctx.lineWidth = 0.8; ctx.strokeRect(L.x, L.y, s, s);
   colorbar(ctx, L.x + s + (rh >= 9 ? 120 : 14), L.y, 10, s, cmap, lo, hi, '', pal, true);
   ctx.fillStyle = pal.dim; ctx.font = font(pal, 10); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  ctx.fillText(d.directed ? 'rows: target ← columns: source' : `${n} regions${nc < n ? ` · showing ${nr}×${nc}` : ''}`, L.x, L.y + s + 6);
+  ctx.fillText(d.caption ?? (d.directed ? 'rows: target ← columns: source' : `${n} regions${nc < n ? ` · showing ${nr}×${nc}` : ''}`), L.x, L.y + s + 6);
   return L;
 }
 
