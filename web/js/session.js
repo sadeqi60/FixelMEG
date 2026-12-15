@@ -11,6 +11,7 @@ import * as APP from './app.js';
 import * as A from './anat.js';
 import * as IN from './inputs.js';
 import * as ST from './states.js';
+import * as AN from './analyses.js';
 
 let UI = {};
 export function init(ui) {
@@ -138,6 +139,9 @@ async function restore(ses, req, got) {
           case 'erp': if (haveMeg && S.conds.length) await APP.runErp(p); break;
           case 'sleep_hypnogram': if (haveMeg) { const blob = new Blob([p.hypnogram.map(c => ['W', 'N1', 'N2', 'N3', 'R'][c] ?? '?').join('\n')]); await SLP.loadHypnogram(new File([blob], p.file?.name || 'hypnogram.txt'), { noRecord: true }); } break;
           case 'sleep': if (haveMeg) await SLP.runSleep(p.req); break;
+          case 'tfr': if (haveMeg && S.conds.length) await AN.runTfr(p.req); break;
+          case 'cluster': if (haveMeg && S.conds.length) await AN.runCluster(p.req); break;
+          case 'decode': if (haveMeg && S.conds.length) await AN.runDecode(p.req); break;
           case 'set_montage': if (haveMeg) await EEG.applyMontage(p.name, p.custom, { noRecord: true }); break;
           case 'set_reference': if (haveMeg) await EEG.applyReference(p.kind, p.chans, { noRecord: true }); break;
           case 'set_modality': if (haveMeg) await EEG.setModality(p.modality, { noRecord: true }); break;

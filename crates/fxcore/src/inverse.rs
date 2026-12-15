@@ -4,7 +4,7 @@
 
 use crate::cov::{whitener, PreparedCov};
 use crate::geom::*;
-use crate::linalg::{eigh3, inv3, pinv_sym, svd_thin, Mat};
+use crate::linalg::{eigh, eigh3, inv3, pinv_sym, svd_thin, Mat};
 use rayon::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -547,8 +547,10 @@ impl Kernel {
 
 /// LCMV beamformer (unit-noise-gain, max-power orientation, signs aligned with normals).
 /// `gain`: nch x 3n; `data_cov`, `noise_w` (whitener incl. projection) nch x nch.
+/// `rank`: number of eigenvalues kept when inverting the regularised whitened
+/// data covariance (MNE `_reg_pinv` with the info rank; None = full).
 /// Returns filters W (n x nch) such that s = W x.
-pub fn lcmv(gain: &Mat, data_cov: &Mat, noise_w: &Mat, normals: Option<&[V3]>, reg: f64) -> Mat {
+pub fn lcmv(gain: &Mat, data_cov: &Mat, noise_w: &Mat, normals: Option<&[V3]>, reg: f64, rank: Option<usize>) -> Mat {
     let ns = gain.cols / 3;
     let gw = noise_w.matmul(gain);
     let cw = noise_w.matmul(data_cov).matmul(&noise_w.t());
@@ -559,7 +561,26 @@ pub fn lcmv(gain: &Mat, data_cov: &Mat, noise_w: &Mat, normals: Option<&[V3]>, r
         let v = cr.at(i, i) + reg * tr;
         cr.set(i, i, v);
     }
-    let cinv = pinv_sym(&cr, 1e-10);
+    let cinv = match rank {
+        Some(r) => {
+            let (vals, vecs) = eigh(&cr);
+            let mut ci = Mat::zeros(n, n);
+            for k in (0..n).rev().take(r.min(n)) {
+                if vals[k] <= 0.0 {
+                    continue;
+                }
+                let iv = 1.0 / vals[k];
+                for i in 0..n {
+                    let a = vecs.at(i, k) * iv;
+                    for j in 0..n {
+                        ci.data[i * n + j] += a * vecs.at(j, k);
+                    }
+                }
+            }
+            ci
+        }
+        None => pinv_sym(&cr, 1e-10),
+    };
     let cinv2 = cinv.matmul(&cinv);
     let cig = cinv.matmul(&gw); // nch x 3n
     let ci2g = cinv2.matmul(&gw);
@@ -579,30 +600,30 @@ pub fn lcmv(gain: &Mat, data_cov: &Mat, noise_w: &Mat, normals: Option<&[V3]>, r
                     }
                 }
             }
-            // generalized eig: max eta^T a eta / eta^T b eta  -> eig of b^-1 a
-            let binv = inv3(&b);
+            // generalized eig: max eta^T a eta / eta^T b eta (MNE: eig of b^-1 a).
+            // Symmetric form: b = L L^T, eig of L^-1 a L^-T, eta = L^-T v.
+            let l = chol3(&b);
+            let li = inv3(&l);
             let mut m = [[0.0; 3]; 3];
             for i in 0..3 {
                 for j in 0..3 {
                     for k in 0..3 {
-                        m[i][j] += binv[i][k] * a[k][j];
+                        for q in 0..3 {
+                            m[i][j] += li[i][k] * a[k][q] * li[j][q];
+                        }
                     }
                 }
             }
-            // power iteration on m (non-symmetric 3x3, positive eigenvalues)
-            let mut eta = [1.0, 1.0, 1.0];
-            if let Some(nn) = normals {
-                eta = nn[s];
-            }
-            for _ in 0..60 {
-                let mut e2 = [0.0; 3];
-                for i in 0..3 {
-                    for j in 0..3 {
-                        e2[i] += m[i][j] * eta[j];
-                    }
+            let (vals, vecs) = eigh3(&m);
+            let imax = (0..3).max_by(|&x, &y| vals[x].abs().partial_cmp(&vals[y].abs()).unwrap()).unwrap();
+            let v = [vecs[0][imax], vecs[1][imax], vecs[2][imax]];
+            let mut e = [0.0; 3];
+            for i in 0..3 {
+                for k in 0..3 {
+                    e[i] += li[k][i] * v[k];
                 }
-                eta = normalize(e2);
             }
+            let mut eta = normalize(e);
             if let Some(nn) = normals {
                 if dot(eta, nn[s]) < 0.0 {
                     eta = scale(eta, -1.0);
@@ -627,4 +648,26 @@ pub fn lcmv(gain: &Mat, data_cov: &Mat, noise_w: &Mat, normals: Option<&[V3]>, r
         w.row_mut(s).copy_from_slice(r);
     }
     w.matmul(noise_w)
+}
+
+/// Beamformer output power per source, diag(W C W^T), for real filters W
+/// (DICS source power, MNE `apply_dics_csd` with real filters).
+pub fn beam_power(w: &Mat, c: &Mat) -> Vec<f64> {
+    let wc = w.matmul(c);
+    (0..w.rows).into_par_iter().map(|s| crate::linalg::dot(wc.row(s), w.row(s))).collect()
+}
+
+/// Lower Cholesky factor of a symmetric positive-definite 3x3 matrix.
+fn chol3(a: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut l = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..=i {
+            let mut s = a[i][j];
+            for k in 0..j {
+                s -= l[i][k] * l[j][k];
+            }
+            l[i][j] = if i == j { s.max(1e-300).sqrt() } else { s / l[j][j] };
+        }
+    }
+    l
 }

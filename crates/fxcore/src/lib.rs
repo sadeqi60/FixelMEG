@@ -29,4 +29,8 @@ pub mod session;
 pub mod session_hmm;
 pub mod session_eeg;
 pub mod sleep;
+pub mod tfr;
+pub mod stats;
+pub mod decode;
+pub mod session_analysis;
 pub mod session_sleep;

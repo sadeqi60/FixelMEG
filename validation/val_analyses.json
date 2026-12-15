@@ -1,0 +1,15 @@
+{
+ "tfr_power_rel": 1.0597125219125822e-15,
+ "tfr_itc_abs": 1.0630385460785874e-14,
+ "c1_stat_abs": 0.0,
+ "c1_clusters_equal": true,
+ "c1_p_abs": 0.0,
+ "c1_h0_abs": 2.842170943040401e-14,
+ "c1_n_clusters": 18,
+ "c2_stat_abs": 4.3076653355456074e-14,
+ "c2_thr_abs": 9.769962616701378e-15,
+ "c2_clusters_equal": true,
+ "c2_p_maxdiff": 0.0004999999999999449,
+ "auc_abs": 3.3306690738754696e-16,
+ "auc_peak": 0.9833333333333334
+}

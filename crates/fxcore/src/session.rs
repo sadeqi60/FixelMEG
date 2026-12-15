@@ -105,6 +105,10 @@ pub struct Session {
     pub annotations: Vec<(f64, f64, String)>,
     /// loaded hypnogram: (epoch length s, stage code per epoch)
     pub hypnogram: Option<(f64, Vec<i8>)>,
+    /// last time-resolved decoding result (label, tmin, tstep, AUC)
+    pub last_decode: Option<(String, f64, f64, Vec<f64>)>,
+    /// multi-subject group store
+    pub group: Vec<crate::session_analysis::GroupSubject>,
 }
 
 /// A cropped u16 volume in conformed space.
@@ -234,10 +238,16 @@ pub struct InverseRequest {
     pub lcmv_reg: f64,
     /// mixed source space: add the subcortical / cerebellar volume sources
     pub mixed: bool,
+    /// DICS: frequency band and the active / baseline windows (s)
+    pub dics_fmin: f64,
+    pub dics_fmax: f64,
+    pub dics_active: (f64, f64),
+    pub dics_baseline: (f64, f64),
 }
 impl Default for InverseRequest {
     fn default() -> Self {
-        InverseRequest { method: "dSPM".into(), snr: 3.0, loose: 0.2, depth: Some(0.8), pick_ori: "norm".into(), condition: 0, lcmv_reg: 0.05, mixed: false }
+        InverseRequest { method: "dSPM".into(), snr: 3.0, loose: 0.2, depth: Some(0.8), pick_ori: "norm".into(), condition: 0, lcmv_reg: 0.05, mixed: false,
+            dics_fmin: 8.0, dics_fmax: 12.0, dics_active: (0.0, 0.5), dics_baseline: (f64::NEG_INFINITY, 0.0) }
     }
 }
 
@@ -302,7 +312,7 @@ impl Session {
         Session { dk_colors: vec![[200, 200, 200]; 68], ..Default::default() }
     }
 
-    fn info(&self) -> Res<&MeasInfo> {
+    pub(crate) fn info(&self) -> Res<&MeasInfo> {
         self.info.as_ref().ok_or_else(|| "no MEG file loaded".to_string())
     }
 
@@ -1305,6 +1315,9 @@ impl Session {
         let d = self.meg_rows(&ev.data, ev.nt);
         let lambda2 = 1.0 / (req.snr * req.snr);
         let t1 = now_ms();
+        if req.method.eq_ignore_ascii_case("dics") {
+            return self.inverse_dics(req, t0, inv_ms);
+        }
         let (stc, signed) = if req.method.eq_ignore_ascii_case("lcmv") {
             let w = self.lcmv_filters(req.lcmv_reg, req.condition)?;
             let ns = w.rows;
@@ -1354,11 +1367,6 @@ impl Session {
     }
 
     fn lcmv_filters(&self, reg: f64, cond: usize) -> Res<Mat> {
-        let info = self.info()?;
-        let full = self.gain.as_ref().ok_or("no forward")?;
-        let an = self.anat.as_ref().unwrap();
-        let n_src = if self.inv_mixed { an.src.rr.len() } else { an.src.n_surf };
-        let gain = &full.select(&(0..full.rows).collect::<Vec<_>>(), &(0..3 * n_src).collect::<Vec<_>>());
         let (_, ep) = self.epochs.get(cond).ok_or("no epochs")?;
         let picks = &self.meg_picks;
         let segs: Vec<Vec<f32>> = ep.segments(0.0, ep.tmin + (ep.n_times - 1) as f64 / ep.sfreq).iter().map(|s| {
@@ -1371,8 +1379,23 @@ impl Session {
         }).collect();
         let nt = segs[0].len() / picks.len();
         let refs: Vec<(&[f32], usize)> = segs.iter().map(|s| (s.as_slice(), nt)).collect();
+        let info = self.info()?;
         let names: Vec<String> = picks.iter().map(|&c| info.chs[c].name.clone()).collect();
-        let dc = cov::empirical_cov(&refs, picks.len(), names.clone());
+        let dc = cov::empirical_cov(&refs, picks.len(), names);
+        self.beamformer_filters(&dc.data, reg)
+    }
+
+    /// Unit-noise-gain max-power beamformer filters (MNE `make_lcmv` / `make_dics`
+    /// with real filters) for a data covariance or real CSD of the picks, whitened
+    /// with the noise covariance (rank = channels − projectors).
+    pub(crate) fn beamformer_filters(&self, data_cov: &Mat, reg: f64) -> Res<Mat> {
+        let info = self.info()?;
+        let full = self.gain.as_ref().ok_or("no forward")?;
+        let an = self.anat.as_ref().unwrap();
+        let n_src = if self.inv_mixed { an.src.rr.len() } else { an.src.n_surf };
+        let gain = &full.select(&(0..full.rows).collect::<Vec<_>>(), &(0..3 * n_src).collect::<Vec<_>>());
+        let picks = &self.meg_picks;
+        let names: Vec<String> = picks.iter().map(|&c| info.chs[c].name.clone()).collect();
         let noise = match &self.noise_cov {
             Some(c) => c.clone(),
             None => self.ad_hoc_cov()?,
@@ -1384,7 +1407,31 @@ impl Session {
         let pc = cov::prepare_noise_cov(&noise.data, &proj, &[(0..n).collect()], &[rank]);
         let w = cov::whitener(&pc);
         let wp = w.matmul(&proj);
-        Ok(inverse::lcmv(gain, &dc.data, &wp, Some(&an.src.nn[..n_src]), reg))
+        Ok(inverse::lcmv(gain, data_cov, &wp, Some(&an.src.nn[..n_src]), reg, Some(n - nproj)))
+    }
+
+    /// DICS: source power change (dB) between the active and baseline windows in a band.
+    fn inverse_dics(&mut self, req: &InverseRequest, t0: f64, inv_ms: f64) -> Res<Value> {
+        let t1 = now_ms();
+        let (_, ep) = self.epochs.get(req.condition).ok_or("make epochs first")?;
+        let tlast = ep.tmin + (ep.n_times - 1) as f64 / ep.sfreq;
+        let act = (req.dics_active.0.max(ep.tmin), req.dics_active.1.min(tlast));
+        let base = (req.dics_baseline.0.max(ep.tmin), req.dics_baseline.1.min(tlast));
+        if act.1 <= act.0 || base.1 <= base.0 {
+            return Err("DICS needs non-empty active and baseline windows inside the epochs".into());
+        }
+        let (pa, pb) = self.dics_power(req.condition, req.dics_fmin, req.dics_fmax, act, base, req.lcmv_reg)?;
+        let stc: Vec<f32> = pa.iter().zip(&pb).map(|(a, b)| (10.0 * (a / b.max(1e-300)).log10()) as f32).collect();
+        let ns = stc.len();
+        let (pk, pv) = stc.iter().enumerate().fold((0, 0f32), |b, (i, &v)| if v.abs() > b.1.abs() { (i, v) } else { b });
+        let n_surf = self.anat.as_ref().unwrap().src.n_surf;
+        let tmid = 0.5 * (act.0 + act.1);
+        let out = json!({"ms": now_ms() - t0, "make_inverse_ms": inv_ms, "apply_ms": now_ms() - t1, "n_src": ns, "nt": 1, "tmin": tmid, "tstep": 1.0 / self.sfreq,
+            "peak": {"src": pk, "t": tmid, "value": pv, "pos": scale(self.anat.as_ref().unwrap().src.rr[pk], 1e3),
+                     "label": self.atlases.iter().find(|a| a.src_parcel[pk] != anatomy::NONE).map(|a| a.labels[a.src_parcel[pk] as usize].clone())},
+            "signed": true, "mixed": self.inv_mixed, "n_surf": n_surf, "units": "dB", "dics": {"fmin": req.dics_fmin, "fmax": req.dics_fmax, "active": act, "baseline": base}});
+        self.stc = Some(Stc { data: stc, n_src: ns, nt: 1, tmin: tmid, tstep: 1.0 / self.sfreq, signed: true, method: "DICS".into(), cond: self.evokeds[req.condition].name.clone() });
+        Ok(out)
     }
 
     pub fn stc_data(&self) -> Res<&[f32]> {

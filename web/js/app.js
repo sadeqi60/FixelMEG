@@ -18,6 +18,7 @@ import { MultiSelect } from './multisel.js';
 import { initLayout } from './layout.js';
 import './states.js';
 import './sleep.js';
+import './analyses.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';
@@ -556,6 +557,7 @@ function fillCondSelects(conds) {
   for (const sel of [$('ev-cond'), $('src-cond'), $('diff-a'), $('diff-b')]) sel.innerHTML = conds.map((c, i) => `<option value="${i}">${esc(c.name)} (n=${c.nave})</option>`).join('');
   if (conds.length > 1) $('diff-b').value = '1';
   $('erp-table').innerHTML = '';
+  document.dispatchEvent(new CustomEvent('fx-conds', { detail: conds }));
 }
 export async function runErp(req) {
   const r = await job('ERP measures', () => eng.json('erp_measures', [JSON.stringify(req)]));
