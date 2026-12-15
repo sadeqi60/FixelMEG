@@ -1,0 +1,30 @@
+{
+ "3-layer (0.3, 0.006, 0.3), IP approach": {
+  "n_electrodes": 60,
+  "n_sources": 516,
+  "bem_vertices": [
+   642,
+   642,
+   642
+  ],
+  "rel_frobenius": 0.3417278180199091,
+  "rel_frobenius_avg_ref": 8.274941541912323e-05,
+  "min_per_source_corr": 0.9999999462429472,
+  "mne_s": 4.3,
+  "fixelmeg_s": 0.7
+ },
+ "3-layer (0.33, 0.0132, 0.33)": {
+  "n_electrodes": 60,
+  "n_sources": 516,
+  "bem_vertices": [
+   642,
+   642,
+   642
+  ],
+  "rel_frobenius": 0.30913861476525895,
+  "rel_frobenius_avg_ref": 8.474864275593911e-05,
+  "min_per_source_corr": 0.9999999181599343,
+  "mne_s": 3.93,
+  "fixelmeg_s": 0.87
+ }
+}

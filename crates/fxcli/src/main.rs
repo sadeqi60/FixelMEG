@@ -136,6 +136,41 @@ fn main() {
             eprintln!("total {:?}", t0.elapsed());
             println!("{}", serde_json::json!({"stats": r["stats"]["fractional_occupancy"], "lt": r["stats"]["mean_lifetime"], "n_iter": r["n_iter"], "ms": r["ms"], "freqs": r["freqs"].as_array().unwrap().len()}));
         }
+        "eegread" => {
+            // args: kind file [file2 [file3]] out.bin — read an EEG file, dump data (f32, ch x t) and print header JSON
+            let mut ses = session::Session::new();
+            let rd = |i: usize| std::fs::read(&args[i]).unwrap();
+            let r = match args[2].as_str() {
+                "edf" => ses.load_edf(&rd(3)).unwrap(),
+                "vhdr" => ses.load_brainvision(&String::from_utf8_lossy(&rd(3)), &rd(4), Some(&String::from_utf8_lossy(&rd(5)))).unwrap(),
+                "set" => { let f = if args.len() > 5 { Some(rd(4)) } else { None }; ses.load_set(&rd(3), f.as_deref()).unwrap() }
+                k => panic!("{k}"),
+            };
+            write_f32(args.last().unwrap(), &ses.data);
+            let ev: Vec<[i64; 3]> = ses.events.clone();
+            println!("{}", serde_json::json!({"sfreq": ses.sfreq, "n_times": ses.n_times, "names": ses.info.as_ref().unwrap().ch_names(),
+                "kinds": ses.info.as_ref().unwrap().chs.iter().map(|c| c.type_str()).collect::<Vec<_>>(), "events": ev, "notes": r["notes"]}));
+        }
+        "eegfwd" => {
+            // args: spec.json out.bin — 3-layer BEM EEG forward (validation vs MNE)
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&args[2]).unwrap()).unwrap();
+            let surfs: Vec<mesh::Surface> = spec["surfs"].as_array().unwrap().iter().map(|sv| {
+                let tris: Vec<[usize; 3]> = sv["tris"].as_array().unwrap().iter().map(|t| {
+                    let a = t.as_array().unwrap();
+                    [a[0].as_u64().unwrap() as usize, a[1].as_u64().unwrap() as usize, a[2].as_u64().unwrap() as usize]
+                }).collect();
+                mesh::Surface::new(v3s(&sv["rr"]), tris)
+            }).collect();
+            let sig: Vec<f64> = spec["sigma"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            let t0 = std::time::Instant::now();
+            let bem = forward::BemModel::new(surfs, &sig);
+            let t1 = t0.elapsed();
+            let els = v3s(&spec["els"]);
+            let sol = bem.specify_els(&els);
+            let g = bem.eeg_pot(&v3s(&spec["src"]), &sol);
+            eprintln!("bem {:?} total {:?}", t1, t0.elapsed());
+            write_f64(&args[3], &g.data);
+        }
         "filter" => {
             let buf = std::fs::read(&args[2]).unwrap();
             let t0 = std::time::Instant::now();

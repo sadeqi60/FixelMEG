@@ -247,10 +247,16 @@ pub fn next_fast_len(n: usize) -> usize {
 /// FFT-based resampling of each row (like scipy.signal.resample / MNE with
 /// npad and reflect-limited padding). Returns new data and new n_times.
 pub fn resample(data: &[f32], n_chan: usize, n_times: usize, up: f64, down: f64) -> (Vec<f32>, usize) {
-    let ratio = up / down;
-    let new_n = ((n_times as f64) * ratio).round() as usize;
     // pad to reduce edge effects
     let npad = (n_times / 20).max(100).min(n_times.saturating_sub(1));
+    resample_pad(data, n_chan, n_times, up, down, npad)
+}
+
+/// [`resample`] with an explicit reflect-limited padding (0 = plain FFT
+/// resampling, as MNE's `resample(npad=0)` / scipy.signal.resample).
+pub fn resample_pad(data: &[f32], n_chan: usize, n_times: usize, up: f64, down: f64, npad: usize) -> (Vec<f32>, usize) {
+    let ratio = up / down;
+    let new_n = ((n_times as f64) * ratio).round() as usize;
     let padded = n_times + 2 * npad;
     let new_padded = ((padded as f64) * ratio).round() as usize;
     let mut planner = FftPlanner::<f64>::new();

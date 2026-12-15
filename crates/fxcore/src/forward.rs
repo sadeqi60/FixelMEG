@@ -103,6 +103,10 @@ pub struct BemModel {
     /// LU of the collocation matrix (np_tot x np_tot)
     lu: Mat,
     piv: Vec<usize>,
+    /// isolated-problem (IP) approach for 3-layer models with a poorly
+    /// conducting skull (MNE: sigma_skull / sigma_brain <= 0.1): the
+    /// homogeneous inner-skull solution and the conductivity ratio
+    ip: Option<(Mat, f64)>,
 }
 
 fn calc_beta(rk: V3, rk_norm: f64, rk1: V3, rk1_norm: f64) -> f64 {
@@ -252,7 +256,122 @@ impl BemModel {
         // we need X = C @ inv(M); factor M^T so that M^T X^T = C^T
         let mut mt = coeff.t();
         let piv = lu_factor(&mut mt);
-        BemModel { surfs, sigma: conductivities.to_vec(), source_mult, field_mult, gamma, lu: mt, piv }
+        // IP approach (MNE `_fwd_bem_ip_modify_solution`)
+        let ip = if ns == 3 && conductivities[1] / conductivities[2] <= 0.1 {
+            let last = &surfs[2..];
+            let mut c = bem_lin_pot_coeff(last);
+            let n = c.rows;
+            let defl = 1.0 / n as f64;
+            for v in c.data.iter_mut() {
+                *v = defl - *v * pi2;
+            }
+            for i in 0..n {
+                let v = c.at(i, i) + 1.0;
+                c.set(i, i, v);
+            }
+            let mut lu = c.clone();
+            let p = lu_factor(&mut lu);
+            let inv = lu_solve(&lu, &p, &Mat::eye(n));
+            Some((inv, conductivities[1] / conductivities[2]))
+        } else {
+            None
+        };
+        BemModel { surfs, sigma: conductivities.to_vec(), source_mult, field_mult, gamma, lu: mt, piv, ip }
+    }
+
+    /// rows @ solution, where solution = inv(collocation matrix) (with the IP
+    /// modification for 3-layer models). `rows` is n x n_tot.
+    fn apply_solution(&self, rows: &Mat) -> Mat {
+        let solt = lu_solve(&self.lu, &self.piv, &rows.t());
+        let mut x = solt.t();
+        if let Some((ip, ip_mult)) = &self.ip {
+            let n_last = self.surfs[2].rr.len();
+            let n_tot = x.cols;
+            let l0 = n_tot - n_last;
+            let mult = (1.0 + ip_mult) / ip_mult;
+            let xl = x.select(&(0..x.rows).collect::<Vec<_>>(), &(l0..n_tot).collect::<Vec<_>>());
+            let cl = rows.select(&(0..rows.rows).collect::<Vec<_>>(), &(l0..n_tot).collect::<Vec<_>>());
+            let a = xl.matmul(ip);
+            let b = cl.matmul(ip);
+            for r in 0..x.rows {
+                for j in 0..n_last {
+                    let v = xl.at(r, j) - 2.0 * a.at(r, j) + mult * b.at(r, j);
+                    x.set(r, l0 + j, v);
+                }
+            }
+            x.data.iter_mut().for_each(|v| *v *= ip_mult);
+        }
+        x
+    }
+
+    fn mults(&self) -> Vec<f64> {
+        let mut m = vec![];
+        for (si, s) in self.surfs.iter().enumerate() {
+            for _ in 0..s.rr.len() {
+                m.push(self.source_mult[si] / (4.0 * PI));
+            }
+        }
+        m
+    }
+
+    /// EEG electrode solution (MNE `_bem_specify_els`): electrodes (metres, BEM
+    /// frame) are projected onto the outermost surface and the solution rows of
+    /// the triangle's vertices interpolated. n_el x n_bem_vertices.
+    pub fn specify_els(&self, els: &[V3]) -> Mat {
+        let scalp = &self.surfs[0];
+        let n_tot: usize = self.surfs.iter().map(|s| s.rr.len()).sum();
+        let mut e = Mat::zeros(els.len(), n_tot);
+        for (i, p) in els.iter().enumerate() {
+            let (t, w) = nearest_on_surface(scalp, *p);
+            for k in 0..3 {
+                e.data[i * n_tot + scalp.tris[t][k]] += w[k];
+            }
+        }
+        let mut sol = self.apply_solution(&e);
+        sol.scale_cols(&self.mults());
+        sol
+    }
+
+    /// EEG forward potentials (n_el x 3n) from an electrode solution.
+    pub fn eeg_pot(&self, rrs: &[V3], el_sol: &Mat) -> Mat {
+        let bem_rr: Vec<V3> = self.surfs.iter().flat_map(|s| s.rr.iter().cloned()).collect();
+        let nb = bem_rr.len();
+        let ne = el_sol.rows;
+        let ns = rrs.len();
+        let cols: Vec<[Vec<f64>; 3]> = rrs
+            .par_iter()
+            .map(|rr| {
+                let mut v0 = [vec![0.0; nb], vec![0.0; nb], vec![0.0; nb]];
+                for (v, b) in bem_rr.iter().enumerate() {
+                    let d = sub(*b, *rr);
+                    let mut dn = dot(d, d);
+                    dn *= dn.sqrt();
+                    if dn == 0.0 {
+                        dn = 1.0;
+                    }
+                    for j in 0..3 {
+                        v0[j][v] = d[j] / dn;
+                    }
+                }
+                let mut out = [vec![0.0; ne], vec![0.0; ne], vec![0.0; ne]];
+                for c in 0..ne {
+                    let srow = el_sol.row(c);
+                    for j in 0..3 {
+                        out[j][c] = vdot(&v0[j], srow);
+                    }
+                }
+                out
+            })
+            .collect();
+        let mut g = Mat::zeros(ne, 3 * ns);
+        for (si, col) in cols.iter().enumerate() {
+            for c in 0..ne {
+                for j in 0..3 {
+                    g.data[c * 3 * ns + 3 * si + j] = col[j][c];
+                }
+            }
+        }
+        g
     }
 
     /// Precompute the coil-specific BEM solution (n_coils x n_bem_vertices), already
@@ -272,17 +391,8 @@ impl BemModel {
             }
             off += surf.rr.len();
         }
-        // sol = cmat @ inv(M)  ->  M^T sol^T = cmat^T
-        let solt = lu_solve(&self.lu, &self.piv, &cmat.t());
-        let mut sol = solt.t();
-        // mults
-        let mut mults = vec![];
-        for (si, s) in self.surfs.iter().enumerate() {
-            for _ in 0..s.rr.len() {
-                mults.push(self.source_mult[si] / (4.0 * PI));
-            }
-        }
-        sol.scale_cols(&mults);
+        let mut sol = self.apply_solution(&cmat);
+        sol.scale_cols(&self.mults());
         sol
     }
 
@@ -386,4 +496,65 @@ fn lin_field_coeff(surf: &Surface, coils: &PackedCoils) -> Mat {
         }
     }
     m
+}
+
+/// Closest point on a triangulated surface: (triangle, barycentric weights).
+pub fn nearest_on_surface(s: &Surface, p: V3) -> (usize, [f64; 3]) {
+    let mut best = (0, [1.0, 0.0, 0.0], f64::INFINITY);
+    for (ti, t) in s.tris.iter().enumerate() {
+        let (w, d2) = closest_on_tri(p, s.rr[t[0]], s.rr[t[1]], s.rr[t[2]]);
+        if d2 < best.2 {
+            best = (ti, w, d2);
+        }
+    }
+    (best.0, best.1)
+}
+
+/// Closest point on triangle abc to p (Ericson, Real-Time Collision Detection):
+/// barycentric weights and squared distance.
+fn closest_on_tri(p: V3, a: V3, b: V3, c: V3) -> ([f64; 3], f64) {
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    let w = |u: f64, v: f64, wt: f64| {
+        let q = add(add(scale(a, u), scale(b, v)), scale(c, wt));
+        let d = sub(p, q);
+        ([u, v, wt], dot(d, d))
+    };
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return w(1.0, 0.0, 0.0);
+    }
+    let bp = sub(p, b);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return w(0.0, 1.0, 0.0);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return w(1.0 - v, v, 0.0);
+    }
+    let cp = sub(p, c);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return w(0.0, 0.0, 1.0);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let v = d2 / (d2 - d6);
+        return w(1.0 - v, 0.0, v);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let v = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return w(0.0, 1.0 - v, v);
+    }
+    let den = 1.0 / (va + vb + vc);
+    let v = vb * den;
+    let wt = vc * den;
+    w(1.0 - v - wt, v, wt)
 }

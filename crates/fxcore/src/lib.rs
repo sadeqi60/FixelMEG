@@ -20,6 +20,7 @@ pub mod connectivity;
 pub mod clock;
 pub mod topomap;
 pub mod mat;
+pub mod eegio;
 pub mod dicom;
 pub mod ggseg;
 pub mod atlas;

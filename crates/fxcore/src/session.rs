@@ -324,6 +324,35 @@ impl Session {
         Ok(out)
     }
 
+    /// Install an imported recording (MAT, EDF/BDF, BrainVision, EEGLAB).
+    pub fn load_recording(&mut self, rec: crate::mat::MatRecording, t0: f64) -> Res<Value> {
+        let t1 = now_ms();
+        let ev = if rec.events.is_empty() { None } else { Some(rec.events.clone()) };
+        let mut out = self.install_raw(rec.info, rec.data, 0, rec.n_times, ev)?;
+        out["read_ms"] = json!(t1 - t0);
+        out["total_ms"] = json!(now_ms() - t0);
+        out["format"] = json!(rec.format);
+        out["notes"] = json!(rec.notes);
+        Ok(out)
+    }
+    pub fn load_edf(&mut self, buf: &[u8]) -> Res<Value> {
+        let t0 = now_ms();
+        let (rec, ann) = crate::eegio::read_edf(buf)?;
+        let mut out = self.load_recording(rec, t0)?;
+        out["annotations"] = json!(ann.iter().take(5000).map(|a| json!({"onset": a.onset, "duration": a.duration, "description": a.desc})).collect::<Vec<_>>());
+        Ok(out)
+    }
+    pub fn load_brainvision(&mut self, vhdr: &str, eeg: &[u8], vmrk: Option<&str>) -> Res<Value> {
+        let t0 = now_ms();
+        let rec = crate::eegio::read_brainvision(vhdr, eeg, vmrk)?;
+        self.load_recording(rec, t0)
+    }
+    pub fn load_set(&mut self, set: &[u8], fdt: Option<&[u8]>) -> Res<Value> {
+        let t0 = now_ms();
+        let rec = crate::mat::import_with(set, fdt)?;
+        self.load_recording(rec, t0)
+    }
+
     /// Install a continuous recording (any source) and reset downstream state.
     pub fn install_raw(&mut self, info: MeasInfo, data: Vec<f32>, first_samp: i64, n_times: usize, events: Option<Vec<[i64; 3]>>) -> Res<Value> {
         if info.chs.is_empty() || n_times == 0 {
