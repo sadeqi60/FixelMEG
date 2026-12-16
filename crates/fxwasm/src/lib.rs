@@ -106,6 +106,21 @@ impl Engine {
         let r: fxcore::session_fmri::FmriRestRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.fmri_rest(&r).map(js).map_err(jerr)
     }
+    pub fn mm_prior(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_multimodal::PriorRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.mm_prior(&r).map(js).map_err(jerr)
+    }
+    pub fn mm_prior_apply(&mut self, on: bool) -> Result<String, JsValue> {
+        self.s.mm_prior_apply(on).map(js).map_err(jerr)
+    }
+    pub fn mm_compare(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_multimodal::CompareRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.mm_compare(&r).map(js).map_err(jerr)
+    }
+    pub fn mm_networks(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_multimodal::NetRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.mm_networks(&r).map(js).map_err(jerr)
+    }
     pub fn tfr(&self, json: &str) -> Result<String, JsValue> {
         let r: fxcore::session_analysis::TfrRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.tfr(&r).map(js).map_err(jerr)

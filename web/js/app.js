@@ -20,6 +20,7 @@ import './states.js';
 import './sleep.js';
 import './analyses.js';
 import './fmri.js';
+import './multimodal.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';

@@ -151,6 +151,7 @@ main { grid-area: main; overflow: auto; padding: 12px 16px 12px; min-width: 0; m
 #view-conn .dash { grid-template: "mx ch c3 tab" 1.25fr "pl pl pl tab" auto "gg dyn st tab" 1fr / 1fr 1fr 1fr .9fr; }
 #view-sleep .dash { grid-template: "hy hy hy st" .8fr "sg sg sg st" 1.3fr "bp bp sa sw" 1fr / 1fr 1fr 1fr 1fr; }
 #view-fmri .dash { grid-template: "sl sl tc dm" 1.15fr "sl sl cm tab" 1fr "mo cp cp tab" .85fr / 1fr 1fr 1fr 1fr; }
+#view-mm .dash { grid-template: "pr pl wt tab" 1fr "tc mx sc nu" 1fr / 1fr 1fr 1fr 1fr; }
 #view-ana .dash { grid-template: "tf tf itc dec" 1fr "cs cs ct tab" 1fr "gr gr gd tab" 1fr / 1fr 1fr 1fr 1fr; }
 #view-hmm .dash { grid-template: "tc tc tc tr" 1fr "pw pw coh st" 1.25fr "psd psd tab st" 1fr / 1fr 1fr 1fr 1fr; }
 #view-report .dash { grid-template: "tab pdf" 1fr "ab pdf" auto / 1fr 1.4fr; }

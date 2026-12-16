@@ -574,7 +574,7 @@ export async function runInverse(req) {
   S.stc = { ...r, data, vmax, req, time: (k) => r.tmin + k * r.tstep };
   S.srcParcels = {};
   record('inverse', req);
-  $('src-out').textContent = `${r.n_src} sources · inverse ${fmtMs(r.make_inverse_ms)} · apply ${fmtMs(r.apply_ms)} · total ${fmtMs(r.ms)}`;
+  $('src-out').textContent = `${r.n_src} sources · inverse ${fmtMs(r.make_inverse_ms)} · apply ${fmtMs(r.apply_ms)} · total ${fmtMs(r.ms)}${r.fmri_prior ? ' · fMRI prior applied (step 12)' : ''}`;
   fSrc.host.querySelector('.fig-title small').textContent = `${req.method} · ${S.conds[req.condition]?.name || ''} · peak ${r.peak.label ?? ''} at ${(r.peak.t * 1000).toFixed(0)} ms`;
   if (!S.srcMeshes) {
     const THREE = await import('three');

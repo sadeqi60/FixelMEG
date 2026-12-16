@@ -13,6 +13,7 @@ import * as IN from './inputs.js';
 import * as ST from './states.js';
 import * as AN from './analyses.js';
 import * as FMRI from './fmri.js';
+import * as MMOD from './multimodal.js';
 
 let UI = {};
 export function init(ui) {
@@ -154,6 +155,10 @@ async function restore(ses, req, got) {
           case 'fmri_coreg': if (S.fmri?.info && haveMri) await FMRI.runCoreg(); break;
           case 'fmri_glm': if (S.fmri?.info) await FMRI.runGlm(p.req); break;
           case 'fmri_rest': if (S.fmri?.info) await FMRI.runRest(p.req); break;
+          case 'mm_prior': if (S.fmri?.glm && haveMri) await MMOD.runPrior({ ...p.req }); break;
+          case 'mm_prior_apply': if (S.mm?.prior) await eng.json('mm_prior_apply', [p.on]); break;
+          case 'mm_compare': if (S.mm?.prior && haveMeg) await MMOD.runCompare({ ...p.req }); break;
+          case 'mm_networks': if (S.fmri?.rest && haveMeg) await MMOD.runNetworks(p.req); break;
           case 'tfr': if (haveMeg && S.conds.length) await AN.runTfr(p.req); break;
           case 'cluster': if (haveMeg && S.conds.length) await AN.runCluster(p.req); break;
           case 'decode': if (haveMeg && S.conds.length) await AN.runDecode(p.req); break;

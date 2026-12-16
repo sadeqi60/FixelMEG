@@ -57,7 +57,8 @@
   <button data-view="sleep"><i>9</i><span>Sleep</span></button>
   <button data-view="ana"><i>10</i><span>Analyses</span></button>
   <button data-view="fmri"><i>11</i><span>fMRI</span></button>
-  <button data-view="report"><i>12</i><span>Report</span></button>
+  <button data-view="mm"><i>12</i><span>Multimodal</span></button>
+  <button data-view="report"><i>13</i><span>Report</span></button>
   <div class="spacer"></div>
   <div id="joblog" title="Recent jobs"></div>
 </nav>
@@ -255,10 +256,28 @@
   </div>
 </section>
 
+<!-- ========================================================== MULTIMODAL -->
+<section id="view-mm" class="view" data-title="Multimodal">
+  <div class="sec-head">
+    <div><div class="kicker">Step 12</div><h1>Multimodal MEG + fMRI</h1><p class="lede">fMRI-informed source priors for the MEG inverse (fMRI-weighted minimum norm), and a comparison of MEG and fMRI networks on the same atlas.</p></div>
+    <div class="sec-tools" data-section="mm"></div>
+  </div>
+  <div class="dash">
+  <div class="fig" id="f-mm-prior" style="grid-area:pr"></div>
+  <div class="fig" id="f-mm-plain" style="grid-area:pl"></div>
+  <div class="fig" id="f-mm-wt" style="grid-area:wt"></div>
+  <div class="fig" id="f-mm-tc" style="grid-area:tc"></div>
+  <div class="fig" id="f-mm-mat" style="grid-area:mx"></div>
+  <div class="fig" id="f-mm-sc" style="grid-area:sc"></div>
+  <div class="fig" id="f-mm-null" style="grid-area:nu"></div>
+  <div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Summary</h3><span class="note" id="mm-note"></span></div><div id="mm-table" class="scroll"></div></div>
+  </div>
+</section>
+
 <!-- ============================================================== REPORT -->
 <section id="view-report" class="view" data-title="Report">
   <div class="sec-head">
-    <div><div class="kicker">Step 12</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
+    <div><div class="kicker">Step 13</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
     <div class="sec-tools" data-section="report"></div>
   </div>
   <div class="dash">
@@ -568,6 +587,34 @@
           <div class="row"><button id="fm-rest-run" class="btn primary small">Region connectivity</button><button id="fm-seed-run" class="btn small" title="Correlation of every voxel with the cursor voxel">Seed map at cursor</button></div>
           <div class="out" id="fm-rest-out"></div>
           <div class="formula" data-formula="fclean"></div>
+        </div>
+        <div class="ctl" data-view="mm">
+          <h4>fMRI prior for the MEG inverse</h4>
+          <p class="hint">Needs an fMRI GLM or seed map registered to the T1 (step 11) and the MEG anatomy (step 4).</p>
+          <div class="form">
+            <label>fMRI map<select id="mm-map"></select></label>
+            <label>z threshold<input id="mm-thr" type="number" value="3.1" step="0.1" min="0"></label>
+            <label>weight outside (w<sub>0</sub>)<input id="mm-off" type="number" value="0.1" step="0.05" min="0.001" max="1"></label>
+            <label>search radius (mm)<input id="mm-rad" type="number" value="5" step="1" min="0"></label>
+            <label>atlas<select id="mm-atlas"></select></label>
+          </div>
+          <label class="check"><input id="mm-two" type="checkbox"> use |z| (activations and deactivations)</label>
+          <label class="check"><input id="mm-apply" type="checkbox" checked> apply to minimum-norm source estimates (step 6)</label>
+          <button id="mm-prior-run" class="btn primary wide">Make fMRI prior</button><div class="out" id="mm-prior-out"></div>
+          <h4>Compare source estimates</h4>
+          <div class="form">
+            <label>condition<select id="mm-cond" class="an-cond"></select></label>
+            <label>method<select id="mm-method"><option>MNE</option><option>dSPM</option><option>sLORETA</option><option>eLORETA</option></select></label>
+            <label>SNR<input id="mm-snr" type="number" value="3" step="0.5"></label>
+          </div>
+          <p class="hint">The prior acts most strongly on MNE; dSPM and sLORETA noise normalization partly cancels it.</p>
+          <button id="mm-cmp-run" class="btn primary wide">Without vs with prior</button><div class="out" id="mm-cmp-out"></div>
+          <div class="formula" data-formula="fmriprior"></div>
+          <h4>MEG vs fMRI networks</h4>
+          <p class="hint">Uses the last MEG connectivity (step 7) and fMRI region connectivity (step 11); run both on the same atlas.</p>
+          <div class="form"><label>permutations<input id="mm-np" type="number" value="5000" step="1000" min="100"></label></div>
+          <button id="mm-net-run" class="btn primary wide">Compare networks</button><div class="out" id="mm-net-out"></div>
+          <div class="formula" data-formula="mantel"></div>
         </div>
         <!-- source -->
         <div class="ctl" data-view="source">
