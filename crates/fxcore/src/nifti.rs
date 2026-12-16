@@ -30,7 +30,7 @@ pub fn read_volume(buf: &[u8]) -> Result<Volume, String> {
         let le = i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
         let be = i32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
         if le == 348 || be == 348 {
-            return read_nifti1(&raw, le == 348);
+            return read_nifti1(&raw, le == 348, false).map(|v| v.0);
         }
         if le == 540 || be == 540 {
             return Err("NIfTI-2 files are not supported yet; please convert to NIfTI-1".into());
@@ -43,7 +43,21 @@ pub fn read_volume(buf: &[u8]) -> Result<Volume, String> {
     Err("unrecognized volume format (expected NIfTI-1 .nii/.nii.gz or FreeSurfer .mgz)".into())
 }
 
-fn read_nifti1(b: &[u8], le: bool) -> Result<Volume, String> {
+/// 4D NIfTI-1 (fMRI): the volume holds all frames (frame-major: data[v + n_vox * t]);
+/// returns (volume, n_frames, TR in seconds).
+pub fn read_nifti_4d(buf: &[u8]) -> Result<(Volume, usize, f64), String> {
+    let raw = maybe_gunzip(buf)?;
+    if raw.len() >= 348 {
+        let le = i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let be = i32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        if le == 348 || be == 348 {
+            return read_nifti1(&raw, le == 348, true);
+        }
+    }
+    Err("expected a 4D NIfTI-1 file (.nii / .nii.gz)".into())
+}
+
+fn read_nifti1(b: &[u8], le: bool, frames: bool) -> Result<(Volume, usize, f64), String> {
     let i16_ = |p: usize| if le { i16::from_le_bytes([b[p], b[p + 1]]) } else { i16::from_be_bytes([b[p], b[p + 1]]) };
     let f32_ = |p: usize| {
         let a = [b[p], b[p + 1], b[p + 2], b[p + 3]];
@@ -61,9 +75,18 @@ fn read_nifti1(b: &[u8], le: bool) -> Result<Volume, String> {
     if slope == 0.0 || !slope.is_finite() {
         slope = 1.0;
     }
+    let nt = if frames && ndim >= 4 { i16_(48).max(1) as usize } else { 1 };
+    let tr = {
+        let v = f32_(92) as f64;
+        match b[123] & 0x38 {
+            16 => v / 1e3,
+            24 => v / 1e6,
+            _ => v,
+        }
+    };
     let qform_code = i16_(252);
     let sform_code = i16_(254);
-    let n = nx * ny * nz;
+    let n = nx * ny * nz * nt;
     let mut affine = [[0.0f64; 4]; 4];
     affine[3][3] = 1.0;
     if sform_code > 0 && sform_code >= qform_code {
@@ -155,7 +178,7 @@ fn read_nifti1(b: &[u8], le: bool) -> Result<Volume, String> {
         };
         data[i] = (v * slope + inter) as f32;
     }
-    Ok(Volume { dims: [nx, ny, nz], pixdim: [pixdim[1].abs(), pixdim[2].abs(), pixdim[3].abs()], affine, data })
+    Ok((Volume { dims: [nx, ny, nz], pixdim: [pixdim[1].abs(), pixdim[2].abs(), pixdim[3].abs()], affine, data }, nt, tr))
 }
 
 fn read_mgh(b: &[u8]) -> Result<Volume, String> {

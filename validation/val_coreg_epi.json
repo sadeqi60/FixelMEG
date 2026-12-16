@@ -1,0 +1,61 @@
+{
+ "cases": [
+  {
+   "true_translation_mm": [
+    4.88,
+    4.93,
+    0.25
+   ],
+   "true_rotation_deg": [
+    -2.57,
+    -5.35,
+    -1.4
+   ],
+   "mean_error_mm": 0.6638019945921367,
+   "max_error_mm": 1.3305603868375877
+  },
+  {
+   "true_translation_mm": [
+    2.46,
+    -3.73,
+    -3.82
+   ],
+   "true_rotation_deg": [
+    4.34,
+    1.95,
+    1.04
+   ],
+   "mean_error_mm": 0.40834891456961114,
+   "max_error_mm": 0.7093869950035193
+  },
+  {
+   "true_translation_mm": [
+    -6.42,
+    -4.44,
+    4.44
+   ],
+   "true_rotation_deg": [
+    -0.41,
+    -0.12,
+    3.91
+   ],
+   "mean_error_mm": 1.0667461761482686,
+   "max_error_mm": 1.7794509676769268
+  },
+  {
+   "true_translation_mm": [
+    6.8,
+    0.79,
+    7.05
+   ],
+   "true_rotation_deg": [
+    2.46,
+    -0.51,
+    0.35
+   ],
+   "mean_error_mm": 0.8714382221694124,
+   "max_error_mm": 1.8104476782559171
+  }
+ ],
+ "mean_error_mm": 0.7525838268698573
+}

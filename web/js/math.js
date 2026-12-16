@@ -2,6 +2,12 @@
 // reports. Each entry keeps both notations side by side so they stay in sync.
 
 export const FORMULAS = {
+  glm: { label: 'First-level GLM (SPM HRF, cosine drift, AR(1) pre-whitening)',
+    tex: String.raw`\mathbf y=X\boldsymbol\beta+\boldsymbol\varepsilon,\;\varepsilon_t=\rho\,\varepsilon_{t-1}+\eta_t;\quad t=\frac{\mathbf c^\top\hat{\boldsymbol\beta}}{\sqrt{\hat\sigma^2\,\mathbf c^\top(\tilde X^\top\tilde X)^{-1}\mathbf c}},\;z=\Phi^{-1}\!\big(F_{t,\nu}(t)\big)`,
+    typ: String.raw`bold(y) = X bold(beta) + bold(epsilon), epsilon_t = rho epsilon_(t-1) + eta_t; t = (bold(c)^T hat(bold(beta))) / sqrt(hat(sigma)^2 bold(c)^T (tilde(X)^T tilde(X))^(-1) bold(c)), z = Phi^(-1)(F_(t,nu)(t))` },
+  fclean: { label: 'Resting-state cleaning and connectivity (nilearn signal.clean, Ledoit–Wolf)',
+    tex: String.raw`\tilde{\mathbf x}=\big(I-QQ^\top\big)\,\mathcal B_{[f_l,f_h]}\big(\mathrm{detrend}(\mathbf x)\big),\;Q=\operatorname{orth}\,\mathcal B(C);\quad r_{ij}=\frac{\hat\Sigma^{\mathrm{LW}}_{ij}}{\sqrt{\hat\Sigma^{\mathrm{LW}}_{ii}\hat\Sigma^{\mathrm{LW}}_{jj}}}`,
+    typ: String.raw`tilde(bold(x)) = (I - Q Q^T) cal(B)_([f_l, f_h]) ("detrend"(bold(x))), Q = "orth" cal(B)(C); r_(i j) = hat(Sigma)^"LW"_(i j) / sqrt(hat(Sigma)^"LW"_(i i) hat(Sigma)^"LW"_(j j))` },
   morlet: { label: 'Morlet time-frequency power and inter-trial coherence',
     tex: String.raw`w_f(t)=A\,e^{2\pi i f t}e^{-t^2/2\sigma_t^2},\;\sigma_t=\frac{n_c}{2\pi f};\quad P(f,t)=\frac1N\sum_n|x_n * w_f|^2,\quad \mathrm{ITC}(f,t)=\Big|\frac1N\sum_n\frac{x_n*w_f}{|x_n*w_f|}\Big|`,
     typ: String.raw`w_f (t) = A e^(2 pi i f t) e^(-t^2 \/ 2 sigma_t^2), sigma_t = n_c / (2 pi f); P(f,t) = 1/N sum_n |x_n * w_f|^2, "ITC"(f,t) = |1/N sum_n (x_n * w_f) / (|x_n * w_f|)|` },

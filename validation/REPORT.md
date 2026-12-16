@@ -143,3 +143,26 @@ generalized eigenvector, and the regularized covariance is inverted with the dat
 
 Browser (MNE sample, 6 + 6 trials, 305 MEG channels): time-frequency 0.6 s, F cluster test with 500 permutations 0.2 s,
 decoding over 150 time points 0.8 s, group statistics 11 ms; DICS on 5273 cortical sources 1.1 s after the forward model.
+
+## 9. fMRI
+
+`val_fmri.py` (results in `val_fmri.json`, `fxcli fmrival`) against nilearn 0.14.1, `val_motion.py` (`val_motion.json`,
+`fxcli mcval`) and `val_coreg_epi.py` (`val_coreg_epi.json`, `fxcli coregval`) on volumes built from the MNE sample T1
+with known rigid motion.
+
+| Component | Reference | Result |
+|---|---|---|
+| Signal cleaning: detrend, Butterworth band-pass 0.01–0.1 Hz, high-pass, low-pass, confound regression, z-scoring | `nilearn.signal.clean` | band 6.3e-13, high-pass 5.2e-15, low-pass 2.9e-15 relative |
+| High-variance confounds (tCompCor) | `nilearn.image.high_variance_confounds` | components identical up to sign (abs corr 1.0) |
+| First-level design matrix (SPM HRF, cosine drift, 3 conditions) | `nilearn.glm.first_level.make_first_level_design_matrix` | identical column names, 2.1e-15 relative |
+| OLS GLM, t and z contrasts | `nilearn.glm.first_level.run_glm` + `compute_contrast` | effect 4.9e-14, t 4.8e-14 relative, z 1e-12 absolute |
+| AR(1) GLM (Yule–Walker on residuals, prewhitened refit) | same, `noise_model="ar1"` | effect 2.4e-12, t 2.4e-12 relative, z 3.2e-11 absolute |
+| Region connectivity: correlation and partial correlation (Ledoit–Wolf) | `nilearn.connectome.ConnectivityMeasure` | 1.1e-15 and 1.2e-13 absolute |
+| Gaussian smoothing (FWHM 6 mm) | `nilearn.image.smooth_img` | 4.8e-8 relative |
+| Rigid motion correction (24 frames, 70³ grid at 3 mm, true motion up to 2.3 mm / 2.5°) | known parameters | max error 0.07 mm and 0.022° |
+| EPI-to-T1 registration (normalized mutual information, 4 random rigid offsets up to 6 mm / 5°) | known transforms | mean error 0.75 mm over brain voxels (max 1.8 mm) |
+
+End to end (synthetic 52 × 60 × 40 × 160 BOLD, TR 2 s, simulated activations and a 1.2 mm head jerk): the motion jerk is
+recovered, and the GLM peaks land within 4 mm of the simulated face (−20, −85, 5) and word (40, 30, 20) clusters.
+Browser (headless, 4 threads): load 1.0 s, motion correction and smoothing 12 s, coregistration with GM/WM/CSF masks 1.2 s,
+AR(1) GLM on 56 000 voxels 1.1 s, 68-region connectivity 0.4 s, seed map 0.9 s.

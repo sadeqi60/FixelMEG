@@ -56,7 +56,8 @@
   <button data-view="hmm"><i>8</i><span>States</span></button>
   <button data-view="sleep"><i>9</i><span>Sleep</span></button>
   <button data-view="ana"><i>10</i><span>Analyses</span></button>
-  <button data-view="report"><i>11</i><span>Report</span></button>
+  <button data-view="fmri"><i>11</i><span>fMRI</span></button>
+  <button data-view="report"><i>12</i><span>Report</span></button>
   <div class="spacer"></div>
   <div id="joblog" title="Recent jobs"></div>
 </nav>
@@ -237,10 +238,27 @@
   </div>
 </section>
 
+<!-- =============================================================== FMRI -->
+<section id="view-fmri" class="view" data-title="fMRI">
+  <div class="sec-head">
+    <div><div class="kicker">Step 11</div><h1>fMRI</h1><p class="lede">BOLD motion correction, smoothing and quality control, registration to the T1, first-level GLM with contrasts, and resting-state or seed connectivity — after nilearn, in Rust.</p></div>
+    <div class="sec-tools" data-section="fmri"></div>
+  </div>
+  <div class="dash">
+  <div class="fig" id="f-fm-slices" style="grid-area:sl"></div>
+  <div class="fig" id="f-fm-tc" style="grid-area:tc"></div>
+  <div class="fig" id="f-fm-design" style="grid-area:dm"></div>
+  <div class="fig" id="f-fm-motion" style="grid-area:mo"></div>
+  <div class="fig" id="f-fm-carpet" style="grid-area:cp"></div>
+  <div class="fig" id="f-fm-conn" style="grid-area:cm"></div>
+  <div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Contrasts &amp; connections</h3><span class="note" id="fm-note"></span></div><div id="fm-table" class="scroll"></div></div>
+  </div>
+</section>
+
 <!-- ============================================================== REPORT -->
 <section id="view-report" class="view" data-title="Report">
   <div class="sec-head">
-    <div><div class="kicker">Step 11</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
+    <div><div class="kicker">Step 12</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
     <div class="sec-tools" data-section="report"></div>
   </div>
   <div class="dash">
@@ -511,6 +529,45 @@
             <label>permutations<input id="an-gr-np" type="number" value="1024" min="100" step="100"></label>
           </div>
           <button id="an-gr-run" class="btn primary wide">Group statistics</button><div class="out" id="an-gr-out"></div>
+        </div>
+        <div class="ctl" data-view="fmri">
+          <h4>BOLD series</h4>
+          <div class="row"><label class="btn small">Load BOLD (+ events.tsv, .json)<input type="file" id="in-bold" multiple hidden accept=".nii,.gz,.json,.tsv"></label><label class="btn ghost small">Events (.tsv)<input type="file" id="in-fm-events" hidden accept=".tsv,.txt"></label></div>
+          <div class="form"><label>TR (s, if not in the file)<input id="fm-tr" type="number" value="0" step="0.1" min="0"></label></div>
+          <div class="out" id="fm-meta"></div><div class="out" id="fm-ev-out"></div>
+          <h4>Preprocessing</h4>
+          <label class="check"><input id="fm-realign" type="checkbox" checked> motion correction (rigid, to the middle volume)</label>
+          <div class="form">
+            <label>smoothing FWHM (mm)<input id="fm-fwhm" type="number" value="6" step="1" min="0"></label>
+            <label>discard initial volumes<input id="fm-dummy" type="number" value="0" min="0" step="1"></label>
+          </div>
+          <button id="fm-pre-run" class="btn primary wide">Preprocess</button><div class="out" id="fm-pre-out"></div>
+          <button id="fm-co-run" class="btn wide">Register to T1 (mutual information)</button><div class="out" id="fm-co-out"></div>
+          <h4>First-level GLM</h4>
+          <div class="form">
+            <label>high-pass (Hz)<input id="fm-hp" type="number" value="0.01" step="0.002"></label>
+            <label>noise model<select id="fm-noise"><option value="ar1">AR(1)</option><option value="ols">OLS</option></select></label>
+          </div>
+          <div class="checks" id="fm-glm-conf"><label class="check"><input type="checkbox" value="motion6" checked> motion (6)</label><label class="check"><input type="checkbox" value="motion24"> motion (24)</label><label class="check"><input type="checkbox" value="wm_csf"> WM + CSF</label><label class="check"><input type="checkbox" value="tcompcor"> tCompCor (5)</label></div>
+          <label>contrasts (one per line, "name: a - b" or "a - b")<textarea id="fm-contrasts" rows="3" placeholder="faces - houses"></textarea></label>
+          <button id="fm-glm-run" class="btn primary wide">Fit GLM</button><div class="out" id="fm-glm-out"></div>
+          <div class="formula" data-formula="glm"></div>
+          <h4>Display</h4>
+          <div class="form">
+            <label>map<select id="fm-map"><option value="">none</option></select></label>
+            <label>|z| threshold<input id="fm-thr" type="number" value="3.1" step="0.1" min="0"></label>
+            <label>overlay opacity<input id="fm-alpha" type="range" min="0" max="1" step="0.05" value="0.85"></label>
+          </div>
+          <h4>Resting state</h4>
+          <div class="form">
+            <label>atlas<select id="fm-atlas"></select></label>
+            <label>measure<select id="fm-kind"><option value="correlation">correlation</option><option value="partial correlation">partial correlation</option></select></label>
+            <label>band (Hz)<span class="pair"><input id="fm-rhp" type="number" value="0.01" step="0.005"><input id="fm-rlp" type="number" value="0.1" step="0.01"></span></label>
+          </div>
+          <div class="checks" id="fm-rest-conf"><label class="check"><input type="checkbox" value="motion6" checked> motion (6)</label><label class="check"><input type="checkbox" value="motion24"> motion (24)</label><label class="check"><input type="checkbox" value="wm_csf" checked> WM + CSF</label><label class="check"><input type="checkbox" value="global"> global signal</label><label class="check"><input type="checkbox" value="tcompcor"> tCompCor (5)</label></div>
+          <div class="row"><button id="fm-rest-run" class="btn primary small">Region connectivity</button><button id="fm-seed-run" class="btn small" title="Correlation of every voxel with the cursor voxel">Seed map at cursor</button></div>
+          <div class="out" id="fm-rest-out"></div>
+          <div class="formula" data-formula="fclean"></div>
         </div>
         <!-- source -->
         <div class="ctl" data-view="source">
