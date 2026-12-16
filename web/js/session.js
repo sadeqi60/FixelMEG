@@ -12,6 +12,7 @@ import * as A from './anat.js';
 import * as IN from './inputs.js';
 import * as ST from './states.js';
 import * as AN from './analyses.js';
+import * as FMRI from './fmri.js';
 
 let UI = {};
 export function init(ui) {
@@ -85,6 +86,10 @@ function requiredInputs(ses) {
       req.push({ kind: 'file', op: r, name: r.params.file.name, size: r.params.file.size, label: 'recording' });
       for (const c of r.params.companions || []) req.push({ kind: 'file', op: r, companion: true, name: c.name, size: c.size, label: 'recording (companion)' });
     }
+    if (r.op === 'fmri_load') {
+      req.push({ kind: 'file', op: r, name: r.params.file.name, size: r.params.file.size, label: 'fMRI BOLD series' });
+      for (const c of r.params.companions || []) req.push({ kind: 'file', op: r, companion: true, name: c.name, size: c.size, label: 'fMRI sidecar / events' });
+    }
     if (r.op === 'load_mri') req.push({ kind: 'file', op: r, name: r.params.file.name, size: r.params.file.size, label: 'MRI' });
     if (r.op === 'load_dicom') req.push({ kind: 'dicom', op: r, name: r.params.description || r.params.first, label: `DICOM series (${r.params.n_files} files)` });
     if (r.op === 'load_bids') req.push({ kind: 'bids', op: r, name: r.params.dataset, label: 'BIDS dataset folder' });
@@ -139,6 +144,16 @@ async function restore(ses, req, got) {
           case 'erp': if (haveMeg && S.conds.length) await APP.runErp(p); break;
           case 'sleep_hypnogram': if (haveMeg) { const blob = new Blob([p.hypnogram.map(c => ['W', 'N1', 'N2', 'N3', 'R'][c] ?? '?').join('\n')]); await SLP.loadHypnogram(new File([blob], p.file?.name || 'hypnogram.txt'), { noRecord: true }); } break;
           case 'sleep': if (haveMeg) await SLP.runSleep(p.req); break;
+          case 'fmri_load': {
+            const f = inputOf(R[k]); if (!f) { skip.add('fmri'); break; }
+            const companions = req.map((x, i) => x.op === R[k] && x.companion ? got.get(i) : null).filter(Boolean);
+            await FMRI.loadBold([f, ...companions], { noRecord: true }); break;
+          }
+          case 'fmri_events': if (S.fmri?.info) await FMRI.loadEvents(new File([['onset\tduration\ttrial_type\tmodulation', ...p.events.map(e => [e.onset, e.duration, e.trial_type, e.modulation].join('\t'))].join('\n')], p.source || 'events.tsv'), { noRecord: true }); break;
+          case 'fmri_preprocess': if (S.fmri?.info) await FMRI.runPreprocess(p.req); break;
+          case 'fmri_coreg': if (S.fmri?.info && haveMri) await FMRI.runCoreg(); break;
+          case 'fmri_glm': if (S.fmri?.info) await FMRI.runGlm(p.req); break;
+          case 'fmri_rest': if (S.fmri?.info) await FMRI.runRest(p.req); break;
           case 'tfr': if (haveMeg && S.conds.length) await AN.runTfr(p.req); break;
           case 'cluster': if (haveMeg && S.conds.length) await AN.runCluster(p.req); break;
           case 'decode': if (haveMeg && S.conds.length) await AN.runDecode(p.req); break;

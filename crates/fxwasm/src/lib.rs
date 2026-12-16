@@ -72,6 +72,40 @@ impl Engine {
         let r: fxcore::session_sleep::SleepRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.sleep_analyze(&r).map(js).map_err(jerr)
     }
+    pub fn fmri_load(&mut self, buf: &[u8], name: &str, tr: f64) -> Result<String, JsValue> {
+        self.s.fmri_load(buf, name, tr).map(js).map_err(jerr)
+    }
+    pub fn fmri_set_events(&mut self, json: &str) -> Result<String, JsValue> {
+        let v: serde_json::Value = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fmri_set_events(&v).map(js).map_err(jerr)
+    }
+    pub fn fmri_preprocess(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_fmri::FmriPreRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fmri_preprocess(&r).map(js).map_err(jerr)
+    }
+    pub fn fmri_qc(&self) -> Result<String, JsValue> {
+        self.s.fmri_qc_json().map(js).map_err(jerr)
+    }
+    pub fn fmri_volume(&self, kind: &str) -> Result<Float32Array, JsValue> {
+        self.s.fmri_volume(kind).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fmri_carpet(&self, rows: usize) -> Result<String, JsValue> {
+        self.s.fmri_carpet(rows).map(js).map_err(jerr)
+    }
+    pub fn fmri_coreg(&mut self) -> Result<String, JsValue> {
+        self.s.fmri_coreg().map(js).map_err(jerr)
+    }
+    pub fn fmri_glm(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_fmri::FmriGlmRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fmri_glm(&r).map(js).map_err(jerr)
+    }
+    pub fn fmri_voxel(&self, i: usize, j: usize, k: usize) -> Result<String, JsValue> {
+        self.s.fmri_voxel([i, j, k]).map(js).map_err(jerr)
+    }
+    pub fn fmri_rest(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_fmri::FmriRestRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fmri_rest(&r).map(js).map_err(jerr)
+    }
     pub fn tfr(&self, json: &str) -> Result<String, JsValue> {
         let r: fxcore::session_analysis::TfrRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.tfr(&r).map(js).map_err(jerr)

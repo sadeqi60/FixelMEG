@@ -1,0 +1,13 @@
+{
+ "frames": 24,
+ "grid": [
+  70,
+  70,
+  70
+ ],
+ "voxel_mm": 3.0,
+ "max_true_translation_mm": 2.3140251932409406,
+ "max_true_rotation_deg": 2.477883357850962,
+ "max_translation_error_mm": 0.06989573900936441,
+ "max_rotation_error_deg": 0.02245246693478032
+}

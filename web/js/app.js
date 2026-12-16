@@ -19,6 +19,7 @@ import { initLayout } from './layout.js';
 import './states.js';
 import './sleep.js';
 import './analyses.js';
+import './fmri.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';

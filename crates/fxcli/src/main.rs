@@ -400,6 +400,118 @@ fn main() {
             std::fs::write("/tmp/work/eeg_names.json", serde_json::json!(names).to_string()).unwrap();
             eprintln!("reference {}", ss.set_reference("average", &[]).unwrap());
         }
+        "fmrival" => {
+            // args: dir — nilearn validation of fMRI numerics
+            use fxcore::fmri::*;
+            let d = &args[2];
+            let m: Value = serde_json::from_str(&std::fs::read_to_string(format!("{d}/meta.json")).unwrap()).unwrap();
+            let u = |k: &str| m[k].as_u64().unwrap() as usize;
+            let f = |k: &str| m[k].as_f64().unwrap();
+            let (t, n, mc) = (u("t"), u("n"), u("m"));
+            let tr = f("tr");
+            let sig = read_f64(&format!("{d}/sig.bin"));
+            let conf = read_f64(&format!("{d}/conf.bin"));
+            for (name, hp, lp) in [("band", Some(0.01), Some(0.1)), ("hp", Some(0.01), None), ("lp", None, Some(0.08))] {
+                let mut x = sig.clone();
+                clean(&mut x, t, n, Some((&conf, mc)), &CleanOptions { detrend: true, standardize: true, high_pass: hp, low_pass: lp, t_r: tr }).unwrap();
+                write_f64(&format!("{d}/out_clean_{name}.bin"), &x);
+            }
+            let nh = u("hv_n");
+            let hv = read_f64(&format!("{d}/hv.bin"));
+            write_f64(&format!("{d}/out_hv.bin"), &high_variance_confounds(&hv, t, nh, 5, 2.0, true));
+            // design
+            let ev: Vec<Event> = m["events"].as_array().unwrap().iter().map(|e| Event { onset: e[0].as_f64().unwrap(), duration: e[1].as_f64().unwrap(), trial_type: e[2].as_str().unwrap().into(), modulation: 1.0 }).collect();
+            let ft: Vec<f64> = (0..t).map(|i| i as f64 * tr).collect();
+            let (names, x) = design_matrix(&ft, &ev, &[], 0.01);
+            write_f64(&format!("{d}/out_design.bin"), &x);
+            let p = names.len();
+            let ny = u("glm_n");
+            let y = read_f64(&format!("{d}/glm_y.bin"));
+            let c: Vec<f64> = m["contrast"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            let mut out = serde_json::Map::new();
+            out.insert("names".into(), serde_json::json!(names));
+            for (lbl, ar) in [("ols", false), ("ar1", true)] {
+                let t0 = std::time::Instant::now();
+                let g = run_glm(&y, t, ny, &x, p, ar);
+                let (eff, var, tt, z) = t_contrast(&g, &c);
+                eprintln!("glm {lbl} {:?}", t0.elapsed());
+                write_f64(&format!("{d}/out_{lbl}_eff.bin"), &eff);
+                write_f64(&format!("{d}/out_{lbl}_var.bin"), &var);
+                write_f64(&format!("{d}/out_{lbl}_t.bin"), &tt);
+                write_f64(&format!("{d}/out_{lbl}_z.bin"), &z);
+            }
+            write_f64(&format!("{d}/out_corr.bin"), &connectivity(&sig, t, n, "correlation"));
+            write_f64(&format!("{d}/out_pcorr.bin"), &connectivity(&sig, t, n, "partial correlation"));
+            // smoothing
+            let dims = [u("vx"), u("vy"), u("vz")];
+            let mut vol: Vec<f32> = read_f64(&format!("{d}/vol.bin")).iter().map(|&v| v as f32).collect();
+            smooth_volume(&mut vol, dims, [3.0, 3.0, 4.0], 6.0);
+            write_f64(&format!("{d}/out_smooth.bin"), &vol.iter().map(|&v| v as f64).collect::<Vec<_>>());
+            std::fs::write(format!("{d}/out.json"), serde_json::to_string(&Value::Object(out)).unwrap()).unwrap();
+        }
+        "mcval" => {
+            // args: dir — motion-correction accuracy on frames with known rigid motion
+            let d = &args[2];
+            let m: Value = serde_json::from_str(&std::fs::read_to_string(format!("{d}/mc.json")).unwrap()).unwrap();
+            let dims = [m["nx"].as_u64().unwrap() as usize, m["ny"].as_u64().unwrap() as usize, m["nz"].as_u64().unwrap() as usize];
+            let vox = [m["vox"].as_f64().unwrap(); 3];
+            let nt = m["nt"].as_u64().unwrap() as usize;
+            let all: Vec<f32> = read_f64(&format!("{d}/mc.bin")).iter().map(|&v| v as f32).collect();
+            let nv = dims[0] * dims[1] * dims[2];
+            let refv = &all[..nv];
+            let t0 = std::time::Instant::now();
+            let mut out = vec![];
+            let mut prev = [0.0; 6];
+            for t in 0..nt {
+                let q = fxcore::fmri::register_rigid(refv, &all[t * nv..(t + 1) * nv], dims, vox, prev);
+                prev = q;
+                out.extend_from_slice(&q);
+            }
+            eprintln!("motion correction {} frames {:?}", nt, t0.elapsed());
+            write_f64(&format!("{d}/out_mc.bin"), &out);
+        }
+        "coregval" => {
+            // args: dir — EPI -> T1 NMI registration on synthetic data
+            let d = &args[2];
+            let m: Value = serde_json::from_str(&std::fs::read_to_string(format!("{d}/co.json")).unwrap()).unwrap();
+            let gv = |k: &str| -> Vec<f32> { read_f64(&format!("{d}/{k}.bin")).iter().map(|&v| v as f32).collect() };
+            let dims = |k: &str| -> [usize; 3] { let a = m[k].as_array().unwrap(); [a[0].as_u64().unwrap() as usize, a[1].as_u64().unwrap() as usize, a[2].as_u64().unwrap() as usize] };
+            let aff = |k: &str| -> [[f64; 4]; 4] { let a: Vec<Vec<f64>> = serde_json::from_value(m[k].clone()).unwrap(); let mut o = [[0.0; 4]; 4]; for i in 0..4 { for j in 0..4 { o[i][j] = a[i][j]; } } o };
+            let (e, t) = (gv("epi"), gv("t1"));
+            let t0 = std::time::Instant::now();
+            let (mm, score) = fxcore::fmri::register_epi_to_t1(&fxcore::fmri::VolRef { data: &e, dims: dims("edims"), affine: aff("eaff") }, &fxcore::fmri::VolRef { data: &t, dims: dims("tdims"), affine: aff("taff") }, 0.2);
+            eprintln!("coreg {:?} nmi {score}", t0.elapsed());
+            std::fs::write(format!("{d}/out_co.json"), serde_json::to_string(&mm).unwrap()).unwrap();
+        }
+        "fmrie2e" => {
+            // args: bold.nii.gz events.tsv [T1] — native fMRI pipeline smoke test
+            let mut ss = session::Session::new();
+            let t0 = std::time::Instant::now();
+            let r = ss.fmri_load(&std::fs::read(&args[2]).unwrap(), "bold", 0.0).unwrap();
+            eprintln!("load {:?} {}", t0.elapsed(), r);
+            let tsv = std::fs::read_to_string(&args[3]).unwrap();
+            let ev: Vec<Value> = tsv.lines().skip(1).filter(|l| !l.trim().is_empty()).map(|l| { let c: Vec<&str> = l.split('\t').collect(); serde_json::json!({"onset": c[0].parse::<f64>().unwrap(), "duration": c[1].parse::<f64>().unwrap(), "trial_type": c[2]}) }).collect();
+            eprintln!("events {}", ss.fmri_set_events(&Value::Array(ev)).unwrap());
+            let t0 = std::time::Instant::now();
+            eprintln!("preprocess {:?} {}", t0.elapsed(), ss.fmri_preprocess(&Default::default()).unwrap());
+            let qc = ss.fmri_qc_json().unwrap();
+            let mo = qc["motion"].as_array().unwrap();
+            eprintln!("motion t=89 {} t=91 {}", mo[89], mo[91]);
+            if args.len() > 4 {
+                ss.load_mri(&std::fs::read(&args[4]).unwrap()).unwrap();
+                let t0 = std::time::Instant::now();
+                eprintln!("coreg {:?} {}", t0.elapsed(), ss.fmri_coreg().unwrap());
+            }
+            let t0 = std::time::Instant::now();
+            let req: session_fmri::FmriGlmRequest = serde_json::from_value(serde_json::json!({"contrasts": [{"name": "faces > houses", "expr": "faces - houses"}, {"name": "words", "expr": "words"}]})).unwrap();
+            let g = ss.fmri_glm(&req).unwrap();
+            eprintln!("glm {:?} contrasts {} rho {}", t0.elapsed(), g["contrasts"], g["mean_ar1"]);
+            let pk = &g["contrasts"][0]["peak_ijk"];
+            let seed = [pk[0].as_u64().unwrap() as usize, pk[1].as_u64().unwrap() as usize, pk[2].as_u64().unwrap() as usize];
+            let t0 = std::time::Instant::now();
+            let rr: session_fmri::FmriRestRequest = serde_json::from_value(serde_json::json!({"seed": seed, "confounds": ["motion6"]})).unwrap();
+            eprintln!("seed {:?} {}", t0.elapsed(), ss.fmri_rest(&rr).unwrap());
+        }
         "anaval" => {
             // args: dir — validation of Morlet TFR, cluster permutation tests and decoding
             let d = &args[2];

@@ -298,6 +298,7 @@ async function buildAnatomy(spacing, opts = null) {
 }
 /** Atlas pickers, grouped: subject atlases, MNI atlases (loaded on demand) by type. */
 export function fillAtlasSelects() {
+  queueMicrotask(() => document.dispatchEvent(new Event('fx-atlases')));
   const groups = { cortical: 'Cortical', subcortical: 'Subcortical', cerebellum: 'Cerebellum', 'whole-brain': 'Cortex + deep structures' };
   const loaded = new Set((S.atlases || []).map(a => a.id));
   let html = '';

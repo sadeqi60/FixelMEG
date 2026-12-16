@@ -109,6 +109,8 @@ pub struct Session {
     pub last_decode: Option<(String, f64, f64, Vec<f64>)>,
     /// multi-subject group store
     pub group: Vec<crate::session_analysis::GroupSubject>,
+    /// fMRI (BOLD) series and results
+    pub fmri: Option<crate::session_fmri::FmriState>,
 }
 
 /// A cropped u16 volume in conformed space.
