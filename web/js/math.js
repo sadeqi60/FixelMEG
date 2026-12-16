@@ -2,6 +2,12 @@
 // reports. Each entry keeps both notations side by side so they stay in sync.
 
 export const FORMULAS = {
+  fmriprior: { label: 'fMRI-weighted minimum norm (Liu, Belliveau & Dale 1998)',
+    tex: String.raw`\hat{\mathbf j}=RG^\top\big(GRG^\top+\lambda^2 C\big)^{-1}\mathbf b,\quad R_{ii}=d_i\,w_i,\;w_i=\begin{cases}1 & z_i\ge z_{\text{thr}}\\ w_0 & \text{otherwise}\end{cases}`,
+    typ: String.raw`hat(bold(j)) = R G^T (G R G^T + lambda^2 C)^(-1) bold(b), R_(i i) = d_i w_i, w_i = cases(1 & z_i >= z_"thr", w_0 & "otherwise")` },
+  mantel: { label: 'MEG–fMRI network similarity (Mantel test)',
+    tex: String.raw`r=\operatorname{corr}\big(\{A_{ij}\}_{i<j},\{B_{ij}\}_{i<j}\big),\quad p=\frac{1+\#\{\pi: r(A,B_{\pi\pi})\ge r\}}{1+N_\pi}`,
+    typ: String.raw`r = "corr"({A_(i j)}_(i<j), {B_(i j)}_(i<j)), p = (1 + \#{pi: r(A, B_(pi pi)) >= r}) / (1 + N_pi)` },
   glm: { label: 'First-level GLM (SPM HRF, cosine drift, AR(1) pre-whitening)',
     tex: String.raw`\mathbf y=X\boldsymbol\beta+\boldsymbol\varepsilon,\;\varepsilon_t=\rho\,\varepsilon_{t-1}+\eta_t;\quad t=\frac{\mathbf c^\top\hat{\boldsymbol\beta}}{\sqrt{\hat\sigma^2\,\mathbf c^\top(\tilde X^\top\tilde X)^{-1}\mathbf c}},\;z=\Phi^{-1}\!\big(F_{t,\nu}(t)\big)`,
     typ: String.raw`bold(y) = X bold(beta) + bold(epsilon), epsilon_t = rho epsilon_(t-1) + eta_t; t = (bold(c)^T hat(bold(beta))) / sqrt(hat(sigma)^2 bold(c)^T (tilde(X)^T tilde(X))^(-1) bold(c)), z = Phi^(-1)(F_(t,nu)(t))` },

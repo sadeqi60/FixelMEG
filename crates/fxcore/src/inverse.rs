@@ -58,11 +58,16 @@ pub struct InverseParams {
     pub loose: f64,
     pub depth: Option<f64>,
     pub depth_limit: f64,
+    /// Optional per-source variance weights (fMRI-weighted minimum norm, Liu et al. 1998; MNE-C
+    /// `mne_inverse_operator --fmri`): multiplied into the depth-weighted source covariance before
+    /// the orientation prior and the trace normalization. Typically 1 inside fMRI-active cortex and
+    /// a reduced value (0.1) elsewhere.
+    pub weights: Option<Vec<f64>>,
 }
 
 impl Default for InverseParams {
     fn default() -> Self {
-        InverseParams { loose: 0.2, depth: Some(0.8), depth_limit: 10.0 }
+        InverseParams { loose: 0.2, depth: Some(0.8), depth_limit: 10.0, weights: None }
     }
 }
 
@@ -148,6 +153,14 @@ pub fn make_inverse_operator(
             let p = w[s].powf(exp);
             for k in 0..3 {
                 depth_prior[3 * s + k] = p;
+            }
+        }
+    }
+    if let Some(w) = &params.weights {
+        for s in 0..ns {
+            let ws = w.get(s).copied().unwrap_or(1.0);
+            for k in 0..3 {
+                depth_prior[3 * s + k] *= ws;
             }
         }
     }

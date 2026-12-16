@@ -166,3 +166,18 @@ End to end (synthetic 52 × 60 × 40 × 160 BOLD, TR 2 s, simulated activations 
 recovered, and the GLM peaks land within 4 mm of the simulated face (−20, −85, 5) and word (40, 30, 20) clusters.
 Browser (headless, 4 threads): load 1.0 s, motion correction and smoothing 12 s, coregistration with GM/WM/CSF masks 1.2 s,
 AR(1) GLM on 56 000 voxels 1.1 s, 68-region connectivity 0.4 s, seed map 0.9 s.
+
+## 10. Multimodal MEG + fMRI
+
+`val_multimodal.py` (results in `val_multimodal.json`, `fxcli inv` with `fmri_w`, `fxcli mmval`) on the MNE sample
+recording (oct-4 MEG forward model).
+
+| Component | Reference | Result |
+|---|---|---|
+| fMRI-weighted minimum norm (source variance × 1 in 38 "active" sources, × 0.1 elsewhere; loose 0.2, depth 0.8) for MNE, dSPM, sLORETA, eLORETA, free and normal orientation | MNE-Python `make_inverse_operator` with its depth prior multiplied by the same weights (where MNE-C `--fmri` applies them) | 6.1e-8 – 8.8e-8 relative |
+| Edge correlation of two 30-region networks (Pearson, Spearman) | `scipy.stats.pearsonr`, `spearmanr` | 2.2e-16, exact |
+| Mantel permutation test (20 000 permutations) | independent numpy permutation test | p 5.0e-5 vs 5.0e-5 (floor); weaker coupling 0.0029 vs 0.0030 |
+
+Browser (MNE sample MEG + synthetic BOLD on the same T1): fMRI prior on 6958 sources 0.2 s; MNE without and with the prior
+1.4 s (share of source power in fMRI-active sources 1.7% → 40%); network comparison on 68 Desikan–Killiany regions with
+5000 permutations 0.06 s.

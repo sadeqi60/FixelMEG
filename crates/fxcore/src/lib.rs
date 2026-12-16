@@ -35,4 +35,5 @@ pub mod decode;
 pub mod session_analysis;
 pub mod fmri;
 pub mod session_fmri;
+pub mod session_multimodal;
 pub mod session_sleep;

@@ -232,7 +232,8 @@ fn main() {
             let pc = cov::prepare_noise_cov(&cov, &proj, &blocks, &[rank]);
             // mixed source space: the first n_surf sources are surface sources, the rest volume
             let n_surf = spec["n_surf"].as_u64().map(|v| v as usize).unwrap_or(nn.len()).min(nn.len());
-            let inv = inverse::make_inverse_operator(&gain, Some(&nn[..n_surf]), &pc, &proj, &grads, &inverse::InverseParams::default());
+            let weights = spec.get("fmri_w").and_then(|v| v.as_array()).map(|a| a.iter().map(|x| x.as_f64().unwrap()).collect::<Vec<f64>>());
+            let inv = inverse::make_inverse_operator(&gain, Some(&nn[..n_surf]), &pc, &proj, &grads, &inverse::InverseParams { weights, ..Default::default() });
             eprintln!("make inverse {:?}", t0.elapsed());
             write_f64("/tmp/fx_depth.bin", &inv.depth_prior);
             eprintln!("rank {} sing {:?}", pc.rank, &inv.sing[..5]);
@@ -399,6 +400,25 @@ fn main() {
             let names: Vec<String> = ss.info.as_ref().unwrap().chs.iter().filter(|c| c.type_str() == "eeg").map(|c| c.name.clone()).collect();
             std::fs::write("/tmp/work/eeg_names.json", serde_json::json!(names).to_string()).unwrap();
             eprintln!("reference {}", ss.set_reference("average", &[]).unwrap());
+        }
+        "mmval" => {
+            // args: spec.json out.json ; spec: {a, b (n x n row-major), n, n_perm}
+            let spec: Value = serde_json::from_str(&std::fs::read_to_string(&args[2]).unwrap()).unwrap();
+            let f = |k: &str| spec[k].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect::<Vec<f64>>();
+            let (a, b) = (f("a"), f("b"));
+            let n = spec["n"].as_u64().unwrap() as usize;
+            let np = spec["n_perm"].as_u64().unwrap() as usize;
+            let mut ea = vec![];
+            let mut eb = vec![];
+            for i in 0..n {
+                for j in i + 1..n {
+                    ea.push(a[i * n + j]);
+                    eb.push(b[i * n + j]);
+                }
+            }
+            let rho = fxcore::session_multimodal::spearman(&ea, &eb);
+            let (r, p, _) = fxcore::session_multimodal::mantel(&a, &b, n, np, 7);
+            std::fs::write(&args[3], serde_json::to_string(&serde_json::json!({"pearson": r, "spearman": rho, "mantel_p": p})).unwrap()).unwrap();
         }
         "fmrival" => {
             // args: dir — nilearn validation of fMRI numerics

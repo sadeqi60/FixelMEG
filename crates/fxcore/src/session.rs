@@ -42,6 +42,7 @@ pub struct Evoked {
     pub tmin: f64,
 }
 
+#[derive(Clone)]
 pub struct Stc {
     pub data: Vec<f32>, // n_src x nt
     pub n_src: usize,
@@ -111,6 +112,12 @@ pub struct Session {
     pub group: Vec<crate::session_analysis::GroupSubject>,
     /// fMRI (BOLD) series and results
     pub fmri: Option<crate::session_fmri::FmriState>,
+    /// fMRI-derived source-variance prior for the minimum-norm inverse
+    pub fmri_prior: Option<crate::session_multimodal::FmriPrior>,
+    /// apply `fmri_prior` when building the inverse operator
+    pub prior_on: bool,
+    /// the current inverse operator was built with the fMRI prior
+    pub inv_prior: bool,
 }
 
 /// A cropped u16 volume in conformed space.
@@ -1260,7 +1267,9 @@ impl Session {
     pub(crate) fn ensure_inverse(&mut self, loose: f64, depth: Option<f64>, mixed: bool) -> Res<f64> {
         let t0 = now_ms();
         let mixed = mixed && self.anat.as_ref().map_or(false, |a| a.src.rr.len() > a.src.n_surf);
-        if self.inv.as_ref().map_or(false, |i| (i.loose - loose).abs() < 1e-9) && self.inv_mixed == mixed {
+        let n_src_all = self.anat.as_ref().map_or(0, |a| a.src.rr.len());
+        let prior = if self.prior_on { self.fmri_prior.as_ref().filter(|p| p.weights.len() == n_src_all).map(|p| p.weights.clone()) } else { None };
+        if self.inv.as_ref().map_or(false, |i| (i.loose - loose).abs() < 1e-9) && self.inv_mixed == mixed && self.inv_prior == prior.is_some() {
             return Ok(0.0);
         }
         if self.gain.is_none() {
@@ -1295,10 +1304,12 @@ impl Session {
         let pc = cov::prepare_noise_cov(&noise.data, &proj, &[(0..n).collect()], &[rank]);
         let grads: Vec<usize> = (0..n).filter(|&i| info.chs[self.meg_picks[i]].is_grad()).collect();
         let depth_chs = if grads.is_empty() { (0..n).collect() } else { grads };
-        let params = InverseParams { loose, depth, ..Default::default() };
+        let use_prior = prior.is_some();
+        let params = InverseParams { loose, depth, weights: prior, ..Default::default() };
         let inv = inverse::make_inverse_operator(gain, Some(&an.src.nn[..n_surf]), &pc, &proj, &depth_chs, &params);
         self.inv = Some(inv);
         self.inv_mixed = mixed;
+        self.inv_prior = use_prior;
         Ok(now_ms() - t0)
     }
 
@@ -1363,7 +1374,7 @@ impl Session {
         let out = json!({"ms": now_ms() - t0, "make_inverse_ms": inv_ms, "apply_ms": t2 - t1, "n_src": ns, "nt": ev.nt, "tmin": ev.tmin, "tstep": tstep,
             "peak": {"src": pk, "t": ev.tmin + pt as f64 * tstep, "value": pv, "pos": scale(self.anat.as_ref().unwrap().src.rr[pk], 1e3),
                       "label": self.atlases.iter().find(|a| a.src_parcel[pk] != anatomy::NONE).map(|a| a.labels[a.src_parcel[pk] as usize].clone())},
-            "signed": signed, "mixed": self.inv_mixed, "n_surf": n_surf});
+            "signed": signed, "mixed": self.inv_mixed, "n_surf": n_surf, "fmri_prior": self.inv_prior && !req.method.eq_ignore_ascii_case("lcmv")});
         self.stc = Some(Stc { data: stc, n_src: ns, nt: ev.nt, tmin: ev.tmin, tstep, signed, method: req.method.clone(), cond: ev.name.clone() });
         Ok(out)
     }

@@ -6,7 +6,7 @@ import { printPalette } from './theme.js';
 import * as REP from './report.js';
 import { sessionResults } from './session.js';
 
-export const SECTION_NAMES = { data: 'Data', pre: 'Preprocessing', evoked: 'Evoked', mri: 'Anatomy', coreg: 'Coregistration', source: 'Source imaging', conn: 'Connectivity', hmm: 'Brain states', sleep: 'Sleep', ana: 'Analyses', fmri: 'fMRI', report: 'Report' };
+export const SECTION_NAMES = { data: 'Data', pre: 'Preprocessing', evoked: 'Evoked', mri: 'Anatomy', coreg: 'Coregistration', source: 'Source imaging', conn: 'Connectivity', hmm: 'Brain states', sleep: 'Sleep', ana: 'Analyses', fmri: 'fMRI', mm: 'Multimodal', report: 'Report' };
 
 let UI = {};
 export function init(ui) {

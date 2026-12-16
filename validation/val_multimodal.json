@@ -1,0 +1,22 @@
+{
+ "n_active": 38,
+ "n_src": 516,
+ "MNE_rel": 7.460003703025089e-08,
+ "MNE_normal_rel": 9.174116941987033e-08,
+ "dSPM_rel": 6.921987275401959e-08,
+ "dSPM_normal_rel": 8.211044449384077e-08,
+ "sLORETA_rel": 6.959958326476245e-08,
+ "sLORETA_normal_rel": 8.355430146548544e-08,
+ "eLORETA_rel": 6.139716391689325e-08,
+ "eLORETA_normal_rel": 8.455472793852203e-08,
+ "dSPM_power_in_active_plain": 0.09056768167569175,
+ "dSPM_power_in_active_weighted": 0.09669109420187466,
+ "pearson_abs": 2.220446049250313e-16,
+ "spearman_abs": 0.0,
+ "mantel_p": 4.999750012499375e-05,
+ "mantel_p_ref": 4.999750012499375e-05,
+ "pearson": 0.5588947135686493,
+ "weak_pearson_abs": 1.3877787807814457e-16,
+ "weak_mantel_p": 0.0029498525073746312,
+ "weak_mantel_p_ref": 0.0030498475076246186
+}
