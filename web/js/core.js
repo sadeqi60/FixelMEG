@@ -1,5 +1,6 @@
 // Shared application state, engine client and small UI helpers.
 import { EngineClient } from './rpc.js';
+import * as MO from './motion.js';
 
 export const $ = (id) => document.getElementById(id);
 export const eng = new EngineClient();
@@ -14,7 +15,9 @@ export const S = {
 
 export function toast(msg, kind = '') {
   const d = document.createElement('div'); d.textContent = msg; if (kind) d.className = kind === true ? 'err' : kind;
-  $('toast').appendChild(d); setTimeout(() => d.remove(), kind === true || kind === 'err' ? 9000 : 4800);
+  $('toast').appendChild(d); MO.toastIn(d);
+  setTimeout(() => MO.toastOut(d), kind === true || kind === 'err' ? 9000 : 4800);
+  d.addEventListener('click', () => MO.toastOut(d));
 }
 export const fmtMs = (ms) => ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : ms.toFixed(0) + ' ms';
 export const kv = (k, v) => `<span class="kv">${k} <b>${v}</b></span>`;
@@ -29,6 +32,7 @@ export function logJob(name, ms, extra = '') {
 }
 export async function job(name, fn) {
   const t0 = performance.now();
+  MO.activity(1);
   try { const r = await fn(); logJob(name, performance.now() - t0); return r; }
   catch (e) {
     console.error(e);
@@ -37,13 +41,17 @@ export async function job(name, fn) {
     toast(crashed ? `${name}: the engine crashed (${msg}). Please reload the page.` : `${name}: ${msg}`, true);
     logJob(name + ' ✗', performance.now() - t0); throw e;
   }
+  finally { MO.activity(-1); }
 }
 export function busy(btn, on) {
   if (!btn) return;
   btn.disabled = on; btn.dataset.label ??= btn.innerHTML;
   btn.innerHTML = on ? '<span class="spin"></span> working…' : btn.dataset.label;
 }
-export function markDone(view) { document.querySelector(`nav#steps button[data-view=${view}]`)?.classList.add('done'); }
+export function markDone(view) {
+  const b = document.querySelector(`nav#steps button[data-view=${view}]`); if (!b) return;
+  b.classList.add('done'); MO.stepDone(b);
+}
 
 /** Record a pipeline operation for session save/replay. */
 export function record(op, params = {}) {
@@ -67,7 +75,13 @@ export function csvRows(head, rows) {
 }
 
 export function modal(title, html) {
-  $('modal-title').textContent = title; $('modal-body').innerHTML = html; $('modal').classList.add('show');
+  const m = $('modal'), wasOpen = m.classList.contains('show') && !m.classList.contains('closing');
+  $('modal-title').textContent = title; $('modal-body').innerHTML = html; m.classList.remove('closing'); m.classList.add('show');
+  if (!wasOpen) MO.modalIn(m);
   return $('modal-body');
 }
-export function closeModal() { $('modal').classList.remove('show'); }
+export function closeModal() {
+  const m = $('modal'); if (!m.classList.contains('show') || m.classList.contains('closing')) return;
+  m.classList.add('closing');
+  MO.modalOut(m, () => m.classList.remove('show', 'closing'));
+}

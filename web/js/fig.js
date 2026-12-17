@@ -3,6 +3,7 @@
 // annotations with dynamic connectors, and SVG / PNG / CSV / JSON export.
 import { SvgCtx } from './svgctx.js';
 import { palette, printPalette } from './theme.js';
+import { annoIn, annoOut } from './motion.js';
 
 // ------------------------------------------------------------------ bus
 /** Linked state shared by all figures (time, channel, ROI, edge, ...). */
@@ -325,7 +326,11 @@ export class Figure {
     hooks.annotationsChanged?.();
     return a;
   }
-  removeAnno(id) { this.annos = this.annos.filter(a => a.id !== id); this.drawOverlay(); hooks.annotationsChanged?.(); }
+  removeAnno(id) {
+    const els = [...this.annoEl.querySelectorAll(`[data-id="${id}"]`)];
+    this.over.querySelectorAll(`[data-id="${id}"]`).forEach(e => e.style.opacity = '0');
+    annoOut(els, () => { this.annos = this.annos.filter(a => a.id !== id); this.drawOverlay(); hooks.annotationsChanged?.(); });
+  }
 
   /** Label box and connector for an anchor point p and a label of size (tw, th). */
   annoGeom(a, p, tw, th) {
@@ -380,6 +385,7 @@ export class Figure {
         const pt = document.createElement('div'); pt.className = 'anno-pt'; pt.dataset.id = a.id; pt.title = 'Drag to move the anchor';
         this.annoEl.append(el, pt);
         this.bindAnno(el, pt);
+        annoIn(el, pt);
       }
       const t = el.querySelector('.anno-t');
       const key = `${a.edited}|${a.text}|${a.edited ? '' : a.html}`;

@@ -54,7 +54,7 @@ body.drawer-open, body.drawer-pinned { --dw: var(--dw-open); }
 .backdrop .grain { inset: 0; border-radius: 0; filter: none; opacity: .05;
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence baseFrequency='.9' numOctaves='2'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
 @keyframes drift { to { transform: translate(6vw, 4vh) scale(1.08); } }
-@media (prefers-reduced-motion: reduce) { .backdrop i { animation: none; } body { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .backdrop i.b1, .backdrop i.b2, .backdrop i.b3 { animation: none; } body { transition: none; } }
 
 /* ------------------------------------------------------------- glass */
 .glass, .glass-card, .fig {
@@ -112,9 +112,8 @@ button { font-family: var(--sans); }
 
 /* --------------------------------------------------------------- main */
 main { grid-area: main; overflow: auto; padding: 12px 16px 12px; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.view { display: none; flex-direction: column; gap: 10px; animation: fadein .35s var(--ease); }
+.view { display: none; flex-direction: column; gap: 10px; }
 .view.active { display: flex; flex: 1 1 auto; min-height: 560px; }
-@keyframes fadein { from { opacity: 0; transform: translateY(6px); } }
 .sec-head { display: flex; align-items: center; gap: 18px; padding: 0 4px; flex: none; }
 .sec-head > div:first-child { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
 .sec-head h1 { font: 600 23px/1.1 var(--serif); margin: 0; letter-spacing: .1px; white-space: nowrap; }
@@ -135,10 +134,9 @@ main { grid-area: main; overflow: auto; padding: 12px 16px 12px; min-width: 0; m
 .dash > .playerbar { align-self: start; }
 .dash .fig-head, .dash .card-head { cursor: zoom-in; user-select: none; }
 .dash .fig-head { padding-top: 6px; min-height: 34px; }
-.dash > .mag { position: absolute; inset: 0; grid-area: auto !important; z-index: 40; animation: magin .22s var(--ease); }
+.dash > .mag { position: absolute; inset: 0; grid-area: auto !important; z-index: 40; }
 .dash > .mag .fig-head, .dash > .mag .card-head { cursor: zoom-out; }
 .dash > .mag ~ *, .dash:has(> .mag) > :not(.mag) { visibility: hidden; }
-@keyframes magin { from { transform: scale(.96); opacity: .4; } }
 .mag-btn { margin-left: 4px; }
 .card-head .mag-btn { margin-left: auto; }
 .card-head .note + .mag-btn { margin-left: 4px; }
@@ -330,7 +328,7 @@ body.drawer-open .drawer-inner, body.drawer-pinned .drawer-inner { opacity: 1; t
 .pane { display: none; }
 .pane.on { display: block; }
 .ctl { display: none; }
-.ctl.on { display: block; animation: fadein .3s var(--ease); }
+.ctl.on { display: block; }
 .drawer-body h4 { font: 700 11px var(--sans); letter-spacing: 1.4px; text-transform: uppercase; color: var(--acc); margin: 18px 0 8px; }
 .inspect-box { padding: 10px 12px; border-radius: 12px; background: var(--glass-2); border: 1px solid var(--stroke); font-size: 12.5px; min-height: 40px; }
 .kvlist { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12.5px; }
@@ -344,7 +342,7 @@ body.drawer-open .drawer-inner, body.drawer-pinned .drawer-inner { opacity: 1; t
 .about p { margin: 0; line-height: 1.6; }
 #toast { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
 #toast div { padding: 10px 14px; border-radius: 12px; max-width: 440px; font-size: 13px; color: var(--fg); background: var(--glass); border: 1px solid var(--stroke-2);
-  border-left: 4px solid var(--acc2); box-shadow: var(--shadow); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); animation: fadein .3s var(--ease); }
+  border-left: 4px solid var(--acc2); box-shadow: var(--shadow); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
 #toast div.err { border-left-color: var(--bad); }
 #toast div.ok { border-left-color: var(--ok); }
 .modal { position: fixed; inset: 0; z-index: 60; display: none; place-items: center; background: rgba(4,8,22,.45); backdrop-filter: blur(4px); }
@@ -574,3 +572,61 @@ h4 .badge { margin-left: 6px; }
 @media (max-width: 1300px) { .inp-steps { display: none; } .inp-row { grid-template-columns: 14px minmax(0, 1fr) 68px; } }
 label[data-tip], .drop h3[data-tip] { cursor: help; }
 label.btn[data-tip] { cursor: pointer; }
+
+
+/* =====================================================================
+   Motion (web/js/motion.js: Motion + anime.js). Only transform, opacity and
+   clip-path move; everything here switches off with prefers-reduced-motion.
+   ===================================================================== */
+/* sliding highlight behind the active step */
+.rail { position: relative; }
+.rail-ind { position: absolute; left: 8px; right: 8px; top: 0; height: 0; border-radius: 12px; background: var(--glass-2); border: 1px solid var(--stroke);
+  box-shadow: 0 6px 18px rgba(0,0,0,.12); pointer-events: none; z-index: 0; will-change: transform; }
+.rail.has-ind button { position: relative; z-index: 1; }
+.rail.has-ind button.active { background: transparent; border-color: transparent; }
+.rail button i { position: relative; }
+.done-badge { position: absolute; right: -5px; top: -5px; width: 14px; height: 14px; fill: var(--ok); stroke: none; filter: drop-shadow(0 1px 3px rgba(0,0,0,.3)); }
+.done-badge path { fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.rail button:not(.done) .done-badge { display: none; }
+/* magnify: keep the moving panel above its neighbours while it travels */
+.dash > .flipping { will-change: transform; }
+/* `transition: all` on buttons would otherwise fade their visibility and let them flash over the magnified panel */
+.dash:has(> .mag) > :not(.mag) * { transition: none !important; }
+.dash > .flipping:not(.mag) { position: relative; z-index: 45; }
+/* global activity bar under the top bar while engine jobs run (>200 ms) */
+.topbar { position: relative; }
+.topbar::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; pointer-events: none; opacity: 0; transition: opacity .25s;
+  background: linear-gradient(90deg, transparent 0, #4F7BFF 30%, #FA4616 50%, #4F7BFF 70%, transparent 100%) 0 0 / 40% 100% no-repeat; }
+body.working .topbar::after { opacity: 1; animation: fx-scan 1.15s cubic-bezier(.45,.05,.55,.95) infinite; }
+@keyframes fx-scan { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+/* progress bars: moving sheen while filling */
+.progress div { position: relative; overflow: hidden; }
+.progress div::after { content: ''; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); animation: fx-sheen 1.3s ease-in-out infinite; }
+@keyframes fx-sheen { to { transform: translateX(100%); } }
+/* busy buttons: spinner + soft shimmer */
+.spin { display: inline-block; width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px; border-radius: 50%;
+  border: 2px solid currentColor; border-right-color: transparent; animation: fx-rot .7s linear infinite; }
+@keyframes fx-rot { to { transform: rotate(360deg); } }
+button:disabled:has(.spin) { position: relative; overflow: hidden; cursor: progress; }
+button:disabled:has(.spin)::after { content: ''; position: absolute; inset: 0; transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--acc) 22%, transparent), transparent); animation: fx-sheen 1.4s ease-in-out infinite; }
+/* tactile press */
+.btn, .icon-btn, .tool, .rail button { -webkit-tap-highlight-color: transparent; }
+.btn:active:not(:disabled), .icon-btn:active, .rail button:active i { transform: scale(.96); }
+/* cards lift a touch on hover */
+.drop.glass-card:hover { transform: translateY(-2px); }
+/* toasts can be dismissed with a click */
+#toast div { cursor: pointer; will-change: transform, opacity; }
+/* logo draw-in */
+.brand .logo circle { transform-box: fill-box; transform-origin: center; }
+/* theme change: circular reveal from the toggle (View Transitions API) */
+.vt-theme::view-transition-old(root), .vt-theme::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+.vt-theme::view-transition-new(root) { z-index: 2; }
+@media (prefers-reduced-motion: reduce) {
+  .rail-ind { transition: none; }
+  body.working .topbar::after { animation: none; background: linear-gradient(90deg, #4F7BFF, #FA4616); opacity: .8; }
+  .progress div::after, button:disabled:has(.spin)::after { animation: none; display: none; }
+  .spin { animation-duration: 2s; }
+  .drop.glass-card:hover, .btn:active:not(:disabled), .icon-btn:active, .rail button:active i { transform: none; }
+}

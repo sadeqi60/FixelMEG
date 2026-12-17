@@ -93,14 +93,14 @@ worker when the server does not send them.
 - `crates/fxwasm` — wasm-bindgen API and rayon thread pool
 - `crates/fxreport` — Typst 0.15 compiled to wasm for the PDF report (fonts in `web/fonts`)
 - `crates/fxcli` — native CLI: validation commands, end-to-end run, static server
-- `web/` — the fixelMEG app (vanilla ES modules + three.js)
+- `web/` — the fixelMEG app (vanilla ES modules + three.js). UI motion lives in `web/js/motion.js` on a vendored Motion + anime.js bundle (`web/vendor/anim.js`, rebuilt by `tools/vendor/build-anim.sh`); it only animates transform/opacity and turns off under prefers-reduced-motion
 - `validation/` — scripts comparing against MNE-Python, MNE-Connectivity and brainchop
 - `assets/models` — brainchop MeshNet weights (MIT, from neuroneural/brainchop)
 
 ## Licenses
 
 fixelMEG code: BSD-3-Clause. brainchop models: MIT (neuroneural). MNE coil definitions: BSD-3-Clause.
-Typst: Apache-2.0. KaTeX: MIT. Fonts: see `web/fonts/LICENSES.md`.
+Typst: Apache-2.0. KaTeX: MIT. Motion (motion.dev): MIT. anime.js: MIT. Fonts: see `web/fonts/LICENSES.md`.
 MNI atlases in `web/atlases` (built by `tools/atlases/build_atlases.py` from TemplateFlow and the
 Diedrichsen lab cerebellar atlas collection; licences and citations in `web/atlases/index.json`):
 Schaefer/Yeo (MIT-style, CBIG), Harvard-Oxford (FSL, CC BY-SA 4.0 via TemplateFlow HOCPA/HOSPA),
