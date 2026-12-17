@@ -2,6 +2,7 @@
 // window. Clicking a panel's title bar (or its magnify button) enlarges the
 // panel to the whole section; clicking again, or pressing Esc, restores it.
 import { icon } from './fig.js';
+import { flip, revealSiblings } from './motion.js';
 
 const INTERACTIVE = 'button, select, input, textarea, label, a, .fig-extra, .fig-tools, .msel, [contenteditable]';
 
@@ -12,7 +13,11 @@ export function magnify(panel, on = !panel.classList.contains('mag')) {
   setMag(panel, on);
 }
 function setMag(p, on) {
+  if (p.classList.contains('mag') === on) return;
+  const first = p.getBoundingClientRect();
   p.classList.toggle('mag', on);
+  flip(p, first);
+  if (!on) revealSiblings(p);
   const b = p.querySelector(':scope > .fig-head .mag-btn, :scope > .card-head .mag-btn');
   if (b) { b.title = on ? 'Back to the section layout (Esc)' : 'Magnify this panel'; b.classList.toggle('on', on); }
   // canvases and 3D views follow through their ResizeObservers

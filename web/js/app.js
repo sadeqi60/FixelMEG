@@ -24,15 +24,16 @@ import './multimodal.js';
 import './freesurfer.js';
 import { initTooltips } from './tooltip.js';
 import { initInputRegistry } from './inputreg.js';
+import * as MO from './motion.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';
-$('theme-toggle').onclick = () => {
+$('theme-toggle').onclick = (e) => MO.themeSwap(e.currentTarget, () => {
   const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = t; try { localStorage.setItem(THEME_KEY, t); } catch (e) { }
   figures.forEach(f => f.redraw());
   A.themeChanged();
-};
+});
 
 // drawer: hover to open, pin to keep open; main panel reflows
 const drawer = $('drawer');
@@ -50,16 +51,22 @@ syncPin();
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => showPane(b.dataset.pane));
 export function showPane(p) {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.pane === p));
-  document.querySelectorAll('.pane').forEach(x => x.classList.toggle('on', x.dataset.pane === p));
+  document.querySelectorAll('.pane').forEach(x => { const was = x.classList.contains('on'); x.classList.toggle('on', x.dataset.pane === p); if (!was && x.dataset.pane === p) MO.paneIn(x); });
 }
 
 // navigation
 export let currentView = 'data';
+MO.initRail($('steps'));
+MO.drawLogo();
+let shownOnce = false;
 export function showView(v) {
+  const changed = v !== currentView || !shownOnce; shownOnce = true;
   currentView = v;
   document.querySelectorAll('nav#steps button').forEach(x => x.classList.toggle('active', x.dataset.view === v));
   document.querySelectorAll('.view').forEach(x => x.classList.toggle('active', x.id === 'view-' + v));
   document.querySelectorAll('.ctl').forEach(x => x.classList.toggle('on', x.dataset.view === v));
+  MO.placeRail();
+  if (changed) { MO.enterView($('view-' + v)); MO.enterControls(document.querySelector(`.ctl.on[data-view=${v}]`)); }
   requestAnimationFrame(() => figures.forEach(f => { if (f.section === v) f.redraw(); }));
   EX.renderSectionExport(v);
   if (v === 'report') REP.renderOptions();
@@ -71,10 +78,11 @@ eng.ready.then(r => {
   $('st-gpu').textContent = r.gpu ? 'WebGPU ✓' : 'WebGPU ✗ CPU'; $('st-gpu').classList.add(r.gpu ? 'on' : 'off');
   if (r.gpu) $('st-gpu').title = r.gpu;
   $('st-mem').textContent = crossOriginIsolated ? 'isolated ✓' : 'not isolated'; $('st-mem').classList.add(crossOriginIsolated ? 'on' : 'off');
+  MO.popAll(['st-threads', 'st-gpu', 'st-mem'].map($));
 }).catch(e => { console.error('engine start failed', e); toast('Engine failed to start: ' + e.message, true); });
 
 export function setDataset(name) {
-  S.dataset = name; $('dataset-name').textContent = name || 'No data loaded'; $('dataset').classList.toggle('on', !!name);
+  S.dataset = name; $('dataset-name').textContent = name || 'No data loaded'; $('dataset').classList.toggle('on', !!name); if (name) MO.pop($('dataset'));
 }
 
 // ------------------------------------------------------------ inspector

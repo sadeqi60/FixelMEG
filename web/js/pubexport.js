@@ -1,6 +1,7 @@
 // Publication export: journal column widths, print resolution, font size in
 // points and line weights, written as PNG (with DPI metadata), TIFF, SVG or PDF.
 import { hooks, download } from './fig.js';
+import { modalIn, modalOut } from './motion.js';
 import { palette, printPalette } from './theme.js';
 
 const PRESETS = [['89', 'single column · 89 mm'], ['120', '1.5 column · 120 mm'], ['183', 'double column · 183 mm'], ['custom', 'custom width']];
@@ -109,7 +110,7 @@ export function openPublication(fig) {
       <div class="pub-prev"><img alt="preview"></div>
     </div></div>`;
   dlg.querySelector('[data-k=bg]').value = o.bg; dlg.querySelector('[data-k=fmt]').value = o.fmt;
-  dlg.classList.add('show');
+  dlg.classList.add('show'); modalIn(dlg);
   const read = () => { dlg.querySelectorAll('[data-k]').forEach(el => { const v = el.value; o[el.dataset.k] = ['custom', 'height', 'dpi', 'pt', 'lw'].includes(el.dataset.k) ? +v : v; }); last = { ...o }; };
   let t = 0;
   const preview = () => {
@@ -124,8 +125,9 @@ export function openPublication(fig) {
     }, 60);
   };
   dlg.querySelectorAll('[data-k]').forEach(el => el.addEventListener('change', preview));
-  dlg.querySelector('[data-a=close]').onclick = () => dlg.classList.remove('show');
-  dlg.onclick = (e) => { if (e.target === dlg) dlg.classList.remove('show'); };
+  const close = () => modalOut(dlg, () => dlg.classList.remove('show'));
+  dlg.querySelector('[data-a=close]').onclick = close;
+  dlg.onclick = (e) => { if (e.target === dlg) close(); };
   dlg.querySelector('[data-a=go]').onclick = async (e) => {
     read(); const b = e.currentTarget; b.disabled = true; b.textContent = 'Rendering…';
     try { await exportPublication(fig, o); } catch (err) { console.error(err); alert('Export failed: ' + (err.message || err)); }
