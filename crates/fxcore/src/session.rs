@@ -118,6 +118,12 @@ pub struct Session {
     pub prior_on: bool,
     /// the current inverse operator was built with the fMRI prior
     pub inv_prior: bool,
+    /// last band-pass / notch applied to the data (re-used for the empty-room recording)
+    pub last_filter: Option<FilterParams>,
+    /// noise covariance from an empty-room recording (all matched MEG channels)
+    pub er_cov: Option<Covariance>,
+    /// FreeSurfer subject files read with neuroformats-rs
+    pub fs: Vec<crate::fsurf::FsItem>,
 }
 
 /// A cropped u16 volume in conformed space.
@@ -207,7 +213,7 @@ impl Default for SpectrumRequest {
     }
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct FilterParams {
     pub l_freq: Option<f64>,
@@ -403,6 +409,8 @@ impl Session {
         self.compute_picks();
         let n_ssp = self.apply_ssp();
         self.filter_desc = String::new();
+        self.last_filter = None;
+        self.er_cov = None;
         self.ica = None;
         self.ica_scores = None;
         self.ica_applied.clear();
@@ -621,6 +629,7 @@ impl Session {
             }
         }
         self.filter_desc = desc.join(", ");
+        self.last_filter = Some(p.clone());
         Ok(json!({"ms": now_ms() - t0, "taps": taps, "desc": self.filter_desc}))
     }
 
@@ -760,6 +769,10 @@ impl Session {
         if req.tmin < 0.0 {
             self.compute_noise_cov_baseline(req.tmin, 0.0)?;
             cov_desc = "baseline (empirical, regularized 0.1)".into();
+        }
+        if let Some(c) = self.er_cov_for_picks() {
+            self.noise_cov = Some(c);
+            cov_desc = "empty-room recording (empirical, regularized 0.1)".into();
         }
         self.inv = None;
         self.stc = None;
@@ -1292,8 +1305,8 @@ impl Session {
             &sub
         };
         let names: Vec<String> = self.meg_picks.iter().map(|&c| info.chs[c].name.clone()).collect();
-        let noise = match &self.noise_cov {
-            Some(c) => c.clone(),
+        let noise = match self.noise_cov.clone().or_else(|| self.er_cov_for_picks()) {
+            Some(c) => c,
             None => self.ad_hoc_cov()?,
         };
         let (proj, nproj) = cov::make_projector(&info.projs, &names, true);
@@ -1409,8 +1422,8 @@ impl Session {
         let gain = &full.select(&(0..full.rows).collect::<Vec<_>>(), &(0..3 * n_src).collect::<Vec<_>>());
         let picks = &self.meg_picks;
         let names: Vec<String> = picks.iter().map(|&c| info.chs[c].name.clone()).collect();
-        let noise = match &self.noise_cov {
-            Some(c) => c.clone(),
+        let noise = match self.noise_cov.clone().or_else(|| self.er_cov_for_picks()) {
+            Some(c) => c,
             None => self.ad_hoc_cov()?,
         };
         let (proj, nproj) = cov::make_projector(&info.projs, &names, true);
@@ -1867,7 +1880,7 @@ impl Session {
     }
 }
 
-fn apply_rows(data: &mut [f32], nt: usize, rows: &[usize], f: &signal::FirFilter) {
+pub(crate) fn apply_rows(data: &mut [f32], nt: usize, rows: &[usize], f: &signal::FirFilter) {
     // filter selected rows in groups to bound the temporary copy
     for grp in rows.chunks(32) {
         let mut sub = Vec::with_capacity(grp.len() * nt);

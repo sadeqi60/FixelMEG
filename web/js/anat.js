@@ -3,7 +3,8 @@ import { $, S, eng, toast, fmtMs, kv, esc, job, busy, markDone, record, resetRec
 import * as P from './plots.js';
 import { bus, Figure, Player } from './fig.js';
 import { palette, css, cmaps } from './theme.js';
-import { Scene3D, meshFrom, convexity, atlasColors, sourceColors, points, connectome, glyphs, label3d } from './brain3d.js';
+import { Scene3D, meshFrom, convexity, atlasColors, sourceColors, points, connectome, glyphs, label3d, sceneMesh } from './brain3d.js';
+import { hooks, download } from './fig.js';
 import { MriViewer, vox2tkr } from './viewer.js';
 import { SvgCtx } from './svgctx.js';
 import { drawGgseg, ggsegHit } from './ggseg.js';
@@ -34,17 +35,24 @@ export function roiName(roi) {
 const hemiOf = (a, p) => (a.hemi[p] ? 'R' : 'L');
 const roiOf = (atlas) => { const r = bus.get('roi'); return r && r.atlas === atlas ? r.p : -1; };
 
-/** A Figure wrapping a three.js scene with picking + projected annotations. */
-function fig3d(el, spec) {
+/**
+ * A Figure wrapping a three.js scene with picking + projected annotations.
+ * spec.quad: the figure shows a brain and offers the 2x2 layout (left/right ×
+ * lateral/medial), which is the default on screen and always used in the report.
+ */
+export const fig3dList = [];
+export function fig3d(el, spec) {
   let scene = null;
   const f = new Figure(el, {
-    ...spec, zoom: null,
-    custom(body, fig) { const d = document.createElement('div'); d.className = 'view3d'; body.prepend(d); scene = new Scene3D(d); fig.scene = scene; scene.onRender(() => fig.annos.length && fig.drawOverlay()); },
+    ...spec, zoom: null, meshes: true,
+    custom(body, fig) { const d = document.createElement('div'); d.className = 'view3d'; body.prepend(d); scene = new Scene3D(d); fig.scene = scene; scene.onRender(() => fig.annos.length && fig.drawOverlay()); if (spec.quad) scene.setQuad(spec.quadDefault ?? true); },
     render() { return null; },
-    project3d: (p) => scene.project(p),
+    project3d: (p, a) => scene.project(p, a?.vp),
+    saveState: () => ({ quad: scene.quad }),
+    restoreState: (st) => { if (spec.quad && st.quad != null) setQuad(st.quad); },
     // exports re-render the scene at the requested pixel size (no upscaling of the screen image)
     toSVG(pal, w, h, fig) {
-      const c = scene.renderAt(w * 3, h * 3), ctx = new SvgCtx(w, h);
+      const c = scene.renderAt(w * 3, h * 3, pal.dim || '#555'), ctx = new SvgCtx(w, h);
       if (pal.bg) { ctx.fillStyle = pal.mode === 'dark' ? '#0d1530' : '#ffffff'; ctx.fillRect(0, 0, w, h); }
       ctx.drawImage(c, 0, 0, w, h); fig.drawAnnosCtx(ctx, null, pal); return ctx.toString();
     },
@@ -52,9 +60,20 @@ function fig3d(el, spec) {
       const [w, h] = fig.size(), c = document.createElement('canvas'); c.width = Math.round(w * scale); c.height = Math.round(h * scale);
       const ctx = c.getContext('2d');
       if (!pal.transparent) { ctx.fillStyle = pal.paper3d || (pal.mode === 'dark' ? '#0d1530' : '#ffffff'); ctx.fillRect(0, 0, c.width, c.height); }
-      ctx.drawImage(scene.renderAt(c.width, c.height), 0, 0, c.width, c.height); ctx.setTransform(scale, 0, 0, scale, 0, 0); fig.drawAnnosCtx(ctx, null, pal); return c.toDataURL('image/png');
+      ctx.drawImage(scene.renderAt(c.width, c.height, pal.dim || '#555'), 0, 0, c.width, c.height); ctx.setTransform(scale, 0, 0, scale, 0, 0); fig.drawAnnosCtx(ctx, null, pal); return c.toDataURL('image/png');
     },
   });
+  f.spec.quad = !!spec.quad;
+  fig3dList.push(f);
+  const setQuad = (on) => { scene.setQuad(on); f.host.querySelector('.quad-tog')?.classList.toggle('on', scene.quad); f.redraw(); };
+  f.setQuad = setQuad;
+  if (spec.quad) {
+    const b = document.createElement('button'); b.className = 'tool quad-tog' + (scene.quad ? ' on' : '');
+    b.title = '2×2 views: left and right hemisphere, lateral and medial (click for the free 3D view)';
+    b.innerHTML = '<svg class="ic" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>';
+    b.onclick = (e) => { e.stopPropagation(); setQuad(!scene.quad); };
+    f.extra.prepend(b);
+  }
   // throttle ray-casting while hovering
   const hov = spec.hover;
   if (hov) {
@@ -62,13 +81,27 @@ function fig3d(el, spec) {
     f.spec.hover = (px, py, fig) => {
       const now = performance.now();
       if (now - last < 70) { clearTimeout(pend); pend = setTimeout(() => fig.hover([px, py]), 80); return fig._lastHit || null; }
-      last = now; fig._lastHit = hov(px, py, fig); return fig._lastHit;
+      last = now; fig._lastHit = withVp(hov(px, py, fig), fig); return fig._lastHit;
     };
     // clicks always ray-cast afresh (the throttled hover may hold a stale hit)
     const clk = spec.click;
-    if (clk) f.spec.click = (px, py, hit, fig, e) => clk(px, py, hov(px, py, fig), fig, e);
+    if (clk) f.spec.click = (px, py, hit, fig, e) => clk(px, py, withVp(hov(px, py, fig), fig), fig, e);
   }
   return f;
+}
+// 3D mesh export of any brain view (visible meshes, world coordinates in mm, vertex colours) through neuroformats-rs
+hooks.mesh = async (fig, fmt) => {
+  if (!fig.scene) return;
+  const m = sceneMesh(fig.scene);
+  if (!m.idx.length) return toast('Nothing to export in this view yet', true);
+  const txt = await job(`mesh export (${fmt})`, () => eng.call('export_mesh', [fmt, m.pos, m.idx, fmt === 'obj' ? null : m.col]));
+  download(`fixelmeg-${fig.id}.${fmt}`, txt, fmt === 'gltf' ? 'model/gltf+json' : 'text/plain');
+  toast(`${(m.pos.length / 3).toLocaleString()} vertices exported as ${fmt.toUpperCase()} (neuroformats-rs)`, 'ok');
+};
+/** In the 2x2 layout, tie a 3D anchor to the quadrant it was picked in. */
+function withVp(hit, fig) {
+  if (hit?.anchor?.space === '3d' && fig.scene.quad && fig.scene._lastVp != null) hit.anchor = { ...hit.anchor, vp: fig.scene._lastVp };
+  return hit;
 }
 
 // ================================================================ MRI
@@ -202,7 +235,7 @@ export async function onMriLoaded(r, label) {
 }
 
 const fAnat = fig3d($('f-anat3d'), {
-  id: 'anat3d', section: 'mri', title: 'Cortex & atlas', subtitle: 'hover a region to link', height: 330,
+  id: 'anat3d', quad: true, section: 'mri', title: 'Cortex & atlas', subtitle: 'hover a region to link', height: 330,
   empty: 'Segment the MRI and build the anatomy (controls panel).',
   ready: () => !!S.anatReady,
   hover(px, py, fig) {
@@ -214,7 +247,7 @@ const fAnat = fig3d($('f-anat3d'), {
 });
 
 const fDeep = fig3d($('f-deep'), {
-  id: 'deep3d', section: 'mri', title: 'Subcortical & cerebellar structures', subtitle: '', height: 420,
+  id: 'deep3d', quad: true, section: 'mri', title: 'Subcortical & cerebellar structures', subtitle: '', height: 420,
   empty: 'Deep structures appear after the anatomy is built.',
   ready: () => !!S.anatReady && !!S.surf.deep?.length,
   hover(px, py, fig) {
@@ -549,7 +582,7 @@ $('co-view')?.addEventListener('change', () => fCoreg.scene.view($('co-view').va
 
 // ============================================================= SOURCE
 const fSrc = fig3d($('f-src3d'), {
-  id: 'src3d', section: 'source', title: 'Cortical source estimate', subtitle: '', height: 560,
+  id: 'src3d', quad: true, section: 'source', title: 'Cortical source estimate', subtitle: '', height: 560,
   empty: 'Compute a source estimate from the controls panel.',
   ready: () => !!S.stc,
   hover(px, py, fig) {
@@ -987,7 +1020,7 @@ const fGgBand = ggFigure($('f-ggband'), {
 
 // source band-power map (cortex + volume sources) and source PSDs
 const fBandmap = fig3d($('f-bandmap'), {
-  id: 'band-map', section: 'source', title: 'Source band power', subtitle: 'click a point for its spectrum', height: 420,
+  id: 'band-map', quad: true, section: 'source', title: 'Source band power', subtitle: 'click a point for its spectrum', height: 420,
   empty: 'Compute a source band-power map from the controls panel (Spectra).',
   ready: () => !!S.bandMap,
   hover(px, py, fig) {

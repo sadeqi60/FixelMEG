@@ -25,16 +25,34 @@ export function domTables(sec) {
   root.querySelectorAll('table').forEach((t, i) => {
     const card = t.closest('.glass-card'); const title = card?.querySelector('h3')?.textContent || t.closest('[id]')?.id || `table-${i + 1}`;
     const head = [...t.querySelectorAll('thead th')].map(th => th.textContent.trim());
-    const rows = [...t.querySelectorAll('tbody tr')].map(tr => [...tr.children].map(td => td.textContent.trim()));
-    if (rows.length) out.push({ name: slug(title), title, head, rows });
+    const trs = [...t.querySelectorAll('tbody tr')];
+    const rows = trs.map(tr => [...tr.children].map(td => td.textContent.trim()));
+    // ROI colours: the first swatch (or colour picker) in each row, and the column it sits in
+    let swcol = null;
+    const colors = trs.map(tr => {
+      const tds = [...tr.children];
+      for (let c = 0; c < tds.length; c++) {
+        const sw = tds[c].querySelector('.swatch, .sw, [data-color], input[type=color]'); if (!sw) continue;
+        const col = toHex(sw.dataset.color || (sw.type === 'color' ? sw.value : '') || sw.style.background || sw.style.backgroundColor || getComputedStyle(sw).backgroundColor);
+        if (col) { if (swcol == null) swcol = c; return c === swcol ? col : ''; }
+      }
+      return '';
+    });
+    if (rows.length) out.push({ name: slug(title), title, head, rows, colors: colors.some(Boolean) ? colors : null, swcol });
   });
   return out;
+}
+function toHex(c) {
+  if (!c) return '';
+  if (/^#[0-9a-f]{6}$/i.test(c)) return c.toLowerCase();
+  const m = String(c).match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i);
+  return m ? '#' + [m[1], m[2], m[3]].map(v => Math.round(+v).toString(16).padStart(2, '0')).join('') : '';
 }
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'table';
 
 function sectionCsv(sec) {
   const files = [];
-  for (const t of domTables(sec)) files.push([`${t.name}.csv`, csvRows(t.head, t.rows)]);
+  for (const t of domTables(sec)) files.push([`${t.name}.csv`, t.colors ? csvRows([...t.head, 'roi_color'], t.rows.map((r, i) => [...r, t.colors[i]])) : csvRows(t.head, t.rows)]);
   for (const f of sectionFigures(sec)) {
     let c = null; try { c = f.csv(); } catch (e) { console.warn(e); }
     if (typeof c === 'string') files.push([`${f.id}.csv`, c]);

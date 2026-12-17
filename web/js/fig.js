@@ -19,7 +19,16 @@ export const bus = {
 };
 
 export const figures = new Map();
-export const hooks = { pdf: null, pdfSized: null, pub: null, annotationsChanged: null };
+export const hooks = { pdf: null, pdfSized: null, pub: null, annotationsChanged: null, reportChanged: null, mesh: null };
+/** Annotation colours (cycled with the palette button on a pinned note). */
+export const ANNO_COLORS = ['#FA4616', '#2f6bff', '#13a36e', '#a64dff', '#e0a100', '#e8336d'];
+const CONN_STYLES = ['curve', 'elbow', 'straight'];
+/** The figure under the pointer (for the P shortcut). */
+let hovered = null;
+window.addEventListener('keydown', (e) => {
+  if (!hovered || e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.target.isContentEditable) return;
+  if ((e.key === 'p' || e.key === 'P') && hovered._hoverP) { e.preventDefault(); hovered.pin(hovered._hoverP, hovered._hoverHit); }
+});
 
 export const ICON = {
   reset: '<path d="M4 4v5h5M20 20v-5h-5M5.6 15A7 7 0 0 0 18 17M18.4 9A7 7 0 0 0 6 7"/>',
@@ -37,6 +46,12 @@ export const ICON = {
   svg: '<path d="M4 18c4-10 12-2 16-12M4 18h0M20 6h0"/><circle cx="4" cy="18" r="1.6"/><circle cx="20" cy="6" r="1.6"/>',
   csv: '<path d="M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14"/>',
   json: '<path d="M9 4c-2 0-2 1.5-2 3s0 3-2 3c2 0 2 1.5 2 3s0 3 2 3M15 4c2 0 2 1.5 2 3s0 3 2 3c-2 0-2 1.5-2 3s0 3-2 3"/>',
+  report: '<path d="M6 3h8l4 4v14H6zM14 3v4h4"/><path class="tick" d="M9 14l2.2 2.2L15.5 12"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z M13.5 6.5l4 4"/>',
+  palette: '<circle cx="12" cy="12" r="8.5"/><circle cx="9" cy="9" r="1.4"/><circle cx="14.5" cy="8.5" r="1.4"/><circle cx="16" cy="13.5" r="1.4"/>',
+  conn: '<path d="M4 18c6 0 4-12 12-12"/><circle cx="4" cy="18" r="1.8"/><path d="M15 3.5 18 6l-3 2.5"/>',
+  quad: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+  cube: '<path d="M12 3 20 7.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5M12 12v9"/>',
 };
 export const icon = (k, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`;
 
@@ -62,7 +77,7 @@ export class Figure {
   constructor(host, spec) {
     this.spec = spec; this.id = spec.id; this.section = spec.section;
     this.view = { x: null, y: null }; this.pz = { k: 1, tx: 0, ty: 0 };
-    this.annos = []; this.markers = {}; this.sel = null; this.annotate = false; this.L = null;
+    this.annos = []; this.markers = {}; this.sel = null; this.annotate = false; this.L = null; this.inReport = true;
     this.host = host;
     host.classList.add('fig');
     if (spec.height) host.style.setProperty('--fig-h', spec.height + 'px');
@@ -72,9 +87,10 @@ export class Figure {
         <div class="fig-extra"></div>
         <div class="fig-tools">
           ${spec.zoom ? `<button class="tool" data-a="reset" title="Reset zoom (double-click)">${icon('reset')}</button>` : ''}
-          <button class="tool" data-a="pin" title="Pin annotations: click a point (or Alt+click any time)">${icon('pin')}</button>
+          <button class="tool" data-a="pin" title="Pin annotations: click a point (or Alt+click, or press P while hovering)">${icon('pin')}</button>
+          <button class="tool rep-tog on" data-a="rep" title="Included in the PDF report (click to leave it out)">${icon('report')}</button>
           <div class="menu"><button class="tool" data-a="dl" title="Export this figure">${icon('dl')}</button>
-            <div class="menu-pop"><button data-x="pub" class="pub-btn">Publication figure…</button><button data-x="svg">SVG vector</button><button data-x="pdf">PDF (Typst)</button><button data-x="png">PNG image</button><button data-x="csv">CSV data</button><button data-x="json">JSON data</button></div></div>
+            <div class="menu-pop"><button data-x="pub" class="pub-btn">Publication figure…</button><button data-x="svg">SVG vector</button><button data-x="pdf">PDF (Typst)</button><button data-x="png">PNG image</button><button data-x="csv">CSV data</button><button data-x="json">JSON data</button>${spec.meshes ? '<hr><button data-x="mesh-gltf">3D mesh · glTF</button><button data-x="mesh-ply">3D mesh · PLY (colours)</button><button data-x="mesh-obj">3D mesh · OBJ</button>' : ''}</div></div>
         </div>
       </div>
       <div class="fig-body">
@@ -95,6 +111,7 @@ export class Figure {
     if (spec.custom) spec.custom(this.body, this);
     host.querySelector('[data-a=reset]')?.addEventListener('click', () => this.reset());
     host.querySelector('[data-a=pin]').addEventListener('click', (e) => { this.annotate = !this.annotate; e.currentTarget.classList.toggle('on', this.annotate); this.body.classList.toggle('annotating', this.annotate); });
+    host.querySelector('[data-a=rep]').addEventListener('click', (e) => { e.stopPropagation(); this.setInReport(!this.inReport); });
     host.querySelectorAll('.menu-pop button').forEach(b => b.addEventListener('click', () => this.export(b.dataset.x)));
     this.selEl.querySelector('[data-s=zoom]').addEventListener('click', () => this.zoomToSelection());
     this.selEl.querySelector('[data-s=clear]').addEventListener('click', () => this.clearSelection());
@@ -104,6 +121,14 @@ export class Figure {
   }
 
   ready() { return this.spec.ready ? !!this.spec.ready() : true; }
+  setInReport(on, quiet = false) {
+    this.inReport = !!on;
+    const b = this.host.querySelector('[data-a=rep]');
+    b.classList.toggle('on', this.inReport);
+    b.title = this.inReport ? 'Included in the PDF report (click to leave it out)' : 'Left out of the PDF report (click to include it)';
+    this.host.classList.toggle('no-report', !this.inReport);
+    if (!quiet) hooks.reportChanged?.(this);
+  }
   redraw() {
     if (this._raf) return;
     this._raf = requestAnimationFrame(() => { this._raf = 0; this.draw(); });
@@ -134,7 +159,7 @@ export class Figure {
   anchorPx(a, L = this.L) {
     if (!a) return null;
     if (a.space === 'data') return L && L.X ? [L.X(a.x), L.Y(a.y)] : null;
-    if (a.space === '3d') return this.spec.project3d ? this.spec.project3d(a.p) : null;
+    if (a.space === '3d') return this.spec.project3d ? this.spec.project3d(a.p, a) : null;
     return this.rezoom([a.x, a.y]);
   }
   hasXY() { return this.L && this.L.X && (this.spec.zoom === 'x' || this.spec.zoom === 'xy'); }
@@ -144,7 +169,7 @@ export class Figure {
     const b = this.body;
     let drag = null;
     b.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || e.target.closest('.anno, .fig-sel, button, input, select')) return;
+      if (e.button !== 0 || e.target.closest('.anno, .anno-pt, .fig-sel, button, input, select')) return;
       if (!this.ready()) return;
       const p = this.local(e);
       drag = { p0: p, moved: false, brush: e.shiftKey && this.spec.zoom, view: { x: this.view.x || this.L?.xr, y: this.view.y || this.L?.yr }, pz: { ...this.pz }, e0: e };
@@ -161,6 +186,7 @@ export class Figure {
         this.pan(dx, dy, drag);
         return;
       }
+      if (e.target.closest?.('.anno, .anno-pt')) { this.tip.classList.remove('show'); return; }
       this.hover(p, e);
     });
     b.addEventListener('pointerup', (e) => {
@@ -174,8 +200,9 @@ export class Figure {
         else this.spec.click?.(...this.unzoom(p), hit, this, e);
       } else this.spec.panEnd?.(this);
     });
-    b.addEventListener('pointerleave', () => { this.tip.classList.remove('show'); this.cross = null; this.drawOverlay(); this.spec.leave?.(this); });
-    b.addEventListener('dblclick', (e) => { if (!e.target.closest('.anno')) this.reset(); });
+    b.addEventListener('pointerenter', () => { hovered = this; });
+    b.addEventListener('pointerleave', () => { if (hovered === this) hovered = null; this._hoverP = null; this.tip.classList.remove('show'); this.cross = null; this.drawOverlay(); this.spec.leave?.(this); });
+    b.addEventListener('dblclick', (e) => { if (!e.target.closest('.anno, .anno-pt')) this.reset(); });
     b.addEventListener('wheel', (e) => {
       if (!this.spec.zoom || !this.ready()) return;
       e.preventDefault();
@@ -229,9 +256,10 @@ export class Figure {
     if (!this.ready() || !this.spec.hover) return;
     const q = this.unzoom(p);
     const hit = this.spec.hover(q[0], q[1], this);
+    this._hoverP = p; this._hoverHit = hit;
     this.cross = this.hasXY() && this.L && p[0] >= this.L.x && p[0] <= this.L.x + this.L.w ? p[0] : null;
     if (hit && hit.html) {
-      this.tip.innerHTML = hit.html;
+      this.tip.innerHTML = hit.html + '<div class="tip-hint">P or Alt+click to pin</div>';
       const w = this.body.clientWidth, tw = this.tip.offsetWidth || 160;
       this.tip.style.left = (p[0] + 14 + tw > w ? p[0] - tw - 12 : p[0] + 14) + 'px';
       this.tip.style.top = Math.max(4, p[1] - 10) + 'px';
@@ -271,39 +299,54 @@ export class Figure {
   clearSelection() { this.sel = null; this.selEl.classList.remove('show'); this.spec.select?.(null, this); this.drawOverlay(); }
 
   // --------------------------------------------------------- annotations
+  // A pinned annotation keeps the hover content (rich HTML with the ROI colour
+  // swatch) until it is edited. It has a draggable label, a draggable anchor
+  // (dropping it re-reads the hover content at the new point), a connector whose
+  // shape (curve / elbow / straight) and colour can be changed, and edit / delete
+  // buttons. All of it is saved in the session and drawn into every export.
+  anchorFor(p, hit) {
+    if (hit?.anchor) return { ...hit.anchor };
+    if (this.hasXY()) return { space: 'data', x: this.L.iX(p[0]), y: this.L.iY(p[1]) };
+    const q = this.unzoom(p); return { space: 'px', x: q[0], y: q[1] };
+  }
+  static hitContent(hit) {
+    const html = hit?.html || '';
+    const text = (hit?.text || (html ? html.replace(/<br\s*\/?>/g, '\n').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') : '') || 'note').trim();
+    const sw = (html.match(/class="sw"[^>]*background:\s*([^;"]+)/) || [])[1] || null;
+    return { html, text, sw };
+  }
   pin(p, hit) {
-    let anchor;
-    if (hit?.anchor) anchor = { ...hit.anchor };
-    else if (this.hasXY()) anchor = { space: 'data', x: this.L.iX(p[0]), y: this.L.iY(p[1]) };
-    else { const q = this.unzoom(p); anchor = { space: 'px', x: q[0], y: q[1] }; }
-    const text = (hit?.text || (hit?.html ? hit.html.replace(/<br\s*\/?>/g, '\n').replace(/<[^>]+>/g, '') : '') || 'note').trim();
+    const anchor = this.anchorFor(p, hit);
     const w = this.body.clientWidth;
-    const a = { id: 'a' + (++annoSeq) + Date.now().toString(36).slice(-3), ...anchor, dx: p[0] > w * 0.6 ? -150 : 46, dy: p[1] < 70 ? 44 : -54, text };
+    const c = Figure.hitContent(hit);
+    const a = { id: 'a' + (++annoSeq) + Date.now().toString(36).slice(-3), ...anchor, dx: p[0] > w * 0.6 ? -170 : 46, dy: p[1] < 70 ? 44 : -58, ...c, edited: false, color: ANNO_COLORS[this.annos.length % ANNO_COLORS.length], conn: 'curve' };
     this.annos.push(a);
     this.drawOverlay();
     hooks.annotationsChanged?.();
+    return a;
   }
   removeAnno(id) { this.annos = this.annos.filter(a => a.id !== id); this.drawOverlay(); hooks.annotationsChanged?.(); }
 
-  /** Geometry of an annotation label + connector for a given anchor px. */
-  annoGeom(a, p, measure) {
-    const lines = String(a.text).split('\n').slice(0, 6);
-    const tw = Math.min(260, Math.max(...lines.map(l => measure(l))) + 18), th = 14 * lines.length + 10;
+  /** Label box and connector for an anchor point p and a label of size (tw, th). */
+  annoGeom(a, p, tw, th) {
     const bx = p[0] + a.dx, by = p[1] + a.dy;
-    const ex = clamp(p[0], bx, bx + tw), ey = clamp(p[1], by, by + th);
-    // connector end: nearest edge midpoint of the label
     const cands = [[bx + tw / 2, by], [bx + tw / 2, by + th], [bx, by + th / 2], [bx + tw, by + th / 2]];
-    let best = cands[0], bd = Infinity;
-    for (const c of cands) { const dd = Math.hypot(c[0] - p[0], c[1] - p[1]); if (dd < bd) { bd = dd; best = c; } }
-    const inside = ex === p[0] && ey === p[1];
-    const mx = (p[0] + best[0]) / 2;
-    const c1 = [mx, p[1]], c2 = [mx, best[1]];
-    return { lines, bx, by, tw, th, end: best, c1, c2, inside };
+    let end = cands[0], bd = Infinity;
+    for (const c of cands) { const dd = Math.hypot(c[0] - p[0], c[1] - p[1]); if (dd < bd) { bd = dd; end = c; } }
+    const horiz = end === cands[2] || end === cands[3];
+    let d;
+    const st = a.conn || 'curve';
+    if (st === 'straight') d = `M${p[0]},${p[1]} L${end[0]},${end[1]}`;
+    else if (st === 'elbow') d = horiz ? `M${p[0]},${p[1]} L${p[0]},${end[1]} L${end[0]},${end[1]}` : `M${p[0]},${p[1]} L${end[0]},${p[1]} L${end[0]},${end[1]}`;
+    else { const mx = (p[0] + end[0]) / 2, my = (p[1] + end[1]) / 2; d = horiz ? `M${p[0]},${p[1]} C${mx},${p[1]} ${mx},${end[1]} ${end[0]},${end[1]}` : `M${p[0]},${p[1]} C${p[0]},${my} ${end[0]},${my} ${end[0]},${end[1]}`; }
+    return { bx, by, tw, th, end, d, horiz };
   }
+  /** Lines of plain text for exports. */
+  static annoLines(a) { return String(a.text).split('\n').map(l => l.trim()).filter(Boolean).slice(0, 7); }
 
   drawOverlay() {
-    const w = this.body.clientWidth, h = this.body.clientHeight, pal = palette();
-    let s = `<defs><linearGradient id="cg-${this.id}" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FA4616"/><stop offset="1" stop-color="${pal.acc2}"/></linearGradient></defs>`;
+    const w = this.body.clientWidth, h = this.body.clientHeight;
+    let s = '';
     const L = this.L;
     if (L && L.X && this.ready()) {
       for (const [k, m] of Object.entries(this.markers)) {
@@ -322,54 +365,100 @@ export class Figure {
       if (this.spec.zoom === 'x' && L) { y = L.y; hh = L.h; }
       s += `<rect class="selbox" x="${x}" y="${y}" width="${ww}" height="${hh}" rx="3"/>`;
     }
-    // annotations: connectors in SVG, labels as HTML
-    const meas = (t) => t.length * 6.3;
-    let html = '';
+    // labels first (HTML, re-used between frames so dragging and editing survive redraws), then connectors
+    const ok = this.ready();
+    const seen = new Set();
+    const geo = [];
     for (const a of this.annos) {
-      const p = this.ready() ? this.anchorPx(a) : null;
+      const p = ok ? this.anchorPx(a) : null;
       if (!p || !isFinite(p[0]) || !isFinite(p[1])) continue;
-      const g = this.annoGeom(a, p, meas);
-      s += `<path class="conn" d="M${p[0]},${p[1]} C${g.c1[0]},${g.c1[1]} ${g.c2[0]},${g.c2[1]} ${g.end[0]},${g.end[1]}" stroke="url(#cg-${this.id})"/>`;
-      s += `<circle class="anchor-ring" cx="${p[0]}" cy="${p[1]}" r="8"/><circle class="anchor" cx="${p[0]}" cy="${p[1]}" r="3.6"/>`;
-      html += `<div class="anno" data-id="${a.id}" style="left:${g.bx}px;top:${g.by}px;max-width:260px"><span class="anno-t">${escH(a.text).replace(/\n/g, '<br>')}</span><button class="anno-x" title="Remove">${icon('x')}</button></div>`;
+      seen.add(a.id);
+      let el = this.annoEl.querySelector(`.anno[data-id="${a.id}"]`);
+      if (!el) {
+        el = document.createElement('div'); el.className = 'anno'; el.dataset.id = a.id;
+        el.innerHTML = `<div class="anno-t"></div><div class="anno-bar"><button data-b="edit" title="Edit text (or double-click)">${icon('edit')}</button><button data-b="color" title="Colour">${icon('palette')}</button><button data-b="conn" title="Connector shape: curve, elbow, straight">${icon('conn')}</button><button data-b="del" title="Delete">${icon('x')}</button></div>`;
+        const pt = document.createElement('div'); pt.className = 'anno-pt'; pt.dataset.id = a.id; pt.title = 'Drag to move the anchor';
+        this.annoEl.append(el, pt);
+        this.bindAnno(el, pt);
+      }
+      const t = el.querySelector('.anno-t');
+      const key = `${a.edited}|${a.text}|${a.edited ? '' : a.html}`;
+      if (t.dataset.key !== key && t.contentEditable !== 'true') {
+        t.dataset.key = key;
+        t.innerHTML = !a.edited && a.html ? a.html : escH(a.text).replace(/\n/g, '<br>');
+      }
+      el.style.setProperty('--ac', a.color || ANNO_COLORS[0]);
+      el.style.left = p[0] + a.dx + 'px'; el.style.top = p[1] + a.dy + 'px';
+      const pt = this.annoEl.querySelector(`.anno-pt[data-id="${a.id}"]`);
+      pt.style.setProperty('--ac', a.color || ANNO_COLORS[0]); pt.style.left = p[0] + 'px'; pt.style.top = p[1] + 'px';
+      geo.push([a, p, el]);
+    }
+    this.annoEl.querySelectorAll('.anno, .anno-pt').forEach(el => { if (!seen.has(el.dataset.id)) el.remove(); });
+    for (const [a, p, el] of geo) {
+      const g = this.annoGeom(a, p, el.offsetWidth || 120, el.offsetHeight || 24);
+      const col = a.color || ANNO_COLORS[0];
+      s += `<path class="conn" data-id="${a.id}" d="${g.d}" stroke="${col}"/><circle class="anchor-ring" cx="${p[0]}" cy="${p[1]}" r="8" stroke="${col}"/><circle class="anchor" data-id="${a.id}" cx="${p[0]}" cy="${p[1]}" r="3.8" fill="${col}"/><circle class="conn-end" data-id="${a.id}" cx="${g.end[0]}" cy="${g.end[1]}" r="2.4" fill="${col}"/>`;
     }
     this.over.setAttribute('viewBox', `0 0 ${w} ${h}`);
     this.over.innerHTML = s;
-    this.annoEl.innerHTML = html;
-    this.annoEl.querySelectorAll('.anno').forEach(el => this.bindAnno(el));
   }
 
-  bindAnno(el) {
-    const a = this.annos.find(x => x.id === el.dataset.id); if (!a) return;
-    el.querySelector('.anno-x').addEventListener('click', (e) => { e.stopPropagation(); this.removeAnno(a.id); });
-    const t = el.querySelector('.anno-t');
-    el.addEventListener('dblclick', (e) => {
-      e.stopPropagation(); t.contentEditable = 'true'; t.focus();
-      const r = document.createRange(); r.selectNodeContents(t); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
-    });
-    t.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); t.blur(); } e.stopPropagation(); });
-    t.addEventListener('blur', () => { if (t.contentEditable === 'true') { t.contentEditable = 'false'; a.text = t.innerText.trim() || 'note'; this.drawOverlay(); hooks.annotationsChanged?.(); } });
-    let d = null;
-    el.addEventListener('pointerdown', (e) => { if (t.contentEditable === 'true' || e.target.closest('.anno-x')) return; e.stopPropagation(); d = { x: e.clientX, y: e.clientY, dx: a.dx, dy: a.dy }; el.setPointerCapture(e.pointerId); el.classList.add('drag'); });
-    el.addEventListener('pointermove', (e) => { if (!d) return; a.dx = d.dx + e.clientX - d.x; a.dy = d.dy + e.clientY - d.y; const p = this.anchorPx(a); if (p) { el.style.left = p[0] + a.dx + 'px'; el.style.top = p[1] + a.dy + 'px'; this.drawConnectorsOnly(); } });
-    el.addEventListener('pointerup', () => { if (d) { d = null; el.classList.remove('drag'); this.drawOverlay(); hooks.annotationsChanged?.(); } });
+  /** Redraw one connector while its label or anchor is dragged. */
+  updateConnector(a, p) {
+    const el = this.annoEl.querySelector(`.anno[data-id="${a.id}"]`); if (!el || !p) return;
+    const g = this.annoGeom(a, p, el.offsetWidth, el.offsetHeight);
+    this.over.querySelector(`path.conn[data-id="${a.id}"]`)?.setAttribute('d', g.d);
+    const an = this.over.querySelector(`circle.anchor[data-id="${a.id}"]`); if (an) { an.setAttribute('cx', p[0]); an.setAttribute('cy', p[1]); }
+    const ce = this.over.querySelector(`circle.conn-end[data-id="${a.id}"]`); if (ce) { ce.setAttribute('cx', g.end[0]); ce.setAttribute('cy', g.end[1]); }
   }
-  drawConnectorsOnly() {
-    const meas = (t) => t.length * 6.3;
-    const conns = this.over.querySelectorAll('path.conn'), rings = this.over.querySelectorAll('circle.anchor-ring');
-    let k = 0;
-    for (const a of this.annos) {
-      const p = this.anchorPx(a); if (!p || !isFinite(p[0])) continue;
-      const el = this.annoEl.querySelector(`[data-id="${a.id}"]`);
-      const g = this.annoGeom(a, p, el ? (t) => Math.max(meas(t), el.offsetWidth - 18) : meas);
-      if (el) { g.tw = el.offsetWidth; g.th = el.offsetHeight; }
-      const cands = [[g.bx + g.tw / 2, g.by], [g.bx + g.tw / 2, g.by + g.th], [g.bx, g.by + g.th / 2], [g.bx + g.tw, g.by + g.th / 2]];
-      let best = cands[0], bd = Infinity; for (const c of cands) { const dd = Math.hypot(c[0] - p[0], c[1] - p[1]); if (dd < bd) { bd = dd; best = c; } }
-      const mx = (p[0] + best[0]) / 2;
-      conns[k]?.setAttribute('d', `M${p[0]},${p[1]} C${mx},${p[1]} ${mx},${best[1]} ${best[0]},${best[1]}`);
-      k++;
-    }
-    void rings;
+
+  bindAnno(el, pt) {
+    const id = el.dataset.id, A = () => this.annos.find(x => x.id === id);
+    const t = el.querySelector('.anno-t');
+    const edit = () => {
+      const a = A(); if (!a) return;
+      t.textContent = a.text; t.contentEditable = 'true'; t.focus(); el.classList.add('editing');
+      const r = document.createRange(); r.selectNodeContents(t); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    };
+    el.querySelector('[data-b=del]').addEventListener('click', (e) => { e.stopPropagation(); this.removeAnno(id); });
+    el.querySelector('[data-b=edit]').addEventListener('click', (e) => { e.stopPropagation(); edit(); });
+    el.querySelector('[data-b=color]').addEventListener('click', (e) => { e.stopPropagation(); const a = A(); a.color = ANNO_COLORS[(ANNO_COLORS.indexOf(a.color) + 1) % ANNO_COLORS.length]; this.drawOverlay(); hooks.annotationsChanged?.(); });
+    el.querySelector('[data-b=conn]').addEventListener('click', (e) => { e.stopPropagation(); const a = A(); a.conn = CONN_STYLES[(CONN_STYLES.indexOf(a.conn || 'curve') + 1) % CONN_STYLES.length]; this.drawOverlay(); hooks.annotationsChanged?.(); });
+    el.addEventListener('dblclick', (e) => { e.stopPropagation(); edit(); });
+    t.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); t.blur(); } if (e.key === 'Escape') { t.dataset.cancel = 1; t.blur(); } e.stopPropagation(); });
+    t.addEventListener('blur', () => {
+      if (t.contentEditable !== 'true') return;
+      t.contentEditable = 'false'; el.classList.remove('editing');
+      const a = A(); if (!a) return;
+      if (!t.dataset.cancel) { const v = t.innerText.trim(); if (v && v !== a.text) { a.text = v; a.edited = true; } }
+      delete t.dataset.cancel; t.dataset.key = '';
+      this.drawOverlay(); hooks.annotationsChanged?.();
+    });
+    // drag the label
+    let d = null;
+    el.addEventListener('pointerdown', (e) => { if (t.contentEditable === 'true' || e.target.closest('button')) return; e.stopPropagation(); const a = A(); d = { x: e.clientX, y: e.clientY, dx: a.dx, dy: a.dy }; el.setPointerCapture(e.pointerId); el.classList.add('drag'); });
+    el.addEventListener('pointermove', (e) => { if (!d) return; const a = A(); a.dx = d.dx + e.clientX - d.x; a.dy = d.dy + e.clientY - d.y; const p = this.anchorPx(a); if (p) { el.style.left = p[0] + a.dx + 'px'; el.style.top = p[1] + a.dy + 'px'; this.updateConnector(a, p); } });
+    el.addEventListener('pointerup', () => { if (d) { d = null; el.classList.remove('drag'); hooks.annotationsChanged?.(); } });
+    // drag the anchor: the label stays where it is, the connector follows, and the
+    // content is re-read at the drop point unless the text was edited by hand
+    let q = null;
+    pt.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); const a = A(), p = this.anchorPx(a); if (!p) return; q = { label: [p[0] + a.dx, p[1] + a.dy] }; pt.setPointerCapture(e.pointerId); pt.classList.add('drag'); });
+    pt.addEventListener('pointermove', (e) => {
+      if (!q) return; const a = A(), p = this.local(e);
+      pt.style.left = p[0] + 'px'; pt.style.top = p[1] + 'px';
+      const tmp = { ...a, dx: q.label[0] - p[0], dy: q.label[1] - p[1] }; this.updateConnector(tmp, p);
+    });
+    pt.addEventListener('pointerup', (e) => {
+      if (!q) return; pt.classList.remove('drag');
+      const a = A(), p = this.local(e), lab = q.label; q = null;
+      const hit = this.spec.hover ? this.spec.hover(...this.unzoom(p), this) : null;
+      Object.assign(a, this.anchorFor(p, hit));
+      if (!hit?.anchor || hit.anchor.space !== '3d') delete a.p;
+      if (!hit?.anchor || hit.anchor.vp == null) delete a.vp; else a.vp = hit.anchor.vp;
+      if (hit && !a.edited) Object.assign(a, Figure.hitContent(hit));
+      const np = this.anchorPx(a) || p; a.dx = lab[0] - np[0]; a.dy = lab[1] - np[1];
+      this.drawOverlay(); hooks.annotationsChanged?.();
+    });
   }
 
   /** Draw annotations and markers through a Canvas2D-like context (exports). */
@@ -385,21 +474,32 @@ export class Figure {
       }
     }
     ctx.save();
-    ctx.font = `11px ${pal.font}`;
+    const fs = 10.5 * (pal.fscale || 1), lh = fs * 1.32;
     for (const a of this.annos) {
       const p = this.anchorPx(a, L); if (!p || !isFinite(p[0])) continue;
-      const g = this.annoGeom(a, p, (t) => ctx.measureText(t).width);
-      const grad = ctx.createLinearGradient(p[0], p[1], g.end[0], g.end[1]);
-      grad.addColorStop(0, '#FA4616'); grad.addColorStop(1, pal.acc2);
-      ctx.strokeStyle = grad; ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.bezierCurveTo(g.c1[0], g.c1[1], g.c2[0], g.c2[1], g.end[0], g.end[1]); ctx.stroke();
-      ctx.fillStyle = 'rgba(250,70,22,0.22)'; ctx.beginPath(); ctx.arc(p[0], p[1], 7, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#FA4616'; ctx.beginPath(); ctx.arc(p[0], p[1], 3.4, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = pal.mode === 'dark' ? 'rgba(14,22,52,0.92)' : 'rgba(255,255,255,0.95)';
-      ctx.strokeStyle = 'rgba(250,70,22,0.85)'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.roundRect(g.bx, g.by, g.tw, g.th, 7); ctx.fill(); ctx.stroke();
+      const col = a.color || ANNO_COLORS[0];
+      const lines = Figure.annoLines(a);
+      ctx.font = `${fs}px ${pal.font}`;
+      const swW = a.sw ? fs * 0.9 + 5 : 0;
+      const tw = Math.min(280, Math.max(...lines.map((l, i) => ctx.measureText(l).width + (i === 0 ? swW : 0)))) + 18, th = lh * lines.length + 10;
+      const g = this.annoGeom(a, p, tw, th);
+      ctx.strokeStyle = col; ctx.lineWidth = 1.5 * (pal.lwscale || 1);
+      ctx.beginPath(); ctx.moveTo(p[0], p[1]);
+      const e = g.end, st = a.conn || 'curve';
+      if (st === 'straight') ctx.lineTo(e[0], e[1]);
+      else if (st === 'elbow') { if (g.horiz) ctx.lineTo(p[0], e[1]); else ctx.lineTo(e[0], p[1]); ctx.lineTo(e[0], e[1]); }
+      else { const mx = (p[0] + e[0]) / 2, my = (p[1] + e[1]) / 2; if (g.horiz) ctx.bezierCurveTo(mx, p[1], mx, e[1], e[0], e[1]); else ctx.bezierCurveTo(p[0], my, e[0], my, e[0], e[1]); }
+      ctx.stroke();
+      ctx.fillStyle = col; ctx.globalAlpha = 0.22; ctx.beginPath(); ctx.arc(p[0], p[1], 7, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+      ctx.beginPath(); ctx.arc(p[0], p[1], 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(g.end[0], g.end[1], 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = pal.mode === 'dark' ? 'rgba(14,22,52,0.94)' : 'rgba(255,255,255,0.96)';
+      ctx.strokeStyle = col; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect(g.bx, g.by, g.tw, g.th, 6); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = col; ctx.fillRect(g.bx, g.by + 4, 2.5, g.th - 8);
+      if (a.sw) { ctx.fillStyle = a.sw; ctx.beginPath(); ctx.roundRect(g.bx + 9, g.by + 5 + (lh - fs * 0.9) / 2, fs * 0.9, fs * 0.9, 2); ctx.fill(); }
       ctx.fillStyle = pal.fg; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      g.lines.forEach((l, i) => ctx.fillText(l, g.bx + 9, g.by + 12 + 14 * i));
+      lines.forEach((l, i) => { ctx.font = `${i === 0 ? '600 ' : ''}${fs}px ${pal.font}`; ctx.fillText(l, g.bx + 9 + (i === 0 ? swW : 0), g.by + 5 + lh * (i + 0.5)); });
     }
     ctx.restore();
   }
@@ -444,9 +544,10 @@ export class Figure {
     } else if (kind === 'json') download(base + '.json', JSON.stringify({ figure: this.id, title: this.spec.title, annotations: this.annos, data: this.json() }, null, 1), 'application/json');
     else if (kind === 'pdf') hooks.pdf?.(this);
     else if (kind === 'pub') hooks.pub?.(this);
+    else if (kind.startsWith('mesh-')) hooks.mesh?.(this, kind.slice(5));
   }
-  state() { return { view: this.view, pz: this.pz, annos: this.annos }; }
-  restore(s) { if (!s) return; this.view = s.view || this.view; this.pz = s.pz || this.pz; this.annos = s.annos || []; this.redraw(); }
+  state() { return { view: this.view, pz: this.pz, annos: this.annos, inReport: this.inReport, ...(this.spec.saveState?.(this) || {}) }; }
+  restore(s) { if (!s) return; this.view = s.view || this.view; this.pz = s.pz || this.pz; this.annos = s.annos || []; if (s.inReport != null) this.setInReport(s.inReport, true); this.spec.restoreState?.(s, this); this.redraw(); }
 }
 
 // ---------------------------------------------------------------- Player
