@@ -4,6 +4,33 @@ import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { cmaps } from './theme.js';
 
+/** The 2x2 brain layout: camera side (-x looks at the left hemisphere's lateral face) and visible hemisphere. */
+export const QUAD = [
+  { name: 'left · lateral', side: -1, hemi: 0 }, { name: 'right · lateral', side: 1, hemi: 1 },
+  { name: 'left · medial', side: 1, hemi: 0 }, { name: 'right · medial', side: -1, hemi: 1 },
+];
+
+/** Visible meshes of a scene as one triangle mesh with vertex colours (for glTF / PLY / OBJ export). */
+export function sceneMesh(scene) {
+  const P = [], I = [], C = []; let off = 0;
+  scene.scene.updateMatrixWorld();
+  scene.scene.traverse(o => {
+    if (!o.isMesh || o.isInstancedMesh || !o.visible || !o.geometry?.index) return;
+    let vis = true; for (let q = o.parent; q; q = q.parent) if (!q.visible) vis = false; if (!vis) return;
+    if (o.material?.opacity < 0.3) return;
+    const g = o.geometry, pos = g.attributes.position, col = g.attributes.color, idx = g.index.array, v = new THREE.Vector3();
+    const base = new THREE.Color(o.material?.color ?? 0xcccccc);
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld); P.push(v.x, v.y, v.z);
+      if (col && o.material.vertexColors) C.push(Math.round(255 * col.getX(i)), Math.round(255 * col.getY(i)), Math.round(255 * col.getZ(i)));
+      else C.push(Math.round(255 * base.r), Math.round(255 * base.g), Math.round(255 * base.b));
+    }
+    for (let i = 0; i < idx.length; i++) I.push(idx[i] + off);
+    off += pos.count;
+  });
+  return { pos: new Float32Array(P), idx: new Uint32Array(I), col: new Uint8Array(C) };
+}
+
 export class Scene3D {
   /** o: { look: 'studio' | 'flat', bg } */
   constructor(el, o = {}) {
@@ -25,6 +52,10 @@ export class Scene3D {
     this.dirty = true;
     this.listeners = new Set();
     this.ray = new THREE.Raycaster();
+    // 2x2 mode: left lateral, right lateral / left medial, right medial
+    this.quad = false; this.qcams = [0, 1, 2, 3].map(() => new THREE.PerspectiveCamera(32, 1, 1, 5000));
+    this.qlabels = document.createElement('div'); this.qlabels.className = 'quad-labels';
+    this.qlabels.innerHTML = QUAD.map(q => `<span>${q.name}</span>`).join(''); el.appendChild(this.qlabels);
     this.controls.addEventListener('change', () => (this.dirty = true));
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
@@ -32,7 +63,7 @@ export class Scene3D {
       requestAnimationFrame(loop);
       if (!this.el.offsetParent) return; // hidden view
       this.controls.update();
-      if (this.dirty) { this.renderer.render(this.scene, this.camera); this.dirty = false; this.listeners.forEach(f => f()); }
+      if (this.dirty) { this.draw(); this.dirty = false; this.listeners.forEach(f => f()); }
     };
     loop();
   }
@@ -55,21 +86,87 @@ export class Scene3D {
     }
     this.camera.add(this.lights); this.dirty = true;
   }
+  /** Switch between the interactive single view and the fixed 2x2 lateral/medial layout. */
+  setQuad(on) {
+    this.quad = !!on; this.el.classList.toggle('quad', this.quad);
+    this.controls.enableRotate = !this.quad; this.controls.enablePan = !this.quad;
+    this._qref = this.camera.position.distanceTo(this.controls.target);
+    this.dirty = true;
+  }
+  draw() { if (this.quad) this.renderQuad(); else { this.renderer.setScissorTest(false); this.renderer.render(this.scene, this.camera); } }
+  /** Hemisphere of a mesh from its bounding box (0 left, 1 right, -1 midline / not a surface). */
+  hemiOf(o) {
+    if (o.userData.hemi !== undefined) return o.userData.hemi;
+    let h = -1;
+    if (o.isMesh && !o.isInstancedMesh && o.geometry?.attributes?.position) {
+      o.geometry.computeBoundingBox(); const b = o.geometry.boundingBox, cx = (b.min.x + b.max.x) / 2;
+      if (b.max.x <= 2 || cx < -8) h = 0; else if (b.min.x >= -2 || cx > 8) h = 1;
+    }
+    o.userData.hemi = h; return h;
+  }
+  /** Place the main camera (which carries the lights) at quadrant k's pose. */
+  quadPose(k, aspect, box) {
+    // fit the hemisphere's anterior-posterior (y) and vertical (z) extent into the quadrant
+    const q = QUAD[k], b = box[q.hemi] || box.all;
+    const t = b ? new THREE.Vector3((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, (b.min.z + b.max.z) / 2) : this.controls.target.clone();
+    const th = Math.tan((this.camera.fov / 2) * Math.PI / 180);
+    const hy = b ? (b.max.y - b.min.y) / 2 : 90, hz = b ? (b.max.z - b.min.z) / 2 : 70;
+    const cur = this._qpos ? this._qpos.distanceTo(this.controls.target) : 0;
+    const zoom = this._qref && cur ? Math.min(6, Math.max(0.5, this._qref / cur)) : 1;
+    const d = 1.02 * Math.max(hz / th, hy / (th * aspect)) / zoom + (b ? (b.max.x - b.min.x) * 0.35 : 0);
+    this.camera.position.set(t.x + q.side * d, t.y, t.z); this.camera.up.set(0, 0, 1); this.camera.lookAt(t);
+    this.camera.aspect = aspect; this.camera.updateProjectionMatrix(); this.camera.updateMatrixWorld();
+  }
+  /** Render the four views into the current canvas (or a w x h render target size). */
+  renderQuad(W, H) {
+    const r = this.renderer, size = new THREE.Vector2(); r.getSize(size);
+    W = W || size.x; H = H || size.y;
+    const save = { p: this.camera.position.clone(), q: this.camera.quaternion.clone(), a: this.camera.aspect };
+    this._qpos = save.p;
+    const meshes = []; this.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
+    // bounding boxes of each hemisphere's visible surfaces (fallback: everything visible)
+    const box = { 0: null, 1: null, all: null };
+    for (const o of meshes) {
+      if (!o.visible || o.isInstancedMesh || !o.geometry?.attributes?.position) continue;
+      let vis = true; for (let q = o.parent; q; q = q.parent) if (!q.visible) vis = false; if (!vis) continue;
+      o.geometry.computeBoundingBox(); const bb = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld), h = this.hemiOf(o);
+      box.all = box.all ? box.all.union(bb) : bb.clone();
+      if (h >= 0) box[h] = box[h] ? box[h].union(bb) : bb.clone();
+    }
+    r.setScissorTest(true); r.setClearColor(0x000000, 0); r.clear();
+    const w2 = W / 2, h2 = H / 2;
+    for (let k = 0; k < 4; k++) {
+      const x = (k % 2) * w2, y = (k < 2 ? 1 : 0) * h2;
+      r.setViewport(x, y, w2, h2); r.setScissor(x, y, w2, h2);
+      this.quadPose(k, w2 / h2, box);
+      const vis = meshes.map(o => o.visible);
+      meshes.forEach(o => { const h = this.hemiOf(o); if (h >= 0 && h !== QUAD[k].hemi) o.visible = false; });
+      r.render(this.scene, this.camera);
+      meshes.forEach((o, i) => { o.visible = vis[i]; });
+      this.qcams[k].copy(this.camera, false); this.qcams[k].updateMatrixWorld();
+    }
+    r.setScissorTest(false); r.setViewport(0, 0, size.x, size.y);
+    this.camera.position.copy(save.p); this.camera.quaternion.copy(save.q); this.camera.aspect = save.a; this.camera.updateProjectionMatrix();
+  }
   /** Render quality: 1 = screen, 2 = HD (supersampled). */
   setHD(k) { this.hd = k; this.renderer.setPixelRatio((window.devicePixelRatio || 1) * k); this.resize(); }
   /** Render the current view to a canvas of w x h device pixels (for print exports). */
-  renderAt(w, h) {
+  renderAt(w, h, labels = null) {
     const r = this.renderer, size = new THREE.Vector2(); r.getSize(size);
     const pr = r.getPixelRatio(), maxS = r.capabilities.maxTextureSize || 8192;
     const k = Math.min(1, maxS / Math.max(w, h));
     const W = Math.round(w * k), H = Math.round(h * k);
     r.setPixelRatio(1); r.setSize(W, H, false);
     this.camera.aspect = W / H; this.camera.updateProjectionMatrix();
-    r.render(this.scene, this.camera);
+    if (this.quad) this.renderQuad(W, H); else r.render(this.scene, this.camera);
     const out = document.createElement('canvas'); out.width = W; out.height = H;
-    out.getContext('2d').drawImage(r.domElement, 0, 0);
+    const c2 = out.getContext('2d'); c2.drawImage(r.domElement, 0, 0);
+    if (this.quad && labels) {
+      c2.font = `600 ${Math.round(H / 46)}px Arimo, Helvetica, Arial, sans-serif`; c2.fillStyle = labels; c2.textAlign = 'center'; c2.textBaseline = 'top';
+      QUAD.forEach((q, k) => c2.fillText(q.name.toUpperCase(), (k % 2 + 0.5) * W / 2, (k < 2 ? 0 : 0.5) * H + H / 70));
+    }
     r.setPixelRatio(pr); r.setSize(size.x, size.y, false);
-    this.resize(); r.render(this.scene, this.camera);
+    this.resize(); this.draw();
     return out;
   }
   resize() {
@@ -86,27 +183,40 @@ export class Scene3D {
   view(v, dist = 360) {
     const P = { oblique: [-dist * 0.66, dist * 0.55, dist * 0.5], 'lat-l': [-dist, 0, 20], 'lat-r': [dist, 0, 20], top: [0, -1, dist], bottom: [0, 1, -dist], back: [0, -dist, 40], front: [0, dist, 40] }[v] || [-dist, 0, 20];
     this.camera.position.set(...P); this.controls.target.set(0, -15, 10); this.controls.update(); this.dirty = true;
+    this._qref = this.camera.position.distanceTo(this.controls.target);
   }
-  png() { this.renderer.render(this.scene, this.camera); return this.renderer.domElement.toDataURL('image/png'); }
-  canvas() { this.renderer.render(this.scene, this.camera); return this.renderer.domElement; }
+  png() { this.draw(); return this.renderer.domElement.toDataURL('image/png'); }
+  canvas() { this.draw(); return this.renderer.domElement; }
   onRender(f) { this.listeners.add(f); }
   /** Screen position (CSS px) of a world point. */
-  project(p) {
+  project(p, vp) {
+    const W = this.el.clientWidth, H = this.el.clientHeight;
+    if (this.quad) {
+      const k = vp ?? (p[0] < 0 ? 0 : 1), v = new THREE.Vector3(p[0], p[1], p[2]).project(this.qcams[k]);
+      if (v.z > 1) return null;
+      return [((k % 2) + (v.x + 1) / 2) * W / 2, ((k < 2 ? 0 : 1) + (1 - v.y) / 2) * H / 2];
+    }
     const v = new THREE.Vector3(p[0], p[1], p[2]).project(this.camera);
     if (v.z > 1) return null;
-    return [(v.x + 1) / 2 * this.el.clientWidth, (1 - v.y) / 2 * this.el.clientHeight];
+    return [(v.x + 1) / 2 * W, (1 - v.y) / 2 * H];
   }
   /** Ray-cast meshes at CSS px; returns {point, object, face, vertex} or null. */
   pick(px, py, objects) {
     const w = this.el.clientWidth, h = this.el.clientHeight;
-    this.ray.setFromCamera(new THREE.Vector2(px / w * 2 - 1, -(py / h) * 2 + 1), this.camera);
+    let vp = null;
+    if (this.quad) {
+      vp = (px >= w / 2 ? 1 : 0) + (py >= h / 2 ? 2 : 0);
+      const lx = px - (vp % 2) * w / 2, ly = py - (vp >= 2 ? h / 2 : 0);
+      this.ray.setFromCamera(new THREE.Vector2(lx / (w / 2) * 2 - 1, -(ly / (h / 2)) * 2 + 1), this.qcams[vp]);
+    } else this.ray.setFromCamera(new THREE.Vector2(px / w * 2 - 1, -(py / h) * 2 + 1), this.camera);
+    this._lastVp = vp;
     const objs = objects || Object.values(this.groups);
-    const hit = this.ray.intersectObjects(objs, true).find(x => x.object.isMesh && x.object.visible && !(x.object.material.opacity < 0.3));
+    const hit = this.ray.intersectObjects(objs, true).find(x => x.object.isMesh && x.object.visible && !(x.object.material.opacity < 0.3) && (vp == null || this.hemiOf(x.object) < 0 || this.hemiOf(x.object) === QUAD[vp].hemi));
     if (!hit) return null;
     const f = hit.face, pos = hit.object.geometry.getAttribute('position');
     let best = f.a, bd = Infinity;
     for (const v of [f.a, f.b, f.c]) { const d = hit.point.distanceToSquared(new THREE.Vector3().fromBufferAttribute(pos, v)); if (d < bd) { bd = d; best = v; } }
-    return { point: [hit.point.x, hit.point.y, hit.point.z], object: hit.object, vertex: best, instanceId: hit.instanceId };
+    return { point: [hit.point.x, hit.point.y, hit.point.z], object: hit.object, vertex: best, instanceId: hit.instanceId, vp };
   }
 }
 

@@ -14,6 +14,7 @@ import * as ST from './states.js';
 import * as AN from './analyses.js';
 import * as FMRI from './fmri.js';
 import * as MMOD from './multimodal.js';
+import { loadEmptyRoom } from './inputreg.js';
 
 let UI = {};
 export function init(ui) {
@@ -64,7 +65,7 @@ export async function saveSession(opts = {}) {
   const ses = {
     format: 'fixelmeg-session', version: 1, created: new Date().toISOString(), app: 'fixelMEG', dataset: S.dataset,
     recipe: S.recipe,
-    ui: { view: APP.currentView, theme: document.documentElement.dataset.theme, controls: controlState(), icaExclude: [...S.icaEx], drawerPinned: document.body.classList.contains('drawer-pinned') },
+    ui: { view: APP.currentView, theme: document.documentElement.dataset.theme, controls: controlState(), icaExclude: [...S.icaEx], drawerPinned: document.body.classList.contains('drawer-pinned'), report: S.reportSel || {} },
     figures: Object.fromEntries([...figures.values()].map(f => [f.id, f.state()])),
     linked: { time: bus.get('time'), roi: bus.get('roi'), channel: bus.get('channel'), rawTime: bus.get('rawTime') },
     results: sessionResults(),
@@ -93,6 +94,7 @@ function requiredInputs(ses) {
     }
     if (r.op === 'load_mri') req.push({ kind: 'file', op: r, name: r.params.file.name, size: r.params.file.size, label: 'MRI' });
     if (r.op === 'load_dicom') req.push({ kind: 'dicom', op: r, name: r.params.description || r.params.first, label: `DICOM series (${r.params.n_files} files)` });
+    if (r.op === 'load_empty_room') req.push({ kind: 'file', op: r, name: r.params.file.name, size: r.params.file.size, label: 'Empty-room recording' });
     if (r.op === 'load_bids') req.push({ kind: 'bids', op: r, name: r.params.dataset, label: 'BIDS dataset folder' });
   }
   return req;
@@ -177,6 +179,9 @@ async function restore(ses, req, got) {
             let lm = null; if (an.json && p.landmarks) { try { lm = JSON.parse(await an.json.file.text()).AnatomicalLandmarkCoordinates; } catch (e) { } }
             await IN.loadMriFile(an.file.file, { noRecord: true, landmarks: lm }); haveMri = true; break;
           }
+          case 'load_landmarks': S.landmarks = p.landmarks; $('co-lm').disabled = false; break;
+          case 'load_empty_room': { const f = inputOf(R[k]); if (f && haveMeg) await loadEmptyRoom(f); break; }
+          case 'load_freesurfer': skip.add('FreeSurfer files (load them again in step 4)'); break;
           case 'set_bads': if (haveMeg) { await eng.call('set_bads', [JSON.stringify(p.bads)]); S.info.bads = p.bads; S.info.channels.forEach(c => c.bad = p.bads.includes(c.name)); } break;
           case 'set_events': if (haveMeg) { const r = JSON.parse(await eng.call('set_events', [JSON.stringify(p.events)])); S.eventLabels = { ...(S.eventLabels || {}), ...p.labels }; APP.renderEvents({ ...r, samples: p.events.map(e => e[0]), ids: p.events.map(e => e[1]), channel: p.source }); } break;
           case 'psd': if (haveMeg) await APP.runPsd(p.types || p.type); break;
@@ -213,6 +218,7 @@ async function restore(ses, req, got) {
   // UI state
   applyControls(ses.ui?.controls);
   if (ses.ui?.icaExclude && S.ica) { S.icaEx = new Set(ses.ui.icaExclude); document.querySelectorAll('.icacomp').forEach((d, c) => d.classList.toggle('ex', S.icaEx.has(c))); }
+  if (ses.ui?.report) { S.reportSel = { ...ses.ui.report }; document.dispatchEvent(new CustomEvent('report-sel-restored')); }
   for (const [id, st] of Object.entries(ses.figures || {})) figures.get(id)?.restore(st);
   if (ses.linked) { for (const k of ['time', 'roi', 'channel', 'rawTime']) if (ses.linked[k] != null) bus.set(k, ses.linked[k], 'session'); }
   if (ses.ui?.theme && ses.ui.theme !== document.documentElement.dataset.theme) $('theme-toggle').click();

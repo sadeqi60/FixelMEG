@@ -324,6 +324,40 @@ impl Engine {
         self.s.pial_to_src(h).map(|v| Uint32Array::from(&v[..])).map_err(jerr)
     }
 
+    // ------------------------------------- FreeSurfer files (neuroformats-rs)
+    pub fn fs_load(&mut self, name: &str, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.fs_load(name, buf).map(js).map_err(jerr)
+    }
+    pub fn fs_list(&self) -> String {
+        js(self.s.fs_list())
+    }
+    pub fn fs_clear(&mut self) {
+        self.s.fs_clear()
+    }
+    pub fn fs_positions(&self, id: usize) -> Result<Float32Array, JsValue> {
+        self.s.fs_positions(id).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fs_faces(&self, id: usize) -> Result<Uint32Array, JsValue> {
+        self.s.fs_faces(id).map(|v| Uint32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fs_values(&self, id: usize) -> Result<Float32Array, JsValue> {
+        self.s.fs_values(id).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fs_label_vertices(&self, id: usize) -> Result<Uint32Array, JsValue> {
+        self.s.fs_label_vertices(id).map(|v| Uint32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fs_colors(&self, id: usize, lo: f64, hi: f64) -> Result<Uint8Array, JsValue> {
+        self.s.fs_colors(id, lo, hi).map(|v| Uint8Array::from(&v[..])).map_err(jerr)
+    }
+    /// Mesh export (glTF / PLY / OBJ text) through neuroformats' BrainMesh.
+    pub fn export_mesh(&self, fmt: &str, pos: &[f32], faces: &[u32], colors: Option<Vec<u8>>) -> Result<String, JsValue> {
+        fxcore::fsurf::export_mesh(fmt, pos, faces, colors.as_deref()).map_err(jerr)
+    }
+    /// Noise covariance from an empty-room FIF recording.
+    pub fn load_empty_room(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.load_empty_room(buf).map(js).map_err(jerr)
+    }
+
     // ------------------------------------------------------ coreg / source
     pub fn coregister(&mut self) -> Result<String, JsValue> {
         self.s.coregister().map(js).map_err(jerr)

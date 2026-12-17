@@ -22,6 +22,15 @@ metadata), TIFF, SVG or vector PDF; 3D views are re-rendered at the target resol
 saves to JSON (pipeline steps, parameters, UI state, annotations and the segmentation) and
 re-opens to rebuild the analysis.
 
+**Optional inputs:** events.tsv, bad channels (channels.tsv / .txt), an empty-room FIF (noise covariance for the
+inverse), `-trans.fif`, anatomical landmarks (BIDS T1w.json), electrode positions, a hypnogram, extra subjects for group
+statistics, a BOLD series with its events, and FreeSurfer subject files (surfaces, curv/sulc/thickness, MGH overlays,
+.annot, .label) read in Rust with [neuroformats-rs](https://github.com/dfsp-spirit/neuroformats-rs), which also exports any
+3D view as glTF, PLY or OBJ. The Data page lists every input with its status; hovering any input explains what it is for.
+
+**Report:** every figure, table and section has an "in report" switch, and the Report page lists them all; brain views print
+as a 2×2 (left/right × lateral/medial) layout and region tables carry the atlas colours.
+
 Input limits: MATLAB v7.3 (HDF5) files must be re-saved with `-v7`; DICOM supports
 uncompressed, deflate, RLE and lossless JPEG (not lossy JPEG, JPEG 2000 or JPEG-LS); BIDS
 recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).

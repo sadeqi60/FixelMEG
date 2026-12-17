@@ -21,6 +21,9 @@ import './sleep.js';
 import './analyses.js';
 import './fmri.js';
 import './multimodal.js';
+import './freesurfer.js';
+import { initTooltips } from './tooltip.js';
+import { initInputRegistry } from './inputreg.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';
@@ -778,6 +781,8 @@ export const sections = {
 };
 A.init({ showView, inspectHover, inspectSelection });
 IN.init({ onRecordingLoaded, renderEvents, setDataset });
+initTooltips();
+initInputRegistry();
 EEG.init({
   refreshSensors: async () => {
     const cur = layType.value;
