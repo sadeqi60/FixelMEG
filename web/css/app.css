@@ -307,6 +307,10 @@ tbody tr:hover td { background: color-mix(in srgb, var(--acc2) 10%, transparent)
 .icacomp.ex { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, var(--glass-2)); }
 .icacomp .sc { font-family: var(--mono); color: var(--dim); font-size: 10px; }
 .icacomp.hl { outline: 2px solid var(--acc); }
+.icacomp .icl-badge { margin-top: 3px; font-size: 10px; display: flex; align-items: center; gap: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+.icacomp .icl-badge i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.icacomp .icl-badge span { font-family: var(--mono); margin-left: auto; }
+.icacomp .icl-badge.art { color: var(--fg); font-weight: 600; }
 
 /* -------------------------------------------------------------- drawer */
 #drawer { grid-area: drawer; position: relative; border-width: 0 0 0 1px; z-index: 6; display: flex; overflow: hidden; }
@@ -445,7 +449,7 @@ body.drawer-open .drawer-inner, body.drawer-pinned .drawer-inner { opacity: 1; t
 .dash > .fig, .dash > .glass-card { min-height: 0; }
 .dash > .mag { position: fixed; inset: 72px calc(var(--dw, 0px) + 18px) 14px calc(var(--rail, 76px) + 18px); z-index: 60; }
 #view-data .dash { grid-template: "in in in" auto "chk chk chk" auto "raw raw raw" 540px "psd psd sens" 440px "ev ev ev" 300px / 1fr 1fr 1fr; }
-#view-pre .dash { grid-template: "ts ts ts" 480px "icag icag icag" 400px "psd psd hist" 420px / 1fr 1fr 1fr; }
+#view-pre .dash { grid-template: "ts ts ts" 480px "icag icag icag" 400px "lab lab lab" 320px "psd psd hist" 420px / 1fr 1fr 1fr; }
 #view-evoked .dash { grid-template: "pl pl pl" auto "bf bf topo" 500px "ts ts ts" 270px "gfp gfp cond" 400px / 1fr 1fr 1fr; }
 #view-mri .dash { grid-template: "sl sl sl lab" 640px "a3 a3 gg gg" 560px "dp dp at at" 500px "fs fs fst fst" 560px / 1fr 1fr 1fr 1fr; }
 #view-coreg .dash { grid-template: "c3 tab" 640px / 2.2fr 1fr; }

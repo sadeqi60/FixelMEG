@@ -18,6 +18,7 @@ import { MultiSelect } from './multisel.js';
 import { initLayout } from './layout.js';
 import './states.js';
 import './sleep.js';
+import './icalabel.js';
 import './analyses.js';
 import './fmri.js';
 import './multimodal.js';
@@ -506,8 +507,11 @@ export async function runIcaFit(n, seed) {
   $('ica-out').textContent = `${r.n_comp} components · ${r.iterations} iterations · ${fmtMs(r.fit_ms)} · auto-flagged: ${r.scores.exclude.join(', ') || 'none'}${r.has_eog ? '' : ' (no EOG channel)'}`;
   resetRecipeFrom(['ica_fit', 'ica_apply']); record('ica_fit', { n, seed });
   const grid = $('ica-grid'); grid.innerHTML = '';
-  const lay = S.topo.find(t => t.kind === 'mag') || S.topo[0];
+  // scalp maps on the sensor type the ICA was fitted on
+  const st = await eng.json('icalabel_status').catch(() => ({}));
+  const lay = S.topo.find(t => t.kind === (st.auto === 'iclabel' ? 'eeg' : 'mag')) || S.topo[0];
   S.icaTopos = [];
+  window.dispatchEvent(new Event('fx-ica-fitted'));
   for (let c = 0; c < r.n_comp; c++) {
     const d = document.createElement('div'); d.className = 'icacomp' + (S.icaEx.has(c) ? ' ex' : '');
     d.innerHTML = `<b>IC${String(c).padStart(2, '0')}</b> <span class="sc">${(100 * r.explained[c]).toFixed(1)}%</span><canvas></canvas><div class="sc">EOG ${r.scores.eog[c].toFixed(2)} · ECG ${r.scores.ecg[c].toFixed(2)}</div>`;
@@ -526,6 +530,7 @@ export async function runIcaFit(n, seed) {
   $('ica-apply').disabled = false;
   fIca.redraw();
 }
+window.addEventListener('fx-ica-ex', () => { document.querySelectorAll('.icacomp').forEach((d, k) => d.classList.toggle('ex', S.icaEx?.has(k))); fIca.redraw(); });
 $('ica-run').onclick = async () => { const b = $('ica-run'); busy(b, true); try { await runIcaFit(+$('ica-n').value, +$('ica-seed').value); } finally { busy(b, false); } };
 export async function runIcaApply(ex) {
   const r = await job('ICA apply', () => eng.json('ica_apply', [new Uint32Array(ex)]));

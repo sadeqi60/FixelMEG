@@ -40,7 +40,7 @@ recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 | Step | What runs (all Rust) |
 |---|---|
 | Read | FIF tag tree, channel info, digitization, SSP projectors, raw buffers (int16/int32/float/double) |
-| Preprocess | MNE-identical zero-phase FIR band-pass and notch, SSP, FastICA with automatic EOG/ECG component detection |
+| Preprocess | MNE-identical zero-phase FIR band-pass and notch, SSP, FastICA with automatic EOG/ECG component detection, and **neural-network ICA component labels** without EOG/ECG channels: **ICLabel** for EEG (brain, muscle, eye, heart, line noise, channel noise, other) and **MEGnet** for MEG (brain/other, eye blink, heart, eye movement), the mne-icalabel networks run by a small ONNX interpreter in Rust, with their exact features (EEGLAB scalp map, PSD and autocorrelation; MEGnet's 120×120 topomap image and 60 s chunk voting); artifact components above a threshold are marked for removal |
 | Epochs and ERF | Epoching with baseline and peak-to-peak rejection, averaging, noise covariance (regularized), topomaps (biharmonic spline) |
 | MRI | NIfTI/MGZ reader, FreeSurfer-style conform to 256³ 1 mm, **brainchop MeshNet** (mindsnap 104-region DK, mindmap 18-class, fast 16-channel) on WebGPU (wgpu) or multithreaded CPU |
 | Anatomy | Head surface, white/pial surfaces per hemisphere (marching tetrahedra and Taubin smoothing; draft / standard / HD / full-resolution meshes), shrink-wrapped inner skull (ico-4), 19 subcortical and cerebellar display meshes, **mixed source space**: cortical sources with patch-averaged normals + a volume grid in thalamus, basal ganglia, hippocampus, amygdala, accumbens, ventral DC, brain stem and cerebellum |
@@ -74,6 +74,7 @@ recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 | LaBraM, CBraMod, EEGPT, BIOT encoders; CBraMod masked-patch head | braindecode 2.1 with the Hugging Face weights | tokens 1.1e-6 to 1.4e-5 relative, reconstruction 1e-6; preprocessing ≤ 1.2e-7 |
 | UBM fMRI encoder and grayordinate layout | `universal_brain` fMRI processor and encoder (tiny) | layout identical, preprocessing 1.9e-9, tokens 3.6e-6 relative |
 | SleepFM stager (encoder + staging head) | braindecode 2.1 `SleepFMStager` with the Hugging Face weights | probabilities 4e-7, identical 5 s and 30 s stages; Sleep-EDF SC4001/SC4002 vs human scoring κ 0.74 / 0.76 (κ and F1 match scikit-learn exactly) |
+| ICLabel and MEGnet ICA labels | mne-icalabel 0.10 (features, onnxruntime networks) | ICLabel features ≤ 4e-6, probabilities 2.4e-6, all labels identical; MEGnet topomap image 0.4/255 mean, probabilities identical; networks vs onnxruntime ≤ 3.2e-6 relative |
 
 ## Build and run
 
@@ -117,6 +118,7 @@ Buckner cerebellar networks (research use; check the original terms before redis
 Universal Brain Model weights (facebook/universal-brain-*): CC BY-NC 4.0, non-commercial use only. They are not
 redistributed: the browser downloads them from the Hugging Face Hub after the user accepts the licence.
 BrainOmni weights (OpenTSLab/BrainOmni): MIT, downloaded from the Hugging Face Hub on demand.
+ICLabel and MEGnet networks (web/models/ICLabelNet.onnx, megnet.onnx): copied unchanged from mne-icalabel, BSD-3-Clause (see web/models/ICALABEL-LICENSE.md).
 LaBraM, CBraMod, EEGPT and BIOT weights (braindecode/*-pretrained on the Hugging Face Hub): BSD-3-Clause, downloaded on demand.
 SleepFM stager weights (braindecode/SleepFMStager, mirror of zou-group/sleepfm-clinical): CC BY-NC 4.0, non-commercial
 use only, downloaded from the Hugging Face Hub after the user accepts the licence.
