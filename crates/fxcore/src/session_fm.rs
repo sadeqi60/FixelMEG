@@ -38,7 +38,7 @@ pub struct FmItem {
 }
 
 pub struct FmResult {
-    /// "ubm" or "brainomni"
+    /// "ubm", "brainomni", or the EEG model ("labram", "cbramod", "eegpt", "biot")
     pub kind: String,
     pub mode: String,
     pub dev: Device,
@@ -64,6 +64,10 @@ pub struct FmState {
     pub omni_id: String,
     pub tok: Option<crate::fm::brainomni::Tokenizer>,
     pub bo_pre: Option<crate::session_bo::BoPre>,
+    /// EEG foundation model (LaBraM, CBraMod, EEGPT or BIOT)
+    pub eeg: Option<crate::fm::eegfm::EegFm>,
+    pub eeg_id: String,
+    pub eeg_pre: Option<crate::session_eegfm::EegPre>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -190,6 +194,9 @@ impl Session {
     pub fn fm_embed(&mut self, req: &FmEmbedRequest, progress: &dyn Fn(&str, f64)) -> Res<Value> {
         if self.fm.active == "brainomni" {
             return self.bo_embed(req, progress);
+        }
+        if self.fm.active == "eegfm" {
+            return self.eeg_embed(req, progress);
         }
         let t0 = now_ms();
         let dev = self.fm.model.as_ref().ok_or("load a foundation model first")?.dev;

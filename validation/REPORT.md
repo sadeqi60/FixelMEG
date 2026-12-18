@@ -234,3 +234,39 @@ Speed (browser, 4 threads): tokenizer download 24 MB, BrainOmni Tiny 49 MB; 60 s
 39 s; one channel's imputed and denoised trace (10 s) in 3 s; BrainOmni Tiny embeddings 0.64 s per 1 s epoch and 3.4 s
 per 8 s window. Decoding the 4 sample conditions from BrainOmni source tokens (16 × 256 per epoch): 60% vs 72% from the
 signal (chance 25%).
+
+## 13. EEG foundation models (LaBraM, CBraMod, EEGPT, BIOT)
+
+`val_eegfm.py` (results in `val_eegfm.json`; `fxcli eegfm`, `eegfmpre`, `eegfmrun`) against braindecode 2.1 and the
+weights it hosts on the Hugging Face Hub (`braindecode/labram-pretrained`, `cbramod-pretrained`, `eegpt-pretrained`,
+`biot-pretrained-six-datasets-18chs`; BSD-3-Clause), on the EEG of the MNE sample recording mirror-tiled to 60 s.
+
+| Component | Reference | Result (max abs error / max abs value) |
+|---|---|---|
+| LaBraM: temporal-conv patch tokens, channel + time embeddings, 12 blocks (QK-norm, layer scale); tokens / pooled | `Labram(return_features)`, `forward_features` | 1.4e-5 / 1.1e-6 |
+| CBraMod: conv + spectral patch embedding, conv positional encoding, 12 criss-cross blocks; tokens / mean | `CBraMod(return_features)` | 3.1e-6 / 6.6e-7 |
+| CBraMod pretraining head rebuilding a random half of the patches | `proj_out(encoder(patch_embedding(x, mask)))` | 9.9e-7 |
+| EEGPT target encoder: 4 summary tokens per patch (64 samples, stride 32) / mean | `EEGPT.target_encoder` | 1.5e-6 / 2.2e-7 |
+| BIOT: STFT magnitude tokens, channel tokens, 4 linear-attention blocks; tokens / mean | `BIOT(return_features)` | 1.1e-6 / 1.8e-7 |
+| Session preprocessing (mapping, EEGPT average reference, BIOT bipolar pairs, notch 50/60 Hz, resampling, band-pass) | MNE on the same channels | 8.3e-8 to 1.2e-7 |
+
+LaBraM's tokens carry braindecode's freshly initialised `fc_norm` (unit affine): its loader drops the checkpoint's
+`norm` for the mean-pooling head, and the port does the same. The sample cap is numbered (EEG 001–060), so channels
+are matched to each model's 10-20 names by position (directions from fitted head-sphere centres, standard_1005 vs the
+digitised electrodes, greedy nearest pairs within 15°): 58 of 60 for LaBraM's 128 names, 48 for EEGPT's 62, 11
+bipolar BIOT channels (the cap has no FP1/FP2/F8/A1/A2). CBraMod has no channel embedding (its positional encoding is
+a convolution over neighbouring rows), so it reads every channel, ordered front to back in bands like its 19
+pretraining channels.
+
+Detection with CBraMod (4 channel groups, |z| > 3): channels are scored with whole channel groups hidden (prediction
+from the other channels only), segments with interleaved 1 s patches hidden (CBraMod's pretraining task, space and
+time context). On the clean recording it flags EEG 053 (listed bad by MNE; r = −0.02) and EEG 057 (z −3.1), no
+segment. With the bad list cleared and injected faults, it flags exactly the white-noise channel (EEG 025), the
+drifting channel (EEG 040) and EEG 053 (r ≈ 0 for all three, next channel 0.21) and the 2 s muscle burst
+(40–42 s); a smooth electrode-pop decay shared by ten neighbouring channels (20–21 s) is predictable from the
+neighbours and not flagged.
+
+Speed (browser, 4 threads): weights 23 / 20 / 101 / 14 MB; per 1 s epoch LaBraM 55 ms, CBraMod 49 ms, EEGPT 0.42 s,
+BIOT 8 ms; CBraMod scores 60 s of 60-channel EEG in 9.8 s. Decoding the 4 sample conditions from 1 s epochs:
+LaBraM 60%, CBraMod 59%, EEGPT 66% (signal 63%), BIOT 38% (11 bipolar channels; signal 72%); chance 25%.
+

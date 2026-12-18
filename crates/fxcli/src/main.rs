@@ -185,6 +185,28 @@ fn main() {
                 write_f32(&format!("{out}_enc.f32"), &h);
             }
         }
+        "eegfm" => {
+            // eegfm <labram|cbramod|eegpt|biot> <model.safetensors> <x.f32> <n_ch> <len> <ids,comma> <out_prefix> [mask.f32]
+            use fxcore::fm::{eegfm, st::Weights};
+            let kind = eegfm::Kind::parse(&args[2]).unwrap();
+            let ws = Weights::from_safetensors(&std::fs::read(&args[3]).unwrap(), &[]).unwrap();
+            let m = eegfm::EegFm::new(kind, &ws).unwrap();
+            let rd = |p: &str| -> Vec<f32> { std::fs::read(p).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect() };
+            let x = rd(&args[4]);
+            let (nc, len): (usize, usize) = (args[5].parse().unwrap(), args[6].parse().unwrap());
+            let ids: Vec<usize> = args[7].split(',').map(|v| v.parse().unwrap()).collect();
+            let out = &args[8];
+            let t0 = std::time::Instant::now();
+            let o = m.encode(&x, nc, len, &ids);
+            eprintln!("{}: {nc} ch x {len} -> {} x {} x {} in {:.2} s ({} params)", kind.name(), o.rows, o.n_patch, m.dim, t0.elapsed().as_secs_f64(), m.n_params);
+            write_f32(&format!("{out}_tok.f32"), &o.tokens);
+            write_f32(&format!("{out}_pool.f32"), &o.pooled);
+            if args.len() > 9 {
+                let mask: Vec<bool> = rd(&args[9]).iter().map(|&v| v != 0.0).collect();
+                let r = m.cbramod().expect("reconstruction needs CBraMod").reconstruct(&x, nc, len, &mask);
+                write_f32(&format!("{out}_rec.f32"), &r);
+            }
+        }
         "bopre" => {
             // bopre <file.fif> <out_prefix>: BrainOmni preprocessing (MEG+EEG, bads kept) + sensor features
             use fxcore::fm::brainomni as bo;
@@ -226,6 +248,48 @@ fn main() {
             let tr = ses.bo_trace(&serde_json::from_value(serde_json::json!({"channel": "MEG 0113", "t0": 20.0, "dur": 10.0})).unwrap()).unwrap();
             eprintln!("trace MEG 0113: r_imputed {} r_denoised {}", tr["r_imputed"], tr["r_denoised"]);
             if let Some(p) = args.get(6) { std::fs::write(p, o.to_string()).unwrap(); }
+        }
+        "eegfmrun" => {
+            // eegfmrun <file.fif|edf> <labram|cbramod|eegpt|biot> <model.safetensors> [keep_bads 0|1] [out.json]: channel map, embeddings, (CBraMod) reconstruction
+            let mut ses = session::Session::new();
+            let buf = std::fs::read(&args[2]).unwrap();
+            if args[2].ends_with(".fif") { ses.load_fif(&buf).unwrap(); } else { ses.load_edf(&buf).unwrap(); }
+            if args.get(5).map(|s| s.as_str()) != Some("1") { ses.set_bads(vec![]).unwrap(); }
+            let r = ses.eeg_install(&args[3], &args[3], &std::fs::read(&args[4]).unwrap()).unwrap();
+            eprintln!("install {r}");
+            let map = ses.eeg_channel_map().unwrap();
+            for row in map["rows"].as_array().unwrap() { eprintln!("  {} <- {} ({})", row["model"], row["recording"], row["how"]); }
+            eprintln!("unmapped: {}", map["unmapped"].as_array().unwrap().len());
+            let t0 = std::time::Instant::now();
+            let req: fxcore::session_fm::FmEmbedRequest = serde_json::from_value(serde_json::json!({"mode": "continuous", "win": 4.0, "step": 4.0})).unwrap();
+            let e = ses.fm_embed(&req, &|_s: &str, _f: f64| {}).unwrap();
+            eprintln!("embed {e} ({:.1} s)", t0.elapsed().as_secs_f64());
+            let a = ses.fm_analyze(&serde_json::from_value(serde_json::json!({})).unwrap()).unwrap();
+            eprintln!("analyze: outliers {}", a["outliers"]["segments"]);
+            if args[3] == "cbramod" {
+                let t0 = std::time::Instant::now();
+                let req: fxcore::session_bo::BoReconRequest = serde_json::from_value(serde_json::json!({})).unwrap();
+                let o = ses.eeg_recon(&req, &|_s: &str, _f: f64| {}).unwrap();
+                eprintln!("recon {:.1} s for {} s of data", t0.elapsed().as_secs_f64(), o["seconds"]);
+                let mut ch: Vec<&Value> = o["channels"].as_array().unwrap().iter().collect();
+                ch.sort_by(|a, b| a["z"].as_f64().unwrap_or(0.0).partial_cmp(&b["z"].as_f64().unwrap_or(0.0)).unwrap());
+                for c in ch.iter().take(6) { eprintln!("{} score {:.3} z {:.2}", c["name"], c["score"].as_f64().unwrap_or(f64::NAN), c["z"].as_f64().unwrap_or(f64::NAN)); }
+                eprintln!("flagged {} median {} segments {}", o["flagged"], o["median_score"], o["segments"]);
+                let name = ch[0]["name"].as_str().unwrap().to_string();
+                let tr = ses.eeg_trace(&serde_json::from_value(serde_json::json!({"channel": name, "t0": 20.0, "dur": 10.0})).unwrap()).unwrap();
+                eprintln!("trace {name}: r_imputed {} r_denoised {} ({} ms)", tr["r_imputed"], tr["r_denoised"], tr["ms"]);
+                if let Some(p) = args.get(6) { std::fs::write(p, o.to_string()).unwrap(); }
+            }
+        }
+        "eegfmpre" => {
+            // eegfmpre <file.fif> <labram|cbramod|eegpt|biot> <model.safetensors> <out_prefix>: channel map + model preprocessing (bads kept as in the file)
+            let mut ses = session::Session::new();
+            ses.load_fif(&std::fs::read(&args[2]).unwrap()).unwrap();
+            ses.eeg_install(&args[3], &args[3], &std::fs::read(&args[4]).unwrap()).unwrap();
+            let map = ses.eeg_channel_map().unwrap();
+            let p = ses.fm.eeg_pre.as_ref().unwrap();
+            write_f32(&format!("{}_x.f32", args[5]), &p.x);
+            std::fs::write(format!("{}_map.json", args[5]), serde_json::json!({"map": map, "nt": p.nt}).to_string()).unwrap();
         }
         "ubmpre" => {
             // ubmpre <file.fif> <meg|eeg> <out_prefix>: reference preprocessing + channel features
