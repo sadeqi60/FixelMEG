@@ -19,6 +19,7 @@ import { initLayout } from './layout.js';
 import './states.js';
 import './sleep.js';
 import './icalabel.js';
+import './medsiglip.js';
 import './analyses.js';
 import './fmri.js';
 import './multimodal.js';

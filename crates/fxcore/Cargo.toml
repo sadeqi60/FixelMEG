@@ -13,6 +13,7 @@ flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 half = "2"
+unicode-normalization = "0.1"
 libm = "0.2"
 # FreeSurfer surfaces, curv, annot, label and MGH overlays; mesh export (glTF/PLY/OBJ)
 neuroformats = "0.5"

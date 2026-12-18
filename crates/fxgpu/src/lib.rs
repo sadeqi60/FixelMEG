@@ -8,6 +8,7 @@
 //! on the host, exactly like the CPU reference.
 
 pub mod hmm;
+pub mod vit;
 use fxcore::meshnet::{normalize_input, Gelu, MeshNet, DIM, NVOX};
 use wgpu::util::DeviceExt;
 
