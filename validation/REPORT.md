@@ -270,3 +270,25 @@ Speed (browser, 4 threads): weights 23 / 20 / 101 / 14 MB; per 1 s epoch LaBraM 
 BIOT 8 ms; CBraMod scores 60 s of 60-channel EEG in 9.8 s. Decoding the 4 sample conditions from 1 s epochs:
 LaBraM 60%, CBraMod 59%, EEGPT 66% (signal 63%), BIOT 38% (11 bipolar channels; signal 72%); chance 25%.
 
+
+## 14. UBM fMRI encoder and MEG/EEG ↔ fMRI alignment
+
+`val_ubm_fmri.py` (results in `val_ubm_fmri.json`; `fxcli fslr`, `ubmfmri`, `fmrifm`) against universal-brain's
+fMRI processor and encoder (`load_processor` / `load_encoder(device="fmri")`, tiny checkpoint) on a synthetic CIFTI
+91k dense series (120 volumes, TR 0.8 s, one subcortical structure left empty).
+
+| Component | Reference | Result |
+|---|---|---|
+| Grayordinate layout: 360 HCP-MMP1.0 areas sorted by distance to their mid-thickness centroid + 47 subcortical parts (recursive halving to ≤ 839 voxels), from the HCP template, hcp-utils and TemplateFlow files | neuraltrain `FsLRPatches(grid="glasser", subcortex=True)` | 407 × 839 indices identical, centroids identical (0.0) |
+| CIFTI reading (NIfTI-2 + CIFTI-2 XML, standard order), detrend + z-score per grayordinate, 1 Hz resampling, 5 s BOLD delay | `load_processor(device="fmri")` windows | 1.9e-9 (values up to 5.1) |
+| Per-area low-rank readout (407 × 1678 × 64, shared up-projection), Fourier centroid and time embeddings, 12 Llama blocks; empty subcortical patches left out | encoder tokens (valid patches) | 2.7e-5 / max 7.4 (3.6e-6 relative) |
+| End to end: pooled window embeddings | mean of the reference tokens | 2.8e-6 relative |
+
+The volume route (the fMRI step's series sampled at each grayordinate's MNI position, Gaussian average of the
+voxels within one voxel size) has no reference; on a 3 mm MNI-space copy of a synthetic task series it reproduces the
+CIFTI area time courses of responsive areas with r = 0.92–0.98 (median over all areas 0.54, where only independent
+grayordinate noise is present).
+
+Alignment uses the validated building blocks (condition RDMs, Spearman correlation and ridge decoding as in
+§11). Speed (browser, 4 threads): weights 196 MB for the tiny model (the 175 MB per-area readout is the same for
+every size) plus 2.5 MB of layout files; 3.8 s per 16 s window (3,256 tokens).

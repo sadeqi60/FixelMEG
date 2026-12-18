@@ -447,6 +447,7 @@ pub fn cosine_drift(high_pass: f64, frame_times: &[f64]) -> Vec<Vec<f64>> {
     cols
 }
 
+#[derive(Clone)]
 pub struct Event {
     pub onset: f64,
     pub duration: f64,

@@ -7,3 +7,4 @@ pub mod pt;
 pub mod brainomni;
 pub mod analysis;
 pub mod eegfm;
+pub mod fslr;

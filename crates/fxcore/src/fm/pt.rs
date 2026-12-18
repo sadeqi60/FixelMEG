@@ -21,6 +21,34 @@ fn u64le(b: &[u8], o: usize) -> usize {
 
 /// Entries of a zip archive: name -> byte range of the (stored) data.
 pub fn zip_entries(buf: &[u8]) -> Result<HashMap<String, (usize, usize)>, String> {
+    let mut out = HashMap::new();
+    for (name, (method, a, b)) in zip_entries_any(buf)? {
+        if method != 0 {
+            return Err(format!("zip: entry {name} is compressed (method {method})"));
+        }
+        out.insert(name, (a, b));
+    }
+    Ok(out)
+}
+
+/// One entry of a zip archive, inflated if it is deflated (method 8).
+pub fn zip_read(buf: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    let ents = zip_entries_any(buf)?;
+    let (method, a, b) = *ents.get(name).ok_or_else(|| format!("zip: no entry {name}"))?;
+    match method {
+        0 => Ok(buf[a..b].to_vec()),
+        8 => {
+            use std::io::Read;
+            let mut out = vec![];
+            flate2::read::DeflateDecoder::new(&buf[a..b]).read_to_end(&mut out).map_err(|e| format!("zip: inflate {name}: {e}"))?;
+            Ok(out)
+        }
+        m => Err(format!("zip: entry {name} uses unsupported compression {m}")),
+    }
+}
+
+/// Entries of a zip archive: name -> (compression method, byte range of the data).
+pub fn zip_entries_any(buf: &[u8]) -> Result<HashMap<String, (usize, usize, usize)>, String> {
     let n = buf.len();
     if n < 22 {
         return Err("zip: file too short".into());
@@ -70,15 +98,15 @@ pub fn zip_entries(buf: &[u8]) -> Result<HashMap<String, (usize, usize)>, String
             }
             e += 4 + sz;
         }
-        if method != 0 {
-            return Err(format!("zip: entry {name} is compressed (method {method})"));
-        }
         if loff + 30 > n {
             return Err("zip: local header past the end".into());
         }
         let data = loff + 30 + u16le(buf, loff + 26) + u16le(buf, loff + 28);
         let _ = usize_;
-        out.insert(name, (data, data + csize));
+        if data + csize > n {
+            return Err(format!("zip: entry {name} runs past the end"));
+        }
+        out.insert(name, (method, data, data + csize));
         p += 46 + nl + el + cl;
     }
     Ok(out)

@@ -7,6 +7,12 @@ fn write_f64(path: &str, data: &[f64]) {
     let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
     f.write_all(&bytes).unwrap();
 }
+fn ses_embed(ss: &mut session::Session, req: &fxcore::session_fm::FmEmbedRequest) -> Value {
+    let mut v = ss.fm_embed(req, &|_s: &str, _f: f64| {}).unwrap();
+    if let Some(o) = v.as_object_mut() { o.remove("conditions"); }
+    v
+}
+
 fn write_f32(path: &str, data: &[f32]) {
     let mut f = std::fs::File::create(path).unwrap();
     let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -126,6 +132,50 @@ fn main() {
             for k in ["similarity", "channels", "tsne", "pca", "times", "labels"] { if let Some(o) = brief.as_object_mut() { o.remove(k); } }
             println!("{}", brief);
         }
+        "fslr" => {
+            // fslr <91282_Greyordinates.dscalar.nii> <mmp_1.0.npz> <label L> <label R> <midthickness L> <midthickness R> <out_prefix>
+            use fxcore::fm::fslr;
+            let rd = |i: usize| std::fs::read(&args[i]).unwrap();
+            let t = std::time::Instant::now();
+            let l = fslr::build_layout(&rd(2), &rd(3), [&rd(4), &rd(5)], [&rd(6), &rd(7)]).unwrap();
+            eprintln!("layout: {} patches x {} in {:?}", l.n_patches, l.width, t.elapsed());
+            let o = &args[8];
+            std::fs::write(format!("{o}idx.u32"), l.idx.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+            std::fs::write(format!("{o}cent.f32"), l.centroids.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+            std::fs::write(format!("{o}names.json"), serde_json::to_string(&l.names).unwrap()).unwrap();
+        }
+        "cifti" => {
+            // cifti <dense.nii> <template.dscalar.nii> <out.f32>: standard-order (time x 91282) matrix
+            use fxcore::fm::fslr;
+            let c = fslr::read_cifti(&std::fs::read(&args[2]).unwrap(), true).unwrap();
+            let t = fslr::read_cifti(&std::fs::read(&args[3]).unwrap(), false).unwrap();
+            eprintln!("{} x {} step {} models {}", c.n_rows, c.n_cols, c.step, c.models.len());
+            let m = fslr::to_standard_order(&c, &t).unwrap();
+            std::fs::write(&args[4], m.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        }
+        "ubmfmri" => {
+            // ubmfmri <model.safetensors> <config.json> <6 layout files> <x.f32 (win x gray x samp)> <n_win> <n_samp> <out.f32>
+            use fxcore::fm::{fslr, st::Weights, ubm};
+            let rd = |i: usize| std::fs::read(&args[i]).unwrap();
+            let l = fslr::build_layout(&rd(4), &rd(5), [&rd(6), &rd(7)], [&rd(8), &rd(9)]).unwrap();
+            let cfg: Value = serde_json::from_slice(&rd(3)).unwrap();
+            let pre: Vec<String> = ubm::tensor_prefixes(ubm::Device::Fmri);
+            let pre: Vec<&str> = pre.iter().map(|s| s.as_str()).collect();
+            let mut ws = Weights::from_safetensors(&rd(2), &pre).unwrap();
+            let m = ubm::Ubm::new(&cfg, &mut ws, ubm::Device::Fmri).unwrap();
+            drop(ws);
+            let x: Vec<f32> = rd(10).chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+            let (nw, ns): (usize, usize) = (args[11].parse().unwrap(), args[12].parse().unwrap());
+            let per = x.len() / nw;
+            let mut out = vec![];
+            for w in 0..nw {
+                let t = std::time::Instant::now();
+                let o = m.encode_fmri(&x[w * per..(w + 1) * per], ns, &l.idx, l.width, &l.centroids, l.n_cortex);
+                eprintln!("window {w}: {} x {} tokens in {:?}", o.n_ch, o.n_t, t.elapsed());
+                out.extend(o.tokens);
+            }
+            std::fs::write(&args[13], out.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        }
         "ubmenc" => {
             // ubmenc <model.safetensors> <config.json> <meg|eeg> <x.f32> <pos.f32> <n_win> <n_ch> <out_prefix>
             use fxcore::fm::{st::Weights, ubm};
@@ -133,8 +183,8 @@ fn main() {
             let cfg: Value = serde_json::from_slice(&std::fs::read(&args[3]).unwrap()).unwrap();
             let pre: Vec<String> = ubm::tensor_prefixes(dev);
             let pre: Vec<&str> = pre.iter().map(|s| s.as_str()).collect();
-            let ws = Weights::from_safetensors(&std::fs::read(&args[2]).unwrap(), &pre).unwrap();
-            let m = ubm::Ubm::new(&cfg, &ws, dev).unwrap();
+            let mut ws = Weights::from_safetensors(&std::fs::read(&args[2]).unwrap(), &pre).unwrap();
+            let m = ubm::Ubm::new(&cfg, &mut ws, dev).unwrap();
             let rd = |p: &str| -> Vec<f32> { std::fs::read(p).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect() };
             let (x, pos) = (rd(&args[5]), rd(&args[6]));
             let (nw, nc): (usize, usize) = (args[7].parse().unwrap(), args[8].parse().unwrap());
@@ -299,7 +349,7 @@ fn main() {
             let raw = fif::RawFif::open(&buf).unwrap();
             let data = raw.read_all(0, raw.n_times);
             let info = &raw.info;
-            let picks: Vec<usize> = info.chs.iter().enumerate().filter(|(_, c)| match dev { ubm::Device::Meg => c.is_meg(), ubm::Device::Eeg => c.type_str() == "eeg" }).map(|(i, _)| i).collect();
+            let picks: Vec<usize> = info.chs.iter().enumerate().filter(|(_, c)| match dev { ubm::Device::Meg => c.is_meg(), ubm::Device::Eeg => c.type_str() == "eeg", ubm::Device::Fmri => false }).map(|(i, _)| i).collect();
             let nt = raw.n_times;
             let mut sel = Vec::with_capacity(picks.len() * nt);
             for &c in &picks { sel.extend_from_slice(&data[c * nt..(c + 1) * nt]); }
@@ -725,6 +775,61 @@ fn main() {
             let (mm, score) = fxcore::fmri::register_epi_to_t1(&fxcore::fmri::VolRef { data: &e, dims: dims("edims"), affine: aff("eaff") }, &fxcore::fmri::VolRef { data: &t, dims: dims("tdims"), affine: aff("taff") }, 0.2);
             eprintln!("coreg {:?} nmi {score}", t0.elapsed());
             std::fs::write(format!("{d}/out_co.json"), serde_json::to_string(&mm).unwrap()).unwrap();
+        }
+        "fmrifm" => {
+            // fmrifm <model.safetensors> <config.json> <6 layout files> <series: .dtseries.nii | 4D .nii.gz> <events.tsv|-> <out_prefix> [mni|subject] [fif with epochs for alignment]
+            let rd = |i: usize| std::fs::read(&args[i]).unwrap();
+            let mut ss = session::Session::new();
+            let t0 = std::time::Instant::now();
+            eprintln!("layout {}", { let mut v = ss.fslr_install(&rd(4), &rd(5), &rd(6), &rd(7), &rd(8), &rd(9)).unwrap(); v["names"] = Value::Null; v });
+            eprintln!("install {} ({:?})", ss.fm_install("ubm-tiny", &std::fs::read_to_string(&args[3]).unwrap(), &rd(2), "fmri").unwrap(), t0.elapsed());
+            let cifti = args[10].ends_with(".dtseries.nii");
+            let ev: Option<Value> = (args[11] != "-").then(|| {
+                let tsv = std::fs::read_to_string(&args[11]).unwrap();
+                Value::Array(tsv.lines().skip(1).filter(|l| !l.trim().is_empty()).map(|l| { let c: Vec<&str> = l.split('\t').collect(); serde_json::json!({"onset": c[0].parse::<f64>().unwrap(), "duration": c[1].parse::<f64>().unwrap(), "trial_type": c[2]}) }).collect())
+            });
+            if cifti {
+                eprintln!("cifti {}", ss.fm_load_cifti(&rd(10), "series", 0.0).unwrap());
+                if let Some(e) = &ev { eprintln!("events {}", ss.fm_cifti_events(e).unwrap()); }
+            } else {
+                eprintln!("volume {}", ss.fmri_load(&rd(10), "bold", 0.0).unwrap());
+                if let Some(e) = &ev { eprintln!("events {}", ss.fmri_set_events(e).unwrap()); }
+            }
+            let space = args.get(13).cloned().unwrap_or("auto".into());
+            let o = &args[12];
+            let t0 = std::time::Instant::now();
+            let req: fxcore::session_fm::FmEmbedRequest = serde_json::from_value(serde_json::json!({"mode": "continuous", "win": 16.0, "step": 16.0, "space": space})).unwrap();
+            let e = ses_embed(&mut ss, &req);
+            eprintln!("continuous {e} ({:?})", t0.elapsed());
+            let p = ss.fm.fmri_pre.as_ref().unwrap();
+            write_f32(&format!("{o}y.f32"), &p.y);
+            std::fs::write(format!("{o}y.json"), serde_json::json!({"n_s": p.n_s, "coverage": p.coverage}).to_string()).unwrap();
+            let res = ss.fm.res.as_ref().unwrap();
+            write_f32(&format!("{o}pooled.f32"), &res.items.iter().flat_map(|i| i.pooled.clone()).collect::<Vec<f32>>());
+            let a = ss.fm_analyze(&serde_json::from_value(serde_json::json!({})).unwrap()).unwrap();
+            eprintln!("analyze: states {} channels rho {} rho_dist {} outliers {}", a["states"]["occupancy"], a["channels"]["rho"], a["channels"]["rho_distance"], a["outliers"]["segments"]);
+            if ev.is_some() {
+                let t0 = std::time::Instant::now();
+                let req: fxcore::session_fm::FmEmbedRequest = serde_json::from_value(serde_json::json!({"mode": "epochs", "duration": 16.0, "offset": 0.0, "space": space})).unwrap();
+                eprintln!("epochs {} ({:?})", ses_embed(&mut ss, &req), t0.elapsed());
+                let a = ss.fm_analyze(&serde_json::from_value(serde_json::json!({})).unwrap()).unwrap();
+                eprintln!("decode {} | rsa rho {} | areas top {}", serde_json::json!({"model": a["decode"]["model"]["acc"], "signal": a["decode"]["signal"]["acc"], "chance": a["decode"]["chance"]}), a["rsa"]["rho"], a["areas"]["top"]);
+                std::fs::write(format!("{o}analyze.json"), a.to_string()).unwrap();
+                if let Some(fif) = args.get(14) {
+                    // MEG/EEG epochs with matching names: ids 1-4 of the MNE sample
+                    let mut ss2 = ss;
+                    ss2.load_fif(&std::fs::read(fif).unwrap()).unwrap();
+                    let er: fxcore::session::EpochRequest = serde_json::from_value(serde_json::json!({"conditions": [["auditory/left", [1]], ["auditory/right", [2]], ["visual/left", [3]], ["visual/right", [4]]], "tmin": -0.2, "tmax": 0.5, "baseline": [-0.2, 0.0]})).unwrap();
+                    ss2.make_epochs(&er).unwrap();
+                    let mcfg = std::fs::read_to_string(&args[3]).unwrap();
+                    eprintln!("meg install {}", ss2.fm_install("ubm-tiny", &mcfg, &rd(2), "meg").unwrap());
+                    let req: fxcore::session_fm::FmEmbedRequest = serde_json::from_value(serde_json::json!({"mode": "epochs", "duration": 1.0, "offset": 0.0})).unwrap();
+                    eprintln!("meg epochs {}", ses_embed(&mut ss2, &req));
+                    let al = ss2.fm_align(&Default::default()).unwrap();
+                    eprintln!("align whole {} top {} shared {}", al["fusion"]["whole"], al["fusion"]["top"], al["shared"]);
+                    std::fs::write(format!("{o}align.json"), al.to_string()).unwrap();
+                }
+            }
         }
         "fmrie2e" => {
             // args: bold.nii.gz events.tsv [T1] — native fMRI pipeline smoke test

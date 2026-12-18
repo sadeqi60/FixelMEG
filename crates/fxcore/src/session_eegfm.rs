@@ -188,7 +188,6 @@ impl Session {
         self.fm.eeg_id = model_id.to_string();
         self.fm.eeg_pre = None;
         self.fm.active = "eegfm".into();
-        self.fm.res = None;
         Ok(o)
     }
 
@@ -400,11 +399,13 @@ impl Session {
         }
         let n_items = items.len();
         let ch_names: Vec<String> = if kind == Kind::Eegpt { (0..rows).map(|i| format!("summary {}", i + 1)).collect() } else { good.iter().map(|&c| pre.names[c].clone()).collect() };
-        self.fm.res = Some(FmResult { kind: kind.name().into(), mode: mode.into(), dev: Device::Eeg, win: win_s, items, conds: conds.clone(), n_ch: rows, n_t, dim: d, ch_names });
+        let res = FmResult { kind: kind.name().into(), mode: mode.into(), dev: Device::Eeg, win: win_s, items, conds: conds.clone(), n_ch: rows, n_t, dim: d, ch_names };
         let ms = now_ms() - t0;
         let n_pos = pre.how.iter().filter(|h| h.starts_with("position")).count();
-        Ok(json!({"model": kind.name(), "mode": mode, "device": "eeg", "n_windows": n_items, "window_s": win_s, "n_channels": ng, "n_dropped": pre.names.len() - ng,
-            "n_by_position": n_pos, "unmapped": pre.unmapped.len(), "rows": rows, "tokens_per_window": rows * n_t, "dim": d, "conditions": conds, "ms": ms, "ms_per_window": ms / n_items as f64}))
+        let (n_dropped, n_unmapped) = (pre.names.len() - ng, pre.unmapped.len());
+        self.fm_set_result(res);
+        Ok(json!({"model": kind.name(), "mode": mode, "device": "eeg", "n_windows": n_items, "window_s": win_s, "n_channels": ng, "n_dropped": n_dropped,
+            "n_by_position": n_pos, "unmapped": n_unmapped, "rows": rows, "tokens_per_window": rows * n_t, "dim": d, "conditions": conds, "ms": ms, "ms_per_window": ms / n_items as f64}))
     }
 
     /// CBraMod masked-patch reconstruction of every EEG channel, in two

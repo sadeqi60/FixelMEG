@@ -227,8 +227,8 @@ function dispose(o) {
 export function meshFrom(pos, nrm, idx, opts = {}) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  if (nrm) g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3)); else g.computeVertexNormals();
   g.setIndex(new THREE.BufferAttribute(idx, 1));
+  if (nrm) g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3)); else g.computeVertexNormals();
   if (opts.colors) g.setAttribute('color', new THREE.BufferAttribute(opts.colors, 3));
   const m = new THREE.MeshPhongMaterial({
     color: opts.color ?? 0xffffff, vertexColors: !!opts.colors, shininess: opts.shininess ?? 18, specular: 0x222222,
