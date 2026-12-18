@@ -715,3 +715,10 @@ button:disabled:has(.spin)::after { content: ''; position: absolute; inset: 0; t
 .ex-sub i { font-style: normal; font-weight: 600; }
 .ex-stamp { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 5; font: 700 26px var(--sans); color: rgba(255,255,255,.85); text-shadow: 0 0 18px rgba(90,170,255,.8); font-variant-numeric: tabular-nums; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .ex-info { transition: none; } }
+.ex-bandbar { display: none; }
+.ex-bar.spectra .ex-bandbar { display: flex; }
+.ex-bandbar button.on { background: linear-gradient(135deg, rgba(255,190,90,.45), rgba(250,110,40,.4)); box-shadow: 0 0 0 1px rgba(255,200,140,.5) inset, 0 0 16px rgba(255,150,60,.3); }
+.ex-bands div[data-act] { cursor: pointer; border-radius: 6px; padding-top: 2px; transition: background .12s; }
+.ex-bands div[data-act]:hover { background: rgba(255,255,255,.06); }
+.ex-bands div.on i { background: linear-gradient(180deg, #ffe08a, #ff7a45); box-shadow: 0 0 12px rgba(255,160,70,.55); }
+.ex-bands div.on span { color: #ffd08a; }

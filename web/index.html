@@ -853,9 +853,9 @@
           <h4>Brain explorer</h4>
           <div class="form">
             <label>atlas<select id="ex-atlas"></select></label>
-            <label>colour regions by<select id="ex-colorby"><option value="atlas">atlas colours</option><option value="activity">source activity at the time cursor</option><option value="peak">peak source activity</option><option value="hubs">network strength (hubs)</option><option value="modules">network modules</option></select></label>
-            <label>colour sensors by<select id="ex-sensorby"><option value="type">type and bad channels</option><option value="band">relative band power (PSD)</option><option value="flags">quality flags</option></select></label>
-            <label>band<select id="ex-band"><option value="0">delta 1–4 Hz</option><option value="1">theta 4–8 Hz</option><option value="2" selected>alpha 8–13 Hz</option><option value="3">beta 13–30 Hz</option><option value="4">gamma 30–45 Hz</option></select></label>
+            <label>colour regions by<select id="ex-colorby"><option value="atlas">atlas colours</option><option value="activity">source activity at the time cursor</option><option value="peak">peak source activity</option><option value="spectra">spectra: band power or alpha peak</option><option value="hubs">network strength (hubs)</option><option value="modules">network modules</option></select></label>
+            <label>colour sensors by<select id="ex-sensorby"><option value="type">type and bad channels</option><option value="band">relative band power (PSD)</option><option value="peak">alpha peak frequency</option><option value="flags">quality flags</option></select></label>
+            <label>sensor band<select id="ex-band"><option value="0">delta 1–4 Hz</option><option value="1">theta 4–8 Hz</option><option value="2" selected>alpha 8–13 Hz</option><option value="3">beta 13–30 Hz</option><option value="4">gamma 30–45 Hz</option></select></label>
             <label>explode<input id="ex-explode" type="range" min="0" max="1.5" step="0.01" value="0"></label>
             <label>glass opacity<input id="ex-glass" type="range" min="0.02" max="0.6" step="0.01" value="0.16"></label>
             <label>mesh spacing (mm, 0 = off)<input id="ex-grid" type="range" min="0" max="14" step="0.5" value="6"></label>
