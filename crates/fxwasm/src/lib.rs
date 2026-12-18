@@ -108,6 +108,15 @@ impl Engine {
         self.s.eeg_trace(&r).map(js).map_err(jerr)
     }
     // SleepFM automatic sleep staging
+    pub fn icalabel_install(&mut self, kind: &str, onnx: &[u8]) -> Result<String, JsValue> {
+        self.s.icalabel_install(kind, onnx).map(js).map_err(jerr)
+    }
+    pub fn icalabel_status(&self) -> Result<String, JsValue> {
+        self.s.icalabel_status().map(js).map_err(jerr)
+    }
+    pub fn icalabel_run(&mut self, kind: &str) -> Result<String, JsValue> {
+        self.s.icalabel_run(kind).map(js).map_err(jerr)
+    }
     pub fn sleepfm_install(&mut self, weights: &[u8]) -> Result<String, JsValue> {
         self.s.sleepfm_install(weights).map(js).map_err(jerr)
     }

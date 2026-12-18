@@ -120,6 +120,7 @@ pub struct Session {
     pub fm: crate::session_fm::FmState,
     /// SleepFM model and cached modality embeddings
     pub sleepfm: crate::session_sleepfm::SleepFmState,
+    pub icalabel: crate::session_icalabel::IcaLabelState,
     /// event ids of each epochs condition (name, ids), as last epoched
     pub epoch_conds: Vec<(String, Vec<i64>)>,
     /// the current inverse operator was built with the fMRI prior
@@ -669,7 +670,7 @@ impl Session {
         let picks = self.meg_picks.clone();
         // MNE-like pre-whitening: one std per channel type
         let mut type_std = std::collections::HashMap::new();
-        for kind in ["mag", "grad"] {
+        for kind in ["mag", "grad", "eeg"] {
             let idx: Vec<usize> = picks.iter().cloned().filter(|&c| info.chs[c].type_str() == kind).collect();
             if idx.is_empty() {
                 continue;
@@ -698,6 +699,7 @@ impl Session {
                           "fit_ms": t1 - t0, "total_ms": now_ms() - t0, "decim": decim, "has_eog": !eog.is_empty(), "has_ecg": ecg.is_some()});
         self.ica = Some(ica);
         self.ica_scores = Some(scores);
+        self.icalabel.last = None;
         Ok(out)
     }
 

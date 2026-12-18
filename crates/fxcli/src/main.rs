@@ -260,6 +260,99 @@ fn main() {
             std::fs::write(format!("{out}.json"), serde_json::to_string(&j).unwrap()).unwrap();
             eprintln!("agreement {}", r["agreement"]);
         }
+        "icalabelval" => {
+            // icalabelval <ref_dir> <ICLabelNet.onnx> <megnet.onnx>: features and
+            // probabilities from the arrays written by validation/val_icalabel.py
+            use fxcore::fm::onnx::Model;
+            use fxcore::icalabel as il;
+            let d = &args[2];
+            let rd = |n: &str| -> Vec<f64> { std::fs::read(format!("{d}/{n}")).unwrap().chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect() };
+            let meta: Value = serde_json::from_str(&std::fs::read_to_string(format!("{d}/meta.json")).unwrap()).unwrap();
+            let e = &meta["eeg"];
+            let (nch, nt, nc) = (e["n_ch"].as_u64().unwrap() as usize, e["n_times"].as_u64().unwrap() as usize, e["n_comp"].as_u64().unwrap() as usize);
+            let data: Vec<f32> = rd("eeg_data.f64").iter().map(|&v| v as f32).collect();
+            let pos: Vec<[f64; 3]> = rd("eeg_pos.f64").chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+            let t0 = std::time::Instant::now();
+            let f = il::iclabel_features(&data, nch, nt, e["sfreq"].as_f64().unwrap(), &rd("eeg_weights.f64"), nc, &pos);
+            let t1 = t0.elapsed().as_secs_f64();
+            let icl = Model::parse(&std::fs::read(&args[3]).unwrap()).unwrap();
+            let p = il::iclabel_run(&icl, &f).unwrap();
+            eprintln!("ICLabel: {nc} components, features {:.2} s, network {:.2} s", t1, t0.elapsed().as_secs_f64() - t1);
+            write_f32(&format!("{d}/rs_eeg_topo.f32"), &f.topo);
+            write_f32(&format!("{d}/rs_eeg_psd.f32"), &f.psd);
+            write_f32(&format!("{d}/rs_eeg_ac.f32"), &f.ac);
+            write_f32(&format!("{d}/rs_eeg_probs.f32"), &p);
+            // MEGnet
+            let m = &meta["meg"];
+            let (nm, ncm, ntm) = (m["n_mag"].as_u64().unwrap() as usize, m["n_comp"].as_u64().unwrap() as usize, m["n_times"].as_u64().unwrap() as usize);
+            let loc: Vec<[f64; 3]> = rd("meg_loc.f64").chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+            let comps = rd("meg_comps.f64");
+            let ts: Vec<f32> = rd("meg_ts.f64").iter().map(|&v| v as f32).collect();
+            let refimg: Vec<f32> = std::fs::read(format!("{d}/meg_img.u8")).unwrap().iter().map(|&v| v as f32).collect();
+            let t0 = std::time::Instant::now();
+            let lay = il::MegnetLayout::new(&loc).unwrap();
+            let mg = Model::parse(&std::fs::read(&args[4]).unwrap()).unwrap();
+            let (mut imgs, mut probs, mut probs_ref, mut pos) = (vec![], vec![], vec![], vec![]);
+            for p in &lay.pos { pos.extend_from_slice(&[p[0], p[1]]); }
+            for c in 0..ncm {
+                let v: Vec<f64> = (0..nm).map(|i| comps[i * ncm + c]).collect();
+                let img = lay.image(&v);
+                let tsc = &ts[c * ntm..(c + 1) * ntm];
+                probs.extend(il::megnet_run(&mg, &img, tsc).unwrap());
+                probs_ref.extend(il::megnet_run(&mg, &refimg[c * 43200..(c + 1) * 43200], tsc).unwrap());
+                imgs.extend(img);
+            }
+            eprintln!("MEGnet: {ncm} components in {:.2} s (layout distance {:.5})", t0.elapsed().as_secs_f64(), lay.distance);
+            write_f32(&format!("{d}/rs_meg_img.f32"), &imgs);
+            write_f32(&format!("{d}/rs_meg_probs.f32"), &probs);
+            write_f32(&format!("{d}/rs_meg_probs_refimg.f32"), &probs_ref);
+            write_f64(&format!("{d}/rs_meg_pos.f64"), &pos);
+            write_f64(&format!("{d}/rs_meg_field0.f64"), &lay.field(&(0..nm).map(|i| comps[i * ncm]).collect::<Vec<_>>()));
+        }
+        "icalabele2e" => {
+            // icalabele2e <raw.fif> <ICLabelNet.onnx> <megnet.onnx>: session ICA + labels for EEG and MEG
+            use fxcore::session::*;
+            let mut ss = Session::new();
+            ss.load_fif(&std::fs::read(&args[2]).unwrap()).unwrap();
+            ss.icalabel_install("iclabel", &std::fs::read(&args[3]).unwrap()).unwrap();
+            ss.icalabel_install("megnet", &std::fs::read(&args[4]).unwrap()).unwrap();
+            for (m, n, kind) in [("eeg", 15usize, "iclabel"), ("meg", 20, "megnet")] {
+                ss.set_modality(m).unwrap();
+                if m == "eeg" { ss.set_reference("average", &[]).unwrap(); }
+                ss.filter(&FilterParams { l_freq: Some(1.0), h_freq: Some(100.0), notch: vec![] }).unwrap();
+                let r = ss.ica_fit(n, 0).unwrap();
+                eprintln!("{m}: ICA {} comps, {} it, auto-flag {}", r["n_comp"], r["iterations"], r["scores"]["exclude"]);
+                eprintln!("  status {}", ss.icalabel_status().unwrap());
+                let t0 = std::time::Instant::now();
+                let o = ss.icalabel_run(kind).unwrap();
+                eprintln!("  {} in {:.2} s, notes {}", o["model"], t0.elapsed().as_secs_f64(), o["notes"]);
+                for (c, (l, p)) in o["labels"].as_array().unwrap().iter().zip(o["probs"].as_array().unwrap()).enumerate() {
+                    let pm = p.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).fold(0.0, f64::max);
+                    eprintln!("  IC{c:02} {} {:.2}  eog r={:.2} ecg r={:.2}", l.as_str().unwrap(), pm, r["scores"]["eog"][c].as_f64().unwrap_or(0.0), r["scores"]["ecg"][c].as_f64().unwrap_or(0.0));
+                }
+            }
+        }
+        "onnxrun" => {
+            // onnxrun <model.onnx> <out_prefix> <wanted,comma> name=file.f32:d0,d1,... ...
+            use fxcore::fm::onnx::{Model, T};
+            let m = Model::parse(&std::fs::read(&args[2]).unwrap()).unwrap();
+            let mut feeds = std::collections::HashMap::new();
+            for a in &args[5..] {
+                let (name, rest) = a.split_once('=').unwrap();
+                let (file, dims) = rest.split_once(':').unwrap();
+                let shape: Vec<usize> = dims.split(',').map(|v| v.parse().unwrap()).collect();
+                let f: Vec<f32> = std::fs::read(file).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+                feeds.insert(name.to_string(), T::new(shape, f));
+            }
+            let wanted: Vec<&str> = args[4].split(',').collect();
+            let t0 = std::time::Instant::now();
+            let outs = m.run(feeds, &wanted).unwrap();
+            eprintln!("{} nodes run in {:.3} s", wanted.len(), t0.elapsed().as_secs_f64());
+            for (k, o) in outs.iter().enumerate() {
+                eprintln!("out {k}: {:?}", o.shape);
+                write_f32(&format!("{}_{k}.f32", args[3]), &o.f);
+            }
+        }
         "eegfm" => {
             // eegfm <labram|cbramod|eegpt|biot> <model.safetensors> <x.f32> <n_ch> <len> <ids,comma> <out_prefix> [mask.f32]
             use fxcore::fm::{eegfm, st::Weights};

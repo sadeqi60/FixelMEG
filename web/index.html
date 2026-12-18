@@ -108,12 +108,13 @@
 <!-- ========================================================== PREPROCESS -->
 <section id="view-pre" class="view" data-title="Preprocessing">
   <div class="sec-head">
-    <div><div class="kicker">Step 2</div><h1>Preprocessing</h1><p class="lede">Zero-phase FIR filtering identical to MNE, and FastICA with automatic EOG/ECG component detection.</p></div>
+    <div><div class="kicker">Step 2</div><h1>Preprocessing</h1><p class="lede">Zero-phase FIR filtering identical to MNE, and FastICA with automatic EOG/ECG component detection and neural-network component labels (ICLabel for EEG, MEGnet for MEG).</p></div>
     <div class="sec-tools" data-section="pre"></div>
   </div>
   <div class="dash">
   <div class="glass-card tablecard" style="grid-area:icag"><div class="card-head"><h3>ICA components</h3><span class="note" id="ica-out">Fit ICA from the controls panel.</span></div><div id="ica-grid" class="icagrid scroll"></div></div>
   <div class="fig" id="f-ica" style="grid-area:ts"></div>
+  <div class="fig" id="f-icl" style="grid-area:lab"></div>
   <div class="fig" id="f-psd2" style="grid-area:psd"></div>
   <div class="glass-card tablecard" style="grid-area:hist"><div class="card-head"><h3>Processing history</h3></div><div id="pre-history" class="scroll"></div></div>
   </div>
@@ -396,6 +397,15 @@
           <div class="form"><label>components<input id="ica-n" type="number" value="25" min="5" max="80"></label><label>seed<input id="ica-seed" type="number" value="97"></label></div>
           <div class="row"><button id="ica-run" class="btn primary">Fit ICA</button><button id="ica-apply" class="btn" disabled>Remove selected</button></div>
           <div class="formula" data-formula="ica"></div>
+          <h4>Label components</h4>
+          <div class="form">
+            <label>classifier<select id="icl-model"><option value="auto" selected>auto (ICLabel for EEG, MEGnet for MEG)</option><option value="iclabel">ICLabel · EEG, 7 classes</option><option value="megnet">MEGnet · MEG magnetometers, 4 classes</option></select></label>
+            <label>artifact threshold<input id="icl-thr" type="number" value="0.8" min="0.3" max="0.99" step="0.05"></label>
+            <label class="check"><input id="icl-flag" type="checkbox" checked> mark artifact components for removal</label>
+          </div>
+          <button id="icl-run" class="btn wide" data-tip="Runs the mne-icalabel networks in the Rust engine. ICLabel: brain, muscle, eye, heart, line noise, channel noise, other. MEGnet: brain/other, eye blink, heart, eye movement.">Label components</button>
+          <div class="out" id="icl-out"></div>
+          <p class="hint">ICLabel (Pion-Tonachini et al. 2019) was trained on extended-infomax ICA of average-referenced EEG filtered 1–100 Hz; MEGnet (Treacher et al. 2021) on 20-component ICA of MEG at 250 Hz, at least 60 s. Networks from mne-icalabel (BSD-3-Clause); features and outputs match it (validation/val_icalabel.py).</p>
         </div>
         <!-- evoked -->
         <div class="ctl" data-view="evoked">

@@ -315,3 +315,31 @@ cohorts). Leaving out EEG/EOG collapses the staging (κ ≈ 0); leaving out resp
 
 Speed (browser, 4 threads): 26 MB download, 7 h of PSG staged in 22 s including the modality ablation.
 
+
+## 16. ICA component labels (ICLabel, MEGnet)
+
+`val_icalabel.py` (results in `val_icalabel.json`; `fxcli icalabelval`, `onnxrun`, `icalabele2e`) against
+mne-icalabel 0.10.0 on the MNE sample recording mirror-tiled to 80 s. Both networks are mne-icalabel's ONNX files,
+executed by fixelMEG's own interpreter (`fm/onnx.rs`: protobuf reader, Conv/MaxPool/BatchNorm/MatMul/Softmax and
+element-wise ops with broadcasting, lazy evaluation so MEGnet's spatial branch runs once per component).
+
+| Component | Reference | Result |
+|---|---|---|
+| ICLabel scalp map (EEGLAB topoplotFast, v4 biharmonic gridding, 32×32) | `get_iclabel_features`, extended-infomax ICA of the sample EEG (60 ch, average reference, 1–100 Hz, 15 ICs) | max abs 6.0e-08 |
+| ICLabel PSD (median of 1 s Hamming windows, dB, notch undo) and Welch autocorrelation (`resample_poly` to 100 lags) | same | max abs 4.1e-06 and 6.0e-08 |
+| ICLabel probabilities (7 classes, 4 symmetries) | `run_iclabel` (onnxruntime) | max abs 2.4e-06, 15/15 labels identical |
+| MEGnet layout (Brainstorm-like 2D projection, hull-based radial stretch) and Clough-Tocher field with head extrapolation | `_get_topomaps_data`, `mne.viz.topomap._setup_interp` | layout 4e-16, field 8.4e-06 relative |
+| MEGnet topomap image (120×120 RGB, `bwr` on black, as matplotlib saves it) | `get_megnet_features` (MNE infomax ICA, 20 ICs, 250 Hz) | mean abs 0.42 of 255 (interior 0.36; 99th percentile 5.7, at the antialiased rim) |
+| MEGnet probabilities with the 60 s chunk vote | `megnet_label_components` | max abs 5e-15 from the Rust image and 5e-15 from the reference image |
+| ONNX interpreter | onnxruntime | ICLabel 1.3e-06, MEGnet logits 3.2e-06 relative |
+
+The image is the one place without an exact reference: mne-icalabel draws the map with matplotlib and reads back the
+PNG, so the renderer reproduces the fitted pixel geometry (centre, scale, outline radius), imshow's bilinear
+resampling and the 256-level colour map; the differences are within a few grey levels at the rim and do not change
+MEGnet's output on any component. End to end in the session (fixelMEG's FastICA, so no numeric reference), MEGnet
+labels the components with the largest ECG and EOG correlations (|r| 0.91 and 0.93) as heart and eye blink, and
+ICLabel the EOG-correlated EEG component (r 0.97) as eye with probability 1.00. Fitting ICA on EEG alone used to
+fail (no EEG pre-whitening entry); it is fixed.
+
+Speed (browser, 4 threads): ICLabel 1.0 s for 15 components; MEGnet 3.9 s for 20 components of 80 s, including the
+first download of the networks (11.6 MB and 29.5 MB, cached afterwards by the browser).

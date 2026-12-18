@@ -9,3 +9,4 @@ pub mod analysis;
 pub mod eegfm;
 pub mod fslr;
 pub mod sleepfm;
+pub mod onnx;
