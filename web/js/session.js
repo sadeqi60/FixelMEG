@@ -14,6 +14,7 @@ import * as ST from './states.js';
 import * as AN from './analyses.js';
 import * as FMRI from './fmri.js';
 import * as MMOD from './multimodal.js';
+import * as FMOD from './foundation.js';
 import { loadEmptyRoom } from './inputreg.js';
 
 let UI = {};
@@ -161,6 +162,10 @@ async function restore(ses, req, got) {
           case 'mm_prior_apply': if (S.mm?.prior) await eng.json('mm_prior_apply', [p.on]); break;
           case 'mm_compare': if (S.mm?.prior && haveMeg) await MMOD.runCompare({ ...p.req }); break;
           case 'mm_networks': if (S.fmri?.rest && haveMeg) await MMOD.runNetworks(p.req); break;
+          case 'fm_model': await FMOD.loadModel(p.req); break;
+          case 'fm_embed': if (S.fm?.model) await FMOD.embed(p.req); break;
+          case 'fm_analyze': if (S.fm?.emb) await FMOD.analyze(p.req); break;
+          case 'fm_annotate': if (S.fm?.res) await eng.json('fm_annotate', [JSON.stringify(p.segs), 'BAD_fm_unusual']); break;
           case 'tfr': if (haveMeg && S.conds.length) await AN.runTfr(p.req); break;
           case 'cluster': if (haveMeg && S.conds.length) await AN.runCluster(p.req); break;
           case 'decode': if (haveMeg && S.conds.length) await AN.runDecode(p.req); break;

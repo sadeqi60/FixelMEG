@@ -67,6 +67,93 @@ async function restoreLabels(gz, model) {
   return JSON.stringify({ device: 'session', ms: performance.now() - t0 });
 }
 
+// Foundation-model weights: fetch only the tensors one device needs from the
+// Hugging Face Hub (HTTP Range requests on the checkpoint's safetensors file),
+// repack them as a small safetensors buffer, keep it in Cache Storage and
+// install it in the engine. Nothing is redistributed by fixelMEG.
+async function fetchBytes(url, a, b, onBytes) {
+  const r = await fetch(url, { headers: { Range: `bytes=${a}-${b}` } });
+  if (r.status !== 206 && r.status !== 200) throw new Error(`download failed (${r.status}) for ${url}`);
+  const total = b - a + 1;
+  const out = new Uint8Array(total);
+  let off = 0, skip = r.status === 200 ? a : 0; // a server that ignores Range sends the whole file
+  const rd = r.body.getReader();
+  for (;;) {
+    const { done, value } = await rd.read();
+    if (done) break;
+    let v = value;
+    if (skip > 0) { const k = Math.min(skip, v.length); v = v.subarray(k); skip -= k; }
+    const n = Math.min(v.length, total - off);
+    if (n > 0) { out.set(v.subarray(0, n), off); off += n; onBytes && onBytes(n); }
+    if (off >= total) { try { rd.cancel(); } catch (e) { } break; }
+  }
+  if (off < total) throw new Error(`download truncated for ${url}`);
+  return out;
+}
+
+async function fmLoad(spec, progress) {
+  const o = JSON.parse(spec);
+  const base = `https://huggingface.co/${o.repo}/resolve/${o.revision || 'main'}`;
+  const key = `${base}/${o.file || 'model.safetensors'}?tensors=${encodeURIComponent(o.prefixes.join(','))}`;
+  const cache = (self.caches && await caches.open('fixelmeg-models-v1').catch(() => null)) || null;
+  let cfg = null, mini = null, cached = false;
+  if (cache) {
+    const [h, c] = await Promise.all([cache.match(key), cache.match(`${base}/config.json`)]);
+    if (h && c) { mini = new Uint8Array(await h.arrayBuffer()); cfg = await c.text(); cached = true; }
+  }
+  if (!mini) {
+    progress('reading the model configuration', 0);
+    const cr = await fetch(`${base}/config.json`);
+    if (!cr.ok) throw new Error(`model configuration not found (${cr.status})`);
+    cfg = await cr.text();
+    const url = `${base}/${o.file || 'model.safetensors'}`;
+    const h8 = await fetchBytes(url, 0, 7);
+    const n = Number(new DataView(h8.buffer).getBigUint64(0, true));
+    const hdr = JSON.parse(new TextDecoder().decode(await fetchBytes(url, 8, 8 + n - 1)));
+    const base0 = 8 + n;
+    const names = Object.keys(hdr).filter(k => k !== '__metadata__' && o.prefixes.some(p => k.startsWith(p)))
+      .sort((a, b) => hdr[a].data_offsets[0] - hdr[b].data_offsets[0]);
+    if (!names.length) throw new Error('no matching tensors in the checkpoint');
+    // coalesce byte ranges that are close together
+    const spans = [];
+    for (const k of names) {
+      const [s, e] = hdr[k].data_offsets;
+      const last = spans[spans.length - 1];
+      if (last && s - last[1] < (1 << 20)) last[1] = Math.max(last[1], e); else spans.push([s, e]);
+    }
+    const total = spans.reduce((a, [s, e]) => a + e - s, 0);
+    let got = 0;
+    const chunks = [];
+    for (const [s, e] of spans) {
+      chunks.push([s, await fetchBytes(url, base0 + s, base0 + e - 1, (k) => { got += k; progress(`downloading weights ${(got / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`, got / total); })]);
+    }
+    // repack: new header with offsets into the concatenated tensors
+    const outHdr = {}; let off = 0;
+    for (const k of names) {
+      const [s, e] = hdr[k].data_offsets;
+      outHdr[k] = { dtype: hdr[k].dtype, shape: hdr[k].shape, data_offsets: [off, off + e - s] };
+      off += e - s;
+    }
+    let hb = new TextEncoder().encode(JSON.stringify(outHdr));
+    const pad = (8 - (hb.length % 8)) % 8;
+    if (pad) hb = new TextEncoder().encode(JSON.stringify(outHdr) + ' '.repeat(pad));
+    mini = new Uint8Array(8 + hb.length + off);
+    new DataView(mini.buffer).setBigUint64(0, BigInt(hb.length), true);
+    mini.set(hb, 8);
+    let w = 8 + hb.length;
+    for (const k of names) {
+      const [s, e] = hdr[k].data_offsets;
+      const ch = chunks.find(([cs, b]) => s >= cs && e <= cs + b.length);
+      mini.set(ch[1].subarray(s - ch[0], e - ch[0]), w); w += e - s;
+    }
+    if (cache) { try { await cache.put(key, new Response(mini)); await cache.put(`${base}/config.json`, new Response(cfg)); } catch (e) { } }
+  }
+  progress('building the model', 1);
+  const r = JSON.parse(eng.fm_install(o.id, cfg, mini, o.device));
+  r.cached = cached; r.bytes = mini.length;
+  return JSON.stringify(r);
+}
+
 onmessage = async (e) => {
   const { id, method, args } = e.data;
   await ready;
@@ -76,6 +163,8 @@ onmessage = async (e) => {
     let result;
     if (method === 'segment') result = await segment(args[0], args[1], progress);
     else if (method === 'hmm_fit') result = await hmmFit(args[0], args[1], progress);
+    else if (method === 'fm_load') result = await fmLoad(args[0], progress);
+    else if (method === 'fm_embed') result = eng.fm_embed(args[0], progress);
     else if (method === 'build_anatomy') result = eng.build_anatomy(args[0], progress);
     else if (method === 'restore_labels') result = await restoreLabels(args[0], args[1]);
     else if (method === 'dicom_add_many') { for (const [name, buf] of args[0]) eng.dicom_add(name, buf); result = eng.dicom_series(); }

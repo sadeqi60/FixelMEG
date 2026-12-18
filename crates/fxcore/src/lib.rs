@@ -39,3 +39,5 @@ pub mod session_inputs;
 pub mod session_fmri;
 pub mod session_multimodal;
 pub mod session_sleep;
+pub mod fm;
+pub mod session_fm;

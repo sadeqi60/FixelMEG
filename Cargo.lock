@@ -735,6 +735,7 @@ dependencies = [
  "getrandom",
  "half",
  "js-sys",
+ "libm",
  "nalgebra",
  "neuroformats",
  "rayon",

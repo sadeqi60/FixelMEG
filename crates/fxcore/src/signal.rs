@@ -51,7 +51,7 @@ fn firwin_lowpass(numtaps: usize, cutoff: f64) -> Vec<f64> {
 
 /// MNE's `_firwin_design`: build a linear-phase filter from gain control
 /// points (freq normalized so that Nyquist == 1; gains are 0/1).
-fn firwin_design(n: usize, freq: &[f64], gain: &[f64]) -> Vec<f64> {
+pub fn firwin_design(n: usize, freq: &[f64], gain: &[f64]) -> Vec<f64> {
     let mut h = vec![0.0; n];
     let mut prev_freq = *freq.last().unwrap();
     let mut prev_gain = *gain.last().unwrap();

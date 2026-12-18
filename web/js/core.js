@@ -57,7 +57,7 @@ export function markDone(view) {
 export function record(op, params = {}) {
   if (S.restoring) return;
   // collapse repeated non-cumulative ops (keep the last one)
-  const replaceable = new Set(['set_trans', 'psd', 'inverse', 'connectivity', 'set_bads', 'tfr', 'cluster', 'decode', 'fmri_preprocess', 'fmri_coreg', 'fmri_glm', 'mm_prior', 'mm_compare', 'mm_networks']);
+  const replaceable = new Set(['set_trans', 'psd', 'inverse', 'connectivity', 'set_bads', 'tfr', 'cluster', 'decode', 'fmri_preprocess', 'fmri_coreg', 'fmri_glm', 'mm_prior', 'mm_compare', 'mm_networks', 'fm_model', 'fm_embed', 'fm_analyze']);
   if (replaceable.has(op)) S.recipe = S.recipe.filter(r => r.op !== op);
   S.recipe.push({ op, params, at: new Date().toISOString() });
 }

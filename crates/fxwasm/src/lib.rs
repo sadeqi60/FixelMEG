@@ -65,6 +65,27 @@ impl Engine {
     pub fn load_set(&mut self, set: &[u8], fdt: Option<Vec<u8>>) -> Result<String, JsValue> {
         self.s.load_set(set, fdt.as_deref()).map(js).map_err(jerr)
     }
+    // ------------------------------------------------- foundation models
+    pub fn fm_device(&self) -> Result<String, JsValue> {
+        self.s.fm_device().map(|d| d.name().to_string()).map_err(jerr)
+    }
+    pub fn fm_install(&mut self, model_id: &str, config: &str, weights: &[u8], device: &str) -> Result<String, JsValue> {
+        self.s.fm_install(model_id, config, weights, device).map(js).map_err(jerr)
+    }
+    pub fn fm_embed(&mut self, json: &str, progress: Function) -> Result<String, JsValue> {
+        let r: fxcore::session_fm::FmEmbedRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fm_embed(&r, &|s: &str, f: f64| {
+            let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
+        }).map(js).map_err(jerr)
+    }
+    pub fn fm_analyze(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_fm::FmAnalyzeRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fm_analyze(&r).map(js).map_err(jerr)
+    }
+    pub fn fm_annotate(&mut self, json: &str, label: &str) -> Result<String, JsValue> {
+        let segs: Vec<[f64; 2]> = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fm_annotate(&segs, label).map(js).map_err(jerr)
+    }
     pub fn sleep_load_hypnogram(&mut self, buf: &[u8], epoch: f64) -> Result<String, JsValue> {
         self.s.sleep_load_hypnogram(buf, epoch).map(js).map_err(jerr)
     }

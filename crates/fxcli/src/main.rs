@@ -90,6 +90,90 @@ fn main() {
             };
             std::fs::write(&args[3], out.to_string()).unwrap();
         }
+        "fm" => {
+            // fm <file.fif> <model.safetensors> <config.json> <continuous|epochs> [out.json] [dump_prefix]
+            let mut ses = session::Session::new();
+            ses.load_fif(&std::fs::read(&args[2]).unwrap()).unwrap();
+            let dev = ses.fm_device().unwrap();
+            let r = ses.fm_install("ubm", &std::fs::read_to_string(&args[4]).unwrap(), &std::fs::read(&args[3]).unwrap(), dev.name()).unwrap();
+            eprintln!("install {r}");
+            if args[5] == "epochs" {
+                let req = session::EpochRequest { conditions: vec![("auditory/left".into(), vec![1]), ("auditory/right".into(), vec![2]), ("visual/left".into(), vec![3]), ("visual/right".into(), vec![4])], reject_grad: None, reject_mag: None, ..Default::default() };
+                let e = ses.make_epochs(&req).unwrap();
+                eprintln!("epochs {}", e["conditions"]);
+            }
+            let ereq: session_fm::FmEmbedRequest = serde_json::from_value(serde_json::json!({"mode": args[5], "win": 8.0, "step": 1.0, "duration": 1.0})).unwrap();
+            let e = ses.fm_embed(&ereq, &|_s: &str, _f: f64| {}).unwrap();
+            eprintln!("embed {e}");
+            let a = ses.fm_analyze(&session_fm::FmAnalyzeRequest { perplexity: 30.0, folds: 5, states: 3, z_thresh: 3.5, ..Default::default() }).unwrap();
+            if args.len() > 6 { std::fs::write(&args[6], a.to_string()).unwrap(); }
+            if args.len() > 7 {
+                let res = ses.fm.res.as_ref().unwrap();
+                let pooled: Vec<f32> = res.items.iter().flat_map(|i| i.pooled.clone()).collect();
+                write_f32(&format!("{}_pooled.f32", args[7]), &pooled);
+                if res.mode == "epochs" {
+                    let tok: Vec<f32> = res.items.iter().flat_map(|i| i.flat.clone().unwrap()).collect();
+                    let sig: Vec<f32> = res.items.iter().flat_map(|i| i.sig.clone().unwrap()).collect();
+                    write_f32(&format!("{}_tok.f32", args[7]), &tok);
+                    write_f32(&format!("{}_sig.f32", args[7]), &sig);
+                    let lab: Vec<f32> = res.items.iter().map(|i| i.cond.unwrap() as f32).collect();
+                    write_f32(&format!("{}_lab.f32", args[7]), &lab);
+                    let t0: Vec<f64> = res.items.iter().map(|i| i.t0).collect();
+                    write_f64(&format!("{}_t0.f64", args[7]), &t0);
+                }
+            }
+            let mut brief = a.clone();
+            for k in ["similarity", "channels", "tsne", "pca", "times", "labels"] { if let Some(o) = brief.as_object_mut() { o.remove(k); } }
+            println!("{}", brief);
+        }
+        "ubmenc" => {
+            // ubmenc <model.safetensors> <config.json> <meg|eeg> <x.f32> <pos.f32> <n_win> <n_ch> <out_prefix>
+            use fxcore::fm::{st::Weights, ubm};
+            let dev = ubm::Device::parse(&args[4]).unwrap();
+            let cfg: Value = serde_json::from_slice(&std::fs::read(&args[3]).unwrap()).unwrap();
+            let pre: Vec<String> = ubm::tensor_prefixes(dev);
+            let pre: Vec<&str> = pre.iter().map(|s| s.as_str()).collect();
+            let ws = Weights::from_safetensors(&std::fs::read(&args[2]).unwrap(), &pre).unwrap();
+            let m = ubm::Ubm::new(&cfg, &ws, dev).unwrap();
+            let rd = |p: &str| -> Vec<f32> { std::fs::read(p).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect() };
+            let (x, pos) = (rd(&args[5]), rd(&args[6]));
+            let (nw, nc): (usize, usize) = (args[7].parse().unwrap(), args[8].parse().unwrap());
+            let ns = x.len() / (nw * nc);
+            let nf = pos.len() / (nw * nc);
+            let (mut tok, mut reg) = (Vec::new(), Vec::new());
+            let t0 = std::time::Instant::now();
+            for w in 0..nw {
+                let feats: Vec<Option<Vec<f32>>> = (0..nc).map(|c| Some(pos[(w * nc + c) * nf..(w * nc + c + 1) * nf].to_vec())).collect();
+                let o = m.encode(&x[w * nc * ns..(w + 1) * nc * ns], ns, &feats);
+                tok.extend(o.tokens);
+                reg.extend(o.registers);
+            }
+            eprintln!("encoded {nw} windows in {:.2} s ({} params)", t0.elapsed().as_secs_f64(), m.n_params);
+            write_f32(&format!("{}_tok.f32", args[9]), &tok);
+            write_f32(&format!("{}_reg.f32", args[9]), &reg);
+        }
+        "ubmpre" => {
+            // ubmpre <file.fif> <meg|eeg> <out_prefix>: reference preprocessing + channel features
+            use fxcore::fm::ubm;
+            let dev = ubm::Device::parse(&args[3]).unwrap();
+            let buf = std::fs::read(&args[2]).unwrap();
+            let raw = fif::RawFif::open(&buf).unwrap();
+            let data = raw.read_all(0, raw.n_times);
+            let info = &raw.info;
+            let picks: Vec<usize> = info.chs.iter().enumerate().filter(|(_, c)| match dev { ubm::Device::Meg => c.is_meg(), ubm::Device::Eeg => c.type_str() == "eeg" }).map(|(i, _)| i).collect();
+            let nt = raw.n_times;
+            let mut sel = Vec::with_capacity(picks.len() * nt);
+            for &c in &picks { sel.extend_from_slice(&data[c * nt..(c + 1) * nt]); }
+            let t0 = std::time::Instant::now();
+            let (x, n2, _) = ubm::preprocess(&sel, picks.len(), nt, info.sfreq);
+            eprintln!("preprocessed {} ch x {} -> {} samples in {:.2} s", picks.len(), nt, n2, t0.elapsed().as_secs_f64());
+            let chans: Vec<ubm::ChanDesc> = picks.iter().map(|&c| { let ch = &info.chs[c]; let mut loc = [0f64; 12]; for i in 0..12 { loc[i] = ch.loc[i] as f64; } ubm::ChanDesc { loc, is_grad: ch.is_grad() } }).collect();
+            let feats = ubm::channel_features(dev, &chans, info.dev_head_t.as_ref().map(|t| &t.m));
+            let pos: Vec<f32> = feats.iter().flat_map(|f| f.clone().unwrap_or_default()).collect();
+            write_f32(&format!("{}_x.f32", args[4]), &x);
+            write_f32(&format!("{}_pos.f32", args[4]), &pos);
+            println!("{}", serde_json::json!({"n_ch": picks.len(), "n_times": n2, "first_samp": raw.first_samp, "sfreq": info.sfreq}));
+        }
         "hmmgpu" => {
             // args: T D K — compare one-iteration GPU and CPU EM and time full fits
             let (t, d, k): (usize, usize, usize) = (args[2].parse().unwrap(), args[3].parse().unwrap(), args[4].parse().unwrap());
