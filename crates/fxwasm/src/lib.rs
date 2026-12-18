@@ -554,3 +554,172 @@ pub async fn segment_gpu(model: String, bin: Vec<u8>, conformed: Vec<u8>, progre
     let lab = fxgpu::infer_gpu(&mut ctx, &net, &conformed, &cb).await.map_err(jerr)?;
     Ok(Uint8Array::from(&lab[..]))
 }
+
+// ---------------------------------------------------------------------------
+// MedSigLIP (Google Health AI Developer Foundations): the model is kept here,
+// outside the session, so the async WebGPU path can use it; the session holds
+// the rendered slices, their embeddings and the analyses.
+
+mod msl {
+    use fxcore::fm::siglip::{Builder, Config, Precision, Siglip, Tokenizer};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    pub struct State {
+        pub builder: Option<Builder>,
+        pub tokenizer: Option<Tokenizer>,
+        pub model: Option<Rc<Siglip>>,
+        pub gpu: Option<Rc<(fxgpu::GpuContext, fxgpu::vit::VitGpu)>>,
+    }
+    thread_local! {
+        pub static ST: RefCell<State> = const { RefCell::new(State { builder: None, tokenizer: None, model: None, gpu: None }) };
+    }
+    pub fn begin(cfg: &str, tok: &str) -> Result<(), String> {
+        let c = Config::from_json(cfg)?;
+        let t = if tok.is_empty() { None } else { Some(Tokenizer::from_json(tok)?) };
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.builder = Some(Builder::new(c, Precision::F16));
+            s.tokenizer = t;
+            s.model = None;
+            s.gpu = None;
+        });
+        Ok(())
+    }
+}
+
+#[wasm_bindgen]
+impl Engine {
+    /// Start a MedSigLIP install: config.json and (for the text encoder)
+    /// tokenizer.json; tensors follow with msl_put, then msl_finish.
+    pub fn msl_begin(&mut self, config: &str, tokenizer: &str) -> Result<(), JsValue> {
+        msl::begin(config, tokenizer).map_err(jerr)
+    }
+    /// One checkpoint tensor (raw little-endian bytes of `dtype`).
+    pub fn msl_put(&mut self, name: &str, dtype: &str, shape: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        let shape: Vec<usize> = serde_json::from_str(shape).map_err(|e| jerr(e.to_string()))?;
+        msl::ST.with(|s| {
+            let mut s = s.borrow_mut();
+            let b = s.builder.as_mut().ok_or("call msl_begin first")?;
+            b.put(name, dtype, &shape, bytes)
+        })
+        .map_err(jerr)
+    }
+    /// Build the towers whose tensors arrived. Returns {vision, text, params}.
+    pub fn msl_finish(&mut self) -> Result<String, JsValue> {
+        msl::ST.with(|s| -> Result<String, String> {
+            let mut s = s.borrow_mut();
+            let mut b = s.builder.take().ok_or("call msl_begin first")?;
+            let (logit_scale, logit_bias) = b.logit();
+            let vision = if b.has_vision() { Some(b.build_vision()?) } else { None };
+            let text = if b.has_text() { Some(b.build_text()?) } else { None };
+            let cfg = b.cfg.clone();
+            let has_tok = s.tokenizer.is_some();
+            let m = fxcore::fm::siglip::Siglip { cfg: cfg.clone(), vision, text, logit_scale, logit_bias, tokenizer: s.tokenizer.take() };
+            let out = serde_json::json!({"vision": m.vision.is_some(), "text": m.text.is_some() && has_tok, "params": b.n_params, "config": cfg});
+            s.model = Some(std::rc::Rc::new(m));
+            s.gpu = None;
+            Ok(out.to_string())
+        })
+        .map_err(jerr)
+    }
+    pub fn msl_status(&self) -> String {
+        msl::ST.with(|s| {
+            let s = s.borrow();
+            let m = s.model.as_ref();
+            serde_json::json!({
+                "vision": m.map(|m| m.vision.is_some()).unwrap_or(false),
+                "text": m.map(|m| m.text.is_some() && m.tokenizer.is_some()).unwrap_or(false),
+                "gpu": s.gpu.as_ref().map(|g| g.0.info.adapter.clone()),
+                "slices": self.s.msl.slices.len(),
+                "embedded": self.s.msl.emb.is_some(),
+            })
+            .to_string()
+        })
+    }
+    /// Render T1 slices (JSON SliceRequest): normalised pixels for msl_embed_*.
+    pub fn msl_slices(&mut self, req: &str) -> Result<Float32Array, JsValue> {
+        let r: fxcore::session_medsiglip::SliceRequest = serde_json::from_str(req).map_err(|e| jerr(e.to_string()))?;
+        let (pix, _) = self.s.msl_slices(&r).map_err(jerr)?;
+        Ok(Float32Array::from(&pix[..]))
+    }
+    pub fn msl_n_images(&self) -> usize {
+        self.s.msl.n_img
+    }
+    pub fn msl_thumbs(&self) -> Uint8Array {
+        Uint8Array::from(&self.s.msl_thumbs()[..])
+    }
+    /// Image embeddings on the CPU threads (f16 weights).
+    pub fn msl_embed_cpu(&mut self, pix: &[f32], progress: Function) -> Result<String, JsValue> {
+        let n = self.s.msl.n_img;
+        let m = msl::ST.with(|s| s.borrow().model.clone()).ok_or_else(|| jerr("load MedSigLIP first".into()))?;
+        let nl = m.cfg.vision.layers;
+        let mut emb = Vec::new();
+        let per = 3 * m.cfg.image_size * m.cfg.image_size;
+        // a few images per pass keeps memory bounded
+        let bs = 2;
+        let mut i0 = 0;
+        while i0 < n {
+            let nb = bs.min(n - i0);
+            let e = m
+                .embed_images(&pix[i0 * per..(i0 + nb) * per], nb, &mut |l| {
+                    let f = (i0 * nl + l * nb) as f64 / (n * nl) as f64;
+                    let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(&format!("MedSigLIP on CPU threads: image {} of {n}", i0 + 1)), &JsValue::from(f));
+                })
+                .map_err(jerr)?;
+            emb.extend(e);
+            i0 += nb;
+        }
+        self.s.msl_set_embeddings(emb).map(js).map_err(jerr)
+    }
+    pub fn msl_set_embeddings(&mut self, emb: Vec<f32>) -> Result<String, JsValue> {
+        self.s.msl_set_embeddings(emb).map(js).map_err(jerr)
+    }
+    /// Analyse the embedded slices (JSON AnalyzeRequest); embeds the prompts
+    /// and query with the text encoder when it is loaded.
+    pub fn msl_analyze(&mut self, req: &str) -> Result<String, JsValue> {
+        let mut r: fxcore::session_medsiglip::AnalyzeRequest = serde_json::from_str(req).map_err(|e| jerr(e.to_string()))?;
+        let m = msl::ST.with(|s| s.borrow().model.clone()).ok_or_else(|| jerr("load MedSigLIP first".into()))?;
+        let has_text = m.text.is_some() && m.tokenizer.is_some();
+        if !has_text {
+            r.prompts.clear();
+            r.query.clear();
+        }
+        let mut texts = r.prompts.clone();
+        if !r.query.trim().is_empty() {
+            texts.push(r.query.clone());
+        }
+        let te = if texts.is_empty() { vec![] } else { m.embed_texts(&texts).map_err(jerr)? };
+        let mut v = fxcore::session_medsiglip::analyze(&self.s.msl, &r, &te, m.logit_scale, m.logit_bias).map_err(jerr)?;
+        v["text_encoder"] = serde_json::json!(has_text);
+        self.s.msl.last = Some(v.clone());
+        Ok(v.to_string())
+    }
+}
+
+/// MedSigLIP image embeddings on WebGPU (weights uploaded on first use and
+/// kept). Returns the normalised embeddings, n x d.
+#[wasm_bindgen]
+pub async fn msl_embed_gpu(pix: Vec<f32>, n: usize, progress: Function) -> Result<Float32Array, JsValue> {
+    let m = msl::ST.with(|s| s.borrow().model.clone()).ok_or_else(|| jerr("load MedSigLIP first".into()))?;
+    let v = m.vision.as_ref().ok_or_else(|| jerr("the MedSigLIP image encoder is not loaded".into()))?;
+    let mut g = msl::ST.with(|s| s.borrow().gpu.clone());
+    if g.is_none() {
+        let _ = progress.call2(&JsValue::NULL, &JsValue::from_str("uploading MedSigLIP to the GPU"), &JsValue::from(0.0));
+        let ctx = fxgpu::GpuContext::new().await.map_err(jerr)?;
+        let vg = fxgpu::vit::VitGpu::new(&ctx, v, &m.cfg, 4).map_err(jerr)?;
+        let rc = std::rc::Rc::new((ctx, vg));
+        msl::ST.with(|s| s.borrow_mut().gpu = Some(rc.clone()));
+        g = Some(rc);
+    }
+    let g = g.unwrap();
+    let adapter = g.0.info.adapter.clone();
+    let e = g
+        .1
+        .embed(&g.0, v, &pix, n, &mut |a, b| {
+            let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(&format!("MedSigLIP on WebGPU ({adapter})")), &JsValue::from(a as f64 / b.max(1) as f64));
+        })
+        .await
+        .map_err(jerr)?;
+    Ok(Float32Array::from(&e[..]))
+}

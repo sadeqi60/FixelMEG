@@ -13,6 +13,10 @@ fn ses_embed(ss: &mut session::Session, req: &fxcore::session_fm::FmEmbedRequest
     v
 }
 
+fn read_f32(path: &str) -> Vec<f32> {
+    std::fs::read(path).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+}
+
 fn write_f32(path: &str, data: &[f32]) {
     let mut f = std::fs::File::create(path).unwrap();
     let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -234,6 +238,69 @@ fn main() {
                 eprintln!("brainomni: {nc} ch, {w} tokens x {} sources in {:.2} s ({} params)", m.tok.n_neuro, t0.elapsed().as_secs_f64(), m.n_params);
                 write_f32(&format!("{out}_enc.f32"), &h);
             }
+        }
+        "siglip" => {
+            // siglip <config.json> <model.safetensors> <tokenizer.json> <pix.f32> <n_images> <texts.json> <out_prefix> [f16]
+            // Writes <out>_img.f32, <out>_txt.f32 (normalised embeddings) and <out>_ids.json.
+            use fxcore::fm::siglip::{Precision, Siglip, Tokenizer};
+            let prec = if args.get(9).map(|s| s == "f16").unwrap_or(false) { Precision::F16 } else { Precision::F32 };
+            let cfg = std::fs::read_to_string(&args[2]).unwrap();
+            let buf = std::fs::read(&args[3]).unwrap();
+            let t0 = std::time::Instant::now();
+            let mut m = Siglip::from_safetensors(&cfg, &buf, prec, true, true).unwrap();
+            drop(buf);
+            eprintln!("loaded in {:.1} s ({prec:?})", t0.elapsed().as_secs_f64());
+            m.tokenizer = Some(Tokenizer::from_json(&std::fs::read_to_string(&args[4]).unwrap()).unwrap());
+            let pix = read_f32(&args[5]);
+            let b: usize = args[6].parse().unwrap();
+            let texts: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&args[7]).unwrap()).unwrap();
+            let out = &args[8];
+            let tk = m.tokenizer.as_ref().unwrap();
+            let ids: Vec<Vec<u32>> = texts.iter().map(|s| tk.encode_padded(s, m.cfg.max_pos)).collect();
+            std::fs::write(format!("{out}_ids.json"), serde_json::to_string(&ids).unwrap()).unwrap();
+            let t0 = std::time::Instant::now();
+            let img = m.embed_images(&pix, b, &mut |_| {}).unwrap();
+            eprintln!("{b} images in {:.2} s", t0.elapsed().as_secs_f64());
+            let t0 = std::time::Instant::now();
+            let txt = m.embed_texts(&texts).unwrap();
+            eprintln!("{} texts in {:.2} s", texts.len(), t0.elapsed().as_secs_f64());
+            write_f32(&format!("{out}_img.f32"), &img);
+            write_f32(&format!("{out}_txt.f32"), &txt);
+            eprintln!("logit scale {} bias {}", m.logit_scale, m.logit_bias);
+        }
+        "siglipgpu" => {
+            // siglipgpu <config.json> <model.safetensors> <pix.f32> <n_images> [batch]: WebGPU vs CPU image embeddings
+            use fxcore::fm::siglip::{Precision, Siglip};
+            let cfg = std::fs::read_to_string(&args[2]).unwrap();
+            let buf = std::fs::read(&args[3]).unwrap();
+            let m = Siglip::from_safetensors(&cfg, &buf, Precision::F16, true, false).unwrap();
+            drop(buf);
+            let pix = read_f32(&args[4]);
+            let b: usize = args[5].parse().unwrap();
+            let batch: usize = args.get(6).map(|s| s.parse().unwrap()).unwrap_or(4);
+            let v = m.vision.as_ref().unwrap();
+            let t0 = std::time::Instant::now();
+            let cpu = m.embed_images(&pix, b, &mut |_| {}).unwrap();
+            eprintln!("CPU (f16 weights): {b} images in {:.2} s", t0.elapsed().as_secs_f64());
+            let ctx = pollster::block_on(fxgpu::GpuContext::new()).unwrap();
+            eprintln!("adapter {} ({})", ctx.info.adapter, ctx.info.backend);
+            let t0 = std::time::Instant::now();
+            let g = fxgpu::vit::VitGpu::new(&ctx, v, &m.cfg, batch).unwrap();
+            eprintln!("upload {:.0} MB in {:.2} s, batch {}", g.weight_bytes as f64 / 1e6, t0.elapsed().as_secs_f64(), g.batch);
+            let t0 = std::time::Instant::now();
+            let gpu = pollster::block_on(g.embed(&ctx, v, &pix, b, &mut |_, _| {})).unwrap();
+            eprintln!("GPU: {b} images in {:.2} s", t0.elapsed().as_secs_f64());
+            let d = m.cfg.vision.hidden;
+            let mut worst = 1.0f32;
+            let mut maxabs = 0.0f32;
+            for i in 0..b {
+                let c: f32 = (0..d).map(|j| cpu[i * d + j] * gpu[i * d + j]).sum();
+                worst = worst.min(c);
+                for j in 0..d {
+                    maxabs = maxabs.max((cpu[i * d + j] - gpu[i * d + j]).abs());
+                }
+            }
+            println!("{{\"cos_min\": {worst}, \"maxabs\": {maxabs}}}");
         }
         "sleepfm" => {
             // sleepfm <stager.safetensors> <psg.edf> <out_prefix> [assign.json] [hypnogram.txt]

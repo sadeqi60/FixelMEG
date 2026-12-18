@@ -1,6 +1,6 @@
 // fixelMEG engine worker: owns the WebAssembly engine, its rayon thread pool
 // and the WebGPU device. The UI talks to it through js/rpc.js.
-import init, { initThreadPool, Engine, segment_gpu, hmm_fit_gpu, threads } from '../pkg/fxwasm.js';
+import init, { initThreadPool, Engine, segment_gpu, hmm_fit_gpu, msl_embed_gpu, threads } from '../pkg/fxwasm.js';
 
 let eng = null;
 const ready = (async () => {
@@ -71,8 +71,8 @@ async function restoreLabels(gz, model) {
 // Hugging Face Hub (HTTP Range requests on the checkpoint's safetensors file),
 // repack them as a small safetensors buffer, keep it in Cache Storage and
 // install it in the engine. Nothing is redistributed by fixelMEG.
-async function fetchBytes(url, a, b, onBytes) {
-  const r = await fetch(url, { headers: { Range: `bytes=${a}-${b}` } });
+async function fetchBytes(url, a, b, onBytes, headers = {}) {
+  const r = await fetch(url, { headers: { ...headers, Range: `bytes=${a}-${b}` } });
   if (r.status !== 206 && r.status !== 200) throw new Error(`download failed (${r.status}) for ${url}`);
   const total = b - a + 1;
   const out = new Uint8Array(total);
@@ -234,6 +234,123 @@ async function boLoad(spec, progress) {
   return JSON.stringify(r);
 }
 
+// MedSigLIP (google/medsiglip-448, Health AI Developer Foundations terms).
+// The Hub repo is gated: the user's own Hugging Face token (sent only to
+// huggingface.co) or a local download of the files. Only the needed towers
+// are read (HTTP Range or File.slice), streamed tensor by tensor into the
+// engine (stored as f16) and, for the Hub, kept per tensor in Cache Storage.
+const MSL_REPO = 'google/medsiglip-448';
+async function mslLoad(spec, files, progress) {
+  const o = JSON.parse(spec);
+  const prefixes = ['vision_model.', 'logit_scale', 'logit_bias'].concat(o.text ? ['text_model.'] : []);
+  let readRange, cfgText, tokText = '', srcId, cache = null;
+  if (files && files.length) {
+    const by = n => files.find(f => f.name === n);
+    const st = by('model.safetensors'), cf = by('config.json'), tk = by('tokenizer.json');
+    if (!st || !cf) throw new Error('choose model.safetensors and config.json (and tokenizer.json for text) from your MedSigLIP download');
+    if (o.text && !tk) throw new Error('the text encoder needs tokenizer.json too');
+    cfgText = await cf.text(); if (tk) tokText = await tk.text();
+    readRange = async (a, b, onBytes) => { const u = new Uint8Array(await st.slice(a, b + 1).arrayBuffer()); onBytes && onBytes(u.length); return u; };
+    srcId = 'local';
+  } else {
+    const rev = o.revision || 'main';
+    const base = `https://huggingface.co/${o.repo || MSL_REPO}/resolve/${rev}`;
+    const headers = o.token ? { Authorization: `Bearer ${o.token}` } : {};
+    const denied = (r) => new Error(r.status === 401 || r.status === 403
+      ? `Hugging Face refused access (${r.status}): accept the Health AI Developer Foundations terms on huggingface.co/${o.repo || MSL_REPO} and use a token with read access`
+      : `download failed (${r.status})`);
+    cache = (self.caches && await caches.open('fixelmeg-models-v1').catch(() => null)) || null;
+    const getText = async (name) => {
+      const key = `${base}/${name}`;
+      if (cache) { const h = await cache.match(key); if (h) return h.text(); }
+      const r = await fetch(key, { headers });
+      if (!r.ok) throw denied(r);
+      const t = await r.text();
+      if (cache) { try { await cache.put(key, new Response(t)); } catch (e) { } }
+      return t;
+    };
+    progress('reading the model configuration', 0);
+    cfgText = await getText('config.json');
+    if (o.text) tokText = await getText('tokenizer.json');
+    const url = `${base}/model.safetensors`;
+    readRange = async (a, b, onBytes) => {
+      try { return await fetchBytes(url, a, b, onBytes, headers); }
+      catch (e) { if (/\((401|403)\)/.test(String(e))) throw denied({ status: +String(e).match(/\((\d+)\)/)[1] }); throw e; }
+    };
+    srcId = `${base}/model.safetensors`;
+  }
+  const tkey = (name) => `${srcId}#tensor=${encodeURIComponent(name)}`;
+  // header (cached for the Hub)
+  let hdr = null;
+  if (cache) { const h = await cache.match(`${srcId}#header`); if (h) hdr = await h.json(); }
+  if (!hdr) {
+    const h8 = await readRange(0, 7);
+    const n = Number(new DataView(h8.buffer, h8.byteOffset, 8).getBigUint64(0, true));
+    hdr = JSON.parse(new TextDecoder().decode(await readRange(8, 8 + n - 1)));
+    hdr.__base = 8 + n;
+    if (cache) { try { await cache.put(`${srcId}#header`, new Response(JSON.stringify(hdr))); } catch (e) { } }
+  }
+  const base0 = hdr.__base;
+  const names = Object.keys(hdr).filter(k => !k.startsWith('__') && prefixes.some(p => k.startsWith(p)))
+    .sort((a, b) => hdr[a].data_offsets[0] - hdr[b].data_offsets[0]);
+  if (!names.length) throw new Error('no MedSigLIP tensors in this checkpoint');
+  eng.msl_begin(cfgText, o.text ? tokText : '');
+  const total = names.reduce((a, k) => a + hdr[k].data_offsets[1] - hdr[k].data_offsets[0], 0);
+  let got = 0, fromCache = 0;
+  const tick = (k) => { got += k; progress(`MedSigLIP weights ${(got / 1e9).toFixed(2)} / ${(total / 1e9).toFixed(2)} GB${fromCache ? ' (cached)' : ''}`, got / total); };
+  // spans of neighbouring tensors, at most 64 MB each
+  let i = 0;
+  while (i < names.length) {
+    const k0 = names[i];
+    if (cache) {
+      const h = await cache.match(tkey(k0));
+      if (h) {
+        const b = new Uint8Array(await h.arrayBuffer());
+        eng.msl_put(k0, hdr[k0].dtype, JSON.stringify(hdr[k0].shape), b);
+        fromCache += b.length; tick(b.length); i++; continue;
+      }
+    }
+    let j = i + 1;
+    const s0 = hdr[k0].data_offsets[0];
+    while (j < names.length && hdr[names[j]].data_offsets[1] - s0 < (64 << 20) && hdr[names[j]].data_offsets[0] - hdr[names[j - 1]].data_offsets[1] < (1 << 20)) j++;
+    const s1 = hdr[names[j - 1]].data_offsets[1];
+    const buf = await readRange(base0 + s0, base0 + s1 - 1, tick);
+    for (let q = i; q < j; q++) {
+      const k = names[q], [a, b] = hdr[k].data_offsets;
+      const t = buf.subarray(a - s0, b - s0);
+      eng.msl_put(k, hdr[k].dtype, JSON.stringify(hdr[k].shape), t);
+      if (cache) { try { await cache.put(tkey(k), new Response(t.slice())); } catch (e) { cache = null; } }
+    }
+    i = j;
+  }
+  progress('building MedSigLIP', 1);
+  const r = JSON.parse(eng.msl_finish());
+  r.bytes = total; r.cached = fromCache >= total; r.source = files && files.length ? 'local files' : (o.repo || MSL_REPO);
+  return JSON.stringify(r);
+}
+
+// Render the T1 slices, embed them (WebGPU, else CPU threads) and analyse.
+async function mslRun(req, device, progress) {
+  const t0 = performance.now();
+  const pix = eng.msl_slices(req);
+  const n = eng.msl_n_images();
+  let dev = 'cpu';
+  if (device !== 'cpu' && navigator.gpu) {
+    try {
+      const emb = await msl_embed_gpu(pix, n, progress);
+      eng.msl_set_embeddings(emb);
+      dev = 'webgpu';
+    } catch (e) {
+      progress('WebGPU unavailable (' + e + '), using CPU threads', -2);
+    }
+  }
+  if (dev === 'cpu') eng.msl_embed_cpu(pix, progress);
+  const tEmb = performance.now() - t0;
+  const r = JSON.parse(eng.msl_analyze(req));
+  r.device = dev; r.n_images = n; r.embed_ms = tEmb; r.ms = performance.now() - t0;
+  return JSON.stringify(r);
+}
+
 onmessage = async (e) => {
   const { id, method, args } = e.data;
   await ready;
@@ -244,6 +361,8 @@ onmessage = async (e) => {
     if (method === 'segment') result = await segment(args[0], args[1], progress);
     else if (method === 'hmm_fit') result = await hmmFit(args[0], args[1], progress);
     else if (method === 'fm_load') result = await fmLoad(args[0], progress);
+    else if (method === 'msl_load') result = await mslLoad(args[0], args[1], progress);
+    else if (method === 'msl_run') result = await mslRun(args[0], args[1], progress);
     else if (method === 'fslr_load') result = await fslrLoad(progress);
     else if (method === 'fm_embed') result = eng.fm_embed(args[0], progress);
     else if (method === 'bo_load') result = await boLoad(args[0], progress);

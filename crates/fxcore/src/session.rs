@@ -121,6 +121,8 @@ pub struct Session {
     /// SleepFM model and cached modality embeddings
     pub sleepfm: crate::session_sleepfm::SleepFmState,
     pub icalabel: crate::session_icalabel::IcaLabelState,
+    /// MedSigLIP slices of the T1, their embeddings and last analysis
+    pub msl: crate::session_medsiglip::MslState,
     /// event ids of each epochs condition (name, ids), as last epoched
     pub epoch_conds: Vec<(String, Vec<i64>)>,
     /// the current inverse operator was built with the fMRI prior

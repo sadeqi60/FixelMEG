@@ -451,7 +451,10 @@ body.drawer-open .drawer-inner, body.drawer-pinned .drawer-inner { opacity: 1; t
 #view-data .dash { grid-template: "in in in" auto "chk chk chk" auto "raw raw raw" 540px "psd psd sens" 440px "ev ev ev" 300px / 1fr 1fr 1fr; }
 #view-pre .dash { grid-template: "ts ts ts" 480px "icag icag icag" 400px "lab lab lab" 320px "psd psd hist" 420px / 1fr 1fr 1fr; }
 #view-evoked .dash { grid-template: "pl pl pl" auto "bf bf topo" 500px "ts ts ts" 270px "gfp gfp cond" 400px / 1fr 1fr 1fr; }
-#view-mri .dash { grid-template: "sl sl sl lab" 640px "a3 a3 gg gg" 560px "dp dp at at" 500px "fs fs fst fst" 560px / 1fr 1fr 1fr 1fr; }
+#view-mri .dash { grid-template: "sl sl sl lab" 640px "a3 a3 gg gg" 560px "dp dp at at" 500px "ms ms ms mst" 620px "fs fs fst fst" 560px / 1fr 1fr 1fr 1fr; }
+#msl-table tr.flag td:first-child { box-shadow: inset 3px 0 0 var(--bad, #e03131); }
+#msl-table tr.sel td { background: var(--hl, rgba(80,140,255,.15)); }
+#msl-table tr[data-msl] { cursor: pointer; }
 #view-coreg .dash { grid-template: "c3 tab" 640px / 2.2fr 1fr; }
 #view-source .dash { grid-template: "pl pl pl pl" auto "s3 s3 gs gs" 580px "tc tc roi roi" 420px "rp rp sp sp" 440px "bm bm gb gb" 560px "sps sps sps sps" 380px / 1fr 1fr 1fr 1fr; }
 #view-conn .dash { grid-template: "mx mx ch ch" 560px "pl pl pl pl" auto "c3 c3 gg gg" 560px "dyn dyn st st" 400px "tab tab tab tab" 440px / 1fr 1fr 1fr 1fr; }

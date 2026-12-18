@@ -107,6 +107,8 @@ function withVp(hit, fig) {
 // ================================================================ MRI
 // Brainchop-style viewer: 3 slice views + 3D head, interactive colours / slices.
 let viewer = null;
+/** Move the MRI viewer crosshair to a conformed voxel (i, j, k). */
+export function gotoVoxel(v) { if (viewer) viewer.pick(v); }
 const fSlices = new Figure($('f-slices'), {
   id: 'slices', section: 'mri', title: 'MRI viewer', subtitle: 'click/drag: navigate · wheel: slice · Ctrl+wheel: zoom · right-drag: window · Alt-drag: pan · double-click: enlarge', zoom: null, height: 560,
   empty: 'Load a T1 MRI (NIfTI, MGZ or DICOM) in the Data step.',
@@ -228,6 +230,7 @@ export async function onMriLoaded(r, label) {
   viewer.setOverlay(null);
   $('mv-lo').value = viewer.win[0]; $('mv-hi').value = viewer.win[1];
   S.anatReady = false; S.atlasCache = {}; S.ggseg = {}; S.surf = {}; S.srcMeshes = null; S.stc = null; S.conn = null;
+  window.dispatchEvent(new Event('fx-mri-loaded'));
   // head surface is not available before the anatomy: show the slice planes only
   viewer.setSurfaces({});
   fSlices.redraw();
