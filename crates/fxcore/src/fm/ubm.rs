@@ -41,6 +41,7 @@ pub const HEAD_TO_MNI: [[f64; 4]; 4] = [
 pub enum Device {
     Meg,
     Eeg,
+    Fmri,
 }
 
 impl Device {
@@ -48,13 +49,15 @@ impl Device {
         match self {
             Device::Meg => "meg",
             Device::Eeg => "eeg",
+            Device::Fmri => "fmri",
         }
     }
     pub fn parse(s: &str) -> Result<Device, String> {
         match s {
             "meg" => Ok(Device::Meg),
             "eeg" => Ok(Device::Eeg),
-            d => Err(format!("UBM: unsupported device {d} (meg or eeg)")),
+            "fmri" => Ok(Device::Fmri),
+            d => Err(format!("UBM: unsupported device {d} (meg, eeg or fmri)")),
         }
     }
 }
@@ -322,8 +325,18 @@ pub struct Ubm {
     pub dim: usize,
     pub heads: usize,
     pub patch: usize,
+    /// sampling rate of the device's input (200 Hz, fMRI 1 Hz)
+    pub sfreq: f64,
     convs: Vec<ConvBlock>,
-    proj: Linear,
+    proj: Option<Linear>,
+    /// fMRI: one low-rank projection per surface patch (PatchLayers,
+    /// shared second stage): w (patches x in x rank), b (patches x rank), up
+    patch_w: Vec<f32>,
+    patch_b: Vec<f32>,
+    patch_in: usize,
+    patch_rank: usize,
+    pub n_patch: usize,
+    up: Option<Linear>,
     pos_freqs: Vec<f32>,
     pos_scale: f32,
     unknown: Vec<f32>,
@@ -351,7 +364,7 @@ pub struct UbmOut {
 
 impl Ubm {
     /// Build from the release `config.json` and the device's tensors.
-    pub fn new(config: &Value, ws: &Weights, dev: Device) -> Result<Ubm, String> {
+    pub fn new(config: &Value, ws: &mut Weights, dev: Device) -> Result<Ubm, String> {
         let bm = &config["brain_model_config"];
         let dim = bm["encoder_dim"].as_u64().ok_or("UBM config: encoder_dim")? as usize;
         let heads = bm["encoder"]["heads"].as_u64().ok_or("UBM config: encoder.heads")? as usize;
@@ -365,14 +378,36 @@ impl Ubm {
         let tpe = &tk["patchifiers"]["time"]["pos_embed"];
         let spe = &tk["patchifiers"]["space"]["pos_embed"];
         let ip = &tk["input_proj"];
-        if ip["name"].as_str() != Some("ConvStackPatchCnn") {
-            return Err("UBM config: unsupported input projection".into());
-        }
+        let p = format!("tokenizers.{}", dev.name());
+        let sfreq = if dev == Device::Fmri { tk["extractor"]["frequency"].as_f64().unwrap_or(1.0) } else { SFREQ };
+        let (mut patch_w, mut patch_b, mut patch_in, mut patch_rank, mut n_patch, mut up) = (vec![], vec![], 0, 0, 0, None);
+        let mut proj = None;
         let arr = |v: &Value| -> Vec<usize> { v.as_array().map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0) as usize).collect()).unwrap_or_default() };
         let (chs, strides, pads) = (arr(&ip["channels"]), arr(&ip["strides"]), arr(&ip["paddings"]));
         let groups = ip["groups"].as_u64().unwrap_or(8) as usize;
-        let p = format!("tokenizers.{}", dev.name());
+        match ip["name"].as_str() {
+            Some("ConvStackPatchCnn") if dev != Device::Fmri => {
+                proj = Some(Linear::from(ws, &format!("{p}.input_proj.module.proj"), true)?);
+            }
+            Some("PatchLayers") if dev == Device::Fmri => {
+                if ip["shared_stage"].as_str() != Some("second") || ip["n_subjects"].as_u64().is_some() {
+                    return Err("UBM config: unsupported fMRI projection".into());
+                }
+                let key = format!("{p}.input_proj.module.weight");
+                let w = ws.t.get_mut(&key).ok_or_else(|| format!("weights: missing tensor {key}"))?;
+                if w.shape.len() != 3 {
+                    return Err("UBM: fMRI projection weight is not 3-D".into());
+                }
+                (n_patch, patch_in, patch_rank) = (w.shape[0], w.shape[1], w.shape[2]);
+                // the largest tensor (175 MB): moved, not copied
+                patch_w = std::mem::take(&mut w.data);
+                patch_b = ws.vec(&format!("{p}.input_proj.module.bias"))?;
+                up = Some(Linear::from(ws, &format!("{p}.input_proj.module.up"), false)?);
+            }
+            _ => return Err("UBM config: unsupported input projection".into()),
+        }
         let mut convs = Vec::new();
+        let chs = if dev == Device::Fmri { vec![] } else { chs };
         for (i, &c) in chs.iter().enumerate() {
             let conv = Conv1d::from(ws, &format!("{p}.input_proj.module.layers.{}", 3 * i), strides[i], pads[i], true)?;
             let g = gcd(groups, c);
@@ -383,20 +418,19 @@ impl Ubm {
                 groups: g,
             });
         }
-        let proj = Linear::from(ws, &format!("{p}.input_proj.module.proj"), true)?;
         let (pos_freqs, unknown, sensor_proj) = match dev {
             Device::Meg => (
                 ws.vec(&format!("{p}.encoder_pos_embeds.space.positions.frequencies"))?,
                 ws.vec(&format!("{p}.encoder_pos_embeds.space.positions.unknown"))?,
                 Some(Linear::from(ws, &format!("{p}.encoder_pos_embeds.space.sensor_proj"), false)?),
             ),
-            Device::Eeg => (ws.vec(&format!("{p}.encoder_pos_embeds.space.frequencies"))?, ws.vec(&format!("{p}.encoder_pos_embeds.space.unknown"))?, None),
+            Device::Eeg | Device::Fmri => (ws.vec(&format!("{p}.encoder_pos_embeds.space.frequencies"))?, ws.vec(&format!("{p}.encoder_pos_embeds.space.unknown"))?, None),
         };
         let pos_scale = spe["coordinate_scale"].as_f64().unwrap_or(10.0) as f32;
         let omega = ws.vec(&format!("{p}.encoder_pos_embeds.time.omega"))?;
-        let token_hz = (SFREQ / patch as f64) as f32;
+        let token_hz = (sfreq / patch as f64) as f32;
         let token_offset = match tpe["token_time"].as_str().unwrap_or("start") {
-            "center" => ((patch - 1) as f64 / (2.0 * SFREQ)) as f32,
+            "center" => ((patch - 1) as f64 / (2.0 * sfreq)) as f32,
             _ => 0.0,
         } + tpe["start_seconds"].as_f64().unwrap_or(0.0) as f32;
         let mut blocks = Vec::new();
@@ -409,8 +443,15 @@ impl Ubm {
             dim,
             heads,
             patch,
+            sfreq,
             convs,
             proj,
+            patch_w,
+            patch_b,
+            patch_in,
+            patch_rank,
+            n_patch,
+            up,
             pos_freqs,
             pos_scale,
             unknown,
@@ -444,7 +485,7 @@ impl Ubm {
             cin = cb.conv.c_out;
         }
         let _ = cin;
-        self.proj.forward(&h, n)
+        self.proj.as_ref().expect("UBM: convolutional projection").forward(&h, n)
     }
 
     fn space_embedding(&self, f: &[f32]) -> Vec<f32> {
@@ -525,6 +566,81 @@ impl Ubm {
             tokens[c * n_t * d..(c + 1) * n_t * d].copy_from_slice(&out[i * n_t * d..(i + 1) * n_t * d]);
         }
         UbmOut { tokens, n_ch, n_t, registers: out[nk * n_t * d..].to_vec() }
+    }
+}
+
+impl Ubm {
+    /// Encode one fMRI window: `x` (grayordinates x samples at 1 Hz, cleaned),
+    /// cut into the surface patches of `idx` (n_patch x width, padded with
+    /// an index past the end, which reads zero) with their `centroids`
+    /// (metres). Subcortical patches (index >= `n_cortex`) that read only
+    /// zeros are left out, as the reference marks them missing. Tokens are
+    /// patch-major (patch x time token x dim); rows of left-out patches are zero.
+    pub fn encode_fmri(&self, x: &[f32], n_samp: usize, idx: &[u32], width: usize, centroids: &[[f32; 3]], n_cortex: usize) -> UbmOut {
+        let d = self.dim;
+        let np = self.n_patch;
+        let pt = self.patch;
+        let n_t = n_samp.div_ceil(pt);
+        let pin = self.patch_in;
+        let r = self.patch_rank;
+        assert_eq!(pin, width * pt, "UBM fMRI: patch width does not match the projection");
+        assert_eq!(idx.len(), np * width, "UBM fMRI: layout and model differ in patch count");
+        let n_gray = x.len() / n_samp;
+        // per patch: (n_t x rank) low-rank codes, and whether it reads anything
+        let codes: Vec<(Vec<f32>, bool)> = (0..np)
+            .into_par_iter()
+            .map(|p| {
+                let mut a = vec![0f32; n_t * pin];
+                for v in 0..width {
+                    let g = idx[p * width + v] as usize;
+                    if g >= n_gray {
+                        continue;
+                    }
+                    let row = &x[g * n_samp..(g + 1) * n_samp];
+                    for (s, &val) in row.iter().enumerate() {
+                        let (t, k) = (s / pt, s % pt);
+                        a[t * pin + v * pt + k] = val;
+                    }
+                }
+                let present = a.iter().any(|&v| v != 0.0);
+                let mut h = vec![0f32; n_t * r];
+                gemm_serial(&a, &self.patch_w[p * pin * r..(p + 1) * pin * r], &mut h, n_t, pin, r);
+                for t in 0..n_t {
+                    for j in 0..r {
+                        h[t * r + j] += self.patch_b[p * r + j];
+                    }
+                }
+                (h, present)
+            })
+            .collect();
+        let keep: Vec<usize> = (0..np).filter(|&p| p < n_cortex || codes[p].1).collect();
+        let nk = keep.len();
+        let mut hk = Vec::with_capacity(nk * n_t * r);
+        for &p in &keep {
+            hk.extend_from_slice(&codes[p].0);
+        }
+        let mut seq = self.up.as_ref().expect("UBM fMRI: up projection").forward(&hk, nk * n_t);
+        let temb: Vec<Vec<f32>> = (0..n_t).map(|t| self.time_embedding(t)).collect();
+        for (i, &p) in keep.iter().enumerate() {
+            let se = self.space_embedding(&centroids[p]);
+            for t in 0..n_t {
+                let row = &mut seq[(i * n_t + t) * d..(i * n_t + t + 1) * d];
+                for j in 0..d {
+                    row[j] += se[j] + temb[t][j] + self.modality[j];
+                }
+            }
+        }
+        seq.extend_from_slice(&self.registers);
+        let n = nk * n_t + self.n_reg;
+        for b in &self.blocks {
+            b.forward(&mut seq, n);
+        }
+        let out = rms_norm(&seq, &self.norm, d, 1e-5);
+        let mut tokens = vec![0f32; np * n_t * d];
+        for (i, &p) in keep.iter().enumerate() {
+            tokens[p * n_t * d..(p + 1) * n_t * d].copy_from_slice(&out[i * n_t * d..(i + 1) * n_t * d]);
+        }
+        UbmOut { tokens, n_ch: np, n_t, registers: out[nk * n_t * d..].to_vec() }
     }
 }
 

@@ -124,7 +124,6 @@ impl Session {
             self.fm.omni = Some(m);
             self.fm.omni_id = model_id.to_string();
             self.fm.active = "brainomni".into();
-            self.fm.res = None;
             o
         };
         Ok(out)
@@ -253,11 +252,13 @@ impl Session {
         let n_items = items.len();
         let dev = if types.iter().any(|&t| t != bo::SENSOR_EEG) { Device::Meg } else { Device::Eeg };
         let ch_names: Vec<String> = (0..nn).map(|i| format!("source {}", i + 1)).collect();
-        self.fm.res = Some(FmResult { kind: "brainomni".into(), mode: mode.into(), dev, win: win_s, items, conds: conds.clone(), n_ch: nn, n_t, dim: d, ch_names });
+        let res = FmResult { kind: "brainomni".into(), mode: mode.into(), dev, win: win_s, items, conds: conds.clone(), n_ch: nn, n_t, dim: d, ch_names };
         let ms = now_ms() - t0;
         let n_meg = types.iter().filter(|&&t| t != bo::SENSOR_EEG).count();
+        let n_dropped = pre.names.len() - ng;
+        self.fm_set_result(res);
         Ok(json!({"model": "brainomni", "mode": mode, "device": if n_meg > 0 && n_meg < ng { "meg+eeg" } else { dev.name() }, "n_windows": n_items, "window_s": win_s,
-            "n_channels": ng, "n_dropped": pre.names.len() - ng, "sources": nn, "tokens_per_window": nn * n_t, "dim": d, "conditions": conds, "ms": ms, "ms_per_window": ms / n_items as f64}))
+            "n_channels": ng, "n_dropped": n_dropped, "sources": nn, "tokens_per_window": nn * n_t, "dim": d, "conditions": conds, "ms": ms, "ms_per_window": ms / n_items as f64}))
     }
 
     /// Leave-out reconstruction of every channel with BrainTokenizer.

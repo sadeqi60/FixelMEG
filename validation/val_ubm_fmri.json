@@ -1,0 +1,22 @@
+{
+ "layout": {
+  "patches": 407,
+  "width": 839,
+  "index_mismatches": 0,
+  "centroid_max_abs_m": 0.0
+ },
+ "preprocessing": {
+  "tr_s": 0.8,
+  "samples_1hz": 96,
+  "max_abs_diff": 1.862645149230957e-09,
+  "max_abs": 5.086286544799805
+ },
+ "tokens": {
+  "valid_patches": 406,
+  "empty_structure": "CIFTI_STRUCTURE_AMYGDALA_LEFT",
+  "max_abs_diff": 2.6702880859375e-05,
+  "rel": 3.613667104218621e-06
+ },
+ "pooled_end_to_end_rel": 2.823302338583744e-06,
+ "pass": true
+}

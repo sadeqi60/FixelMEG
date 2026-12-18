@@ -1,4 +1,4 @@
-// Foundation models: Meta's Universal Brain Model (MEG and EEG encoders) run
+// Foundation models: Meta's Universal Brain Model (MEG, EEG and fMRI encoders) run
 // in Rust (fxcore fm/ubm.rs, validated against facebookresearch/universal-brain
 // in validation/val_ubm.py). Weights download on demand from the Hugging Face
 // Hub (only the tensors of one device, by HTTP Range requests) and stay in the
@@ -9,6 +9,8 @@ import { $, S, eng, toast, fmtMs, kv, esc, job, busy, markDone, record, table, c
 import * as P from './plots.js';
 import { Figure, bus } from './fig.js';
 import { cmaps, css } from './theme.js';
+import { fig3d } from './anat.js';
+import { meshFrom, convexity } from './brain3d.js';
 
 export const MODELS = {
   'ubm-xtiny': { repo: 'facebook/universal-brain-xtiny', label: 'Universal Brain Model · XTiny (1.6M)', license: 'CC BY-NC 4.0' },
@@ -26,14 +28,21 @@ export const MODELS = {
     pre: 'EEGPT pipeline: EEG channels matched to its 62 10-10 channels, average reference, notch 50/60 Hz, 256 Hz, unit mV; every 250 ms patch (125 ms step) is summarised by 4 summary tokens across channels.' },
   'biot': { kind: 'eeg', eeg: 'biot', repo: 'braindecode/biot-pretrained-six-datasets-18chs', file: 'model.safetensors', label: 'BIOT (3.4M)', license: 'BSD-3-Clause', win: 10, maxWin: 30,
     pre: 'BIOT pipeline: 18 bipolar channels (banana montage + C3-A2, C4-A1) built from matched electrodes, notch 50/60 Hz, 200 Hz, 0.1–75 Hz, each channel divided by its 95th percentile; tokens are 1 s spectra (0.5 s step).' },
+  // UBM fMRI encoder: CIFTI 91k grayordinates, 407 surface patches (fxcore fm/fslr.rs, session_fmrifm.rs, validation/val_ubm_fmri.py)
+  'ubm-fmri-xtiny': { kind: 'fmri', repo: 'facebook/universal-brain-xtiny', label: 'UBM fMRI · XTiny', license: 'CC BY-NC 4.0' },
+  'ubm-fmri-tiny': { kind: 'fmri', repo: 'facebook/universal-brain-tiny', label: 'UBM fMRI · Tiny', license: 'CC BY-NC 4.0' },
+  'ubm-fmri-small': { kind: 'fmri', repo: 'facebook/universal-brain-small', label: 'UBM fMRI · Small', license: 'CC BY-NC 4.0' },
+  'ubm-fmri-base': { kind: 'fmri', repo: 'facebook/universal-brain-base', label: 'UBM fMRI · Base', license: 'CC BY-NC 4.0' },
 };
-const TOKEN_NAMES = { ubm: 'Universal Brain Model tokens', brainomni: 'BrainOmni source tokens', labram: 'LaBraM tokens', cbramod: 'CBraMod tokens', eegpt: 'EEGPT summary tokens', biot: 'BIOT tokens' };
+const FMRI_PREFIXES = ['tokenizers.fmri.input_proj.', 'tokenizers.fmri.encoder_', 'encoder.', 'register_tokens'];
+const FMRI_PRE = 'UBM fMRI pipeline: BOLD on the CIFTI 91k grayordinates (a .dtseries.nii as is, or the step 11 series sampled at each grayordinate’s MNI position), linear detrend and z-score per grayordinate, 1 Hz; a window starting at t reads the BOLD from t + 5 s; tokens are 2 s of one HCP-MMP1.0 area or subcortical part (360 + 47 patches). Epochs come from the fMRI events.';
+const TOKEN_NAMES = { 'ubm-fmri': 'UBM fMRI area tokens', ubm: 'Universal Brain Model tokens', brainomni: 'BrainOmni source tokens', labram: 'LaBraM tokens', cbramod: 'CBraMod tokens', eegpt: 'EEGPT summary tokens', biot: 'BIOT tokens' };
 const UBM_PRE = 'The model’s own preprocessing is applied to the current data: notch at 50/60 Hz harmonics, 0.1–75 Hz, 200 Hz, per-channel robust scaling, ±20 clipping; tokens are 0.5 s of one channel. Epochs come from step 3.';
 const BO_PRE = 'BrainOmni pipeline: notch 50/60 Hz, 256 Hz, 0.1–96 Hz, per-window normalisation per sensor type; MEG and EEG channels are tokenized per 2 s and mapped onto 16 latent sources. Epochs come from step 3.';
 const TOKENIZER = { repo: 'OpenTSLab/BrainOmni', file: 'braintokenizer/BrainTokenizer.pt', config: 'braintokenizer/model_cfg.json', label: 'BrainOmni tokenizer (6.1M)' };
 const prefixes = (dev) => [`tokenizers.${dev}.`, 'encoder.', 'register_tokens'];
 
-const FM = { model: null, emb: null, res: null, rec: null, trace: null, tok: false, map: null, history: [] };
+const FM = { model: null, emb: null, res: null, rec: null, trace: null, tok: false, map: null, history: [], fslr: null, align: null, cifti: null };
 S.fm = FM;
 
 async function runBtn(id, fn) {
@@ -44,8 +53,9 @@ const progressTo = (el) => (msg, f) => { if (typeof f === 'number' && f >= 0) el
 
 // ----------------------------------------------------------------- model
 export async function loadModel(req) {
-  if (!S.info) throw new Error('load a MEG or EEG recording first');
   const m = MODELS[req.model]; if (!m) throw new Error('unknown model');
+  if (m.kind === 'fmri') return loadFmri(req, m);
+  if (!S.info) throw new Error('load a MEG or EEG recording first');
   if (m.kind === 'eeg') {
     const spec = { id: req.model, repo: m.repo, file: m.file, config: 'config.json', kind: m.eeg };
     const r = await job(m.label, () => eng.json('bo_load', [JSON.stringify(spec)], progressTo($('fm-model-out'))));
@@ -83,18 +93,48 @@ export async function loadModel(req) {
   redraw();
   return r;
 }
+async function loadFmri(req, m) {
+  const out = $('fm-model-out');
+  let lay = FM.fslr;
+  if (!lay) {
+    const r = await job('grayordinate layout (HCP template, HCP-MMP1.0, fs_LR 32k)', () => eng.json('fslr_load', [], progressTo(out)));
+    const mesh = [];
+    for (const h of [0, 1]) {
+      const [pos, tri, patch] = await Promise.all([eng.call('fslr_mesh_pos', [h]), eng.call('fslr_mesh_tri', [h]), eng.call('fslr_vertex_patch', [h])]);
+      mesh.push({ pos, tri, patch, conv: convexity(pos, tri) });
+    }
+    lay = FM.fslr = { ...r, mesh };
+  }
+  const spec = { id: req.model, repo: m.repo, revision: 'main', device: 'fmri', prefixes: FMRI_PREFIXES };
+  const r = await job(`${m.label}`, () => eng.json('fm_load', [JSON.stringify(spec)], progressTo(out)));
+  FM.model = { ...r, key: req.model, label: m.label, license: m.license, device: 'fmri' }; FM.emb = null;
+  record('fm_model', { req });
+  out.innerHTML = kv('model', esc(m.label)) + kv('reads', `fMRI on ${lay.patches} surface patches (${lay.areas} HCP-MMP1.0 areas + ${lay.subcortical} subcortical parts)`) +
+    kv('encoder', `${r.layers} layers × ${r.dim}, ${r.heads} heads, ${(r.params / 1e6).toFixed(1)}M parameters (with the per-area readout)`) +
+    kv('weights', `${(r.bytes / 1e6).toFixed(1)} MB${r.cached ? ' (browser cache)' : ' (downloaded from Hugging Face)'}`) + kv('layout files', `${(lay.bytes / 1e6).toFixed(1)} MB${lay.cached ? ' (browser cache)' : ' (HCP Pipelines, hcp-utils, TemplateFlow)'}`) +
+    kv('license', esc(m.license) + ' — non-commercial use') + kv('time', fmtMs(r.ms));
+  $('fm-win').value = 16; $('fm-win').max = 16; $('fm-step').value = 8; $('fm-dur').value = 16; $('fm-dur').step = 2;
+  syncSource();
+  redraw();
+  return r;
+}
+
 $('fm-load').onclick = () => runBtn('fm-load', async () => {
-  if (!MODELS[$('fm-model').value]?.kind && !$('fm-agree').checked) throw new Error('Tick the licence box first: the Universal Brain Model weights are licensed CC BY-NC 4.0 (non-commercial use).');
+  const kd = MODELS[$('fm-model').value]?.kind;
+  if ((!kd || kd === 'fmri') && !$('fm-agree').checked) throw new Error('Tick the licence box first: the Universal Brain Model weights are licensed CC BY-NC 4.0 (non-commercial use).');
   await loadModel({ model: $('fm-model').value, device: $('fm-dev').value });
 });
 
 function syncModel() {
   const m = MODELS[$('fm-model').value] || {}, kind = m.kind || 'ubm';
-  document.querySelectorAll('.fm-ubm').forEach(e => e.style.display = kind === 'ubm' ? '' : 'none');
+  document.querySelectorAll('.fm-ubm').forEach(e => e.style.display = kind === 'ubm' || kind === 'fmri' ? '' : 'none');
+  document.querySelectorAll('.fm-fmri').forEach(e => e.style.display = kind === 'fmri' ? '' : 'none');
+  document.querySelectorAll('.fm-meeg').forEach(e => e.style.display = kind === 'fmri' ? 'none' : '');
   document.querySelectorAll('.fm-bo').forEach(e => e.style.display = kind === 'brainomni' ? '' : 'none');
   document.querySelectorAll('.fm-eeg').forEach(e => e.style.display = kind === 'eeg' ? '' : 'none');
   $('fm-dev').disabled = kind !== 'ubm';
-  $('fm-pre-hint').textContent = kind === 'eeg' ? m.pre + ' Epochs come from step 3.' : kind === 'brainomni' ? BO_PRE : UBM_PRE;
+  if (kind === 'fmri') syncSource();
+  $('fm-pre-hint').textContent = kind === 'fmri' ? FMRI_PRE : kind === 'eeg' ? m.pre + ' Epochs come from step 3.' : kind === 'brainomni' ? BO_PRE : UBM_PRE;
 }
 $('fm-model').addEventListener('change', syncModel);
 syncModel();
@@ -105,11 +145,17 @@ export async function embed(req) {
   const r = await job('foundation-model embeddings', () => eng.json('fm_embed', [JSON.stringify(req)], progressTo($('fm-emb-out'))));
   FM.emb = r; FM.embReq = req; FM.res = null;
   record('fm_embed', { req });
+  if (r.device === 'fmri') {
+    $('fm-emb-out').innerHTML = kv('windows', `${r.n_windows} × ${r.window_s} s (${esc(r.mode)}; BOLD read ${r.bold_delay_s} s later)`) + kv('source', esc(r.source)) +
+      kv('grayordinates with signal', pct(r.coverage)) + kv('tokens per window', `${r.tokens_per_window} (${r.n_valid} patches × ${r.tokens_per_window / Math.max(1, r.n_valid)} time tokens)`) +
+      (r.conditions.length ? kv('conditions', r.conditions.map(esc).join(', ')) : '') + kv('time', `${fmtMs(r.ms)} (${fmtMs(r.ms_per_window)} per window)`);
+    return analyze(areq());
+  }
   $('fm-emb-out').innerHTML = kv('windows', `${r.n_windows} × ${r.window_s} s (${esc(r.mode)})`) + kv('tokens per window', r.model === 'eegpt' ? `${r.tokens_per_window} (4 summary tokens × ${r.tokens_per_window / 4} patches, from ${r.n_channels} channels)` : MODELS[FM.model?.key]?.kind === 'eeg' ? `${r.tokens_per_window} (${r.rows} channels × ${r.tokens_per_window / r.rows} patches${r.n_dropped ? `, ${r.n_dropped} bad left out` : ''})` : r.model === 'brainomni' ? `${r.tokens_per_window} (${r.sources} sources from ${r.n_channels} channels${r.n_dropped ? `, ${r.n_dropped} bad left out` : ''})` : `${r.tokens_per_window} (${r.n_channels} channels${r.n_dropped ? `, ${r.n_dropped} without position dropped` : ''})`) +
     (r.conditions.length ? kv('conditions', r.conditions.map(esc).join(', ')) : '') + kv('time', `${fmtMs(r.ms)} (${fmtMs(r.ms_per_window)} per window)`);
   return analyze(areq());
 }
-const ereq = () => ({ mode: $('fm-mode').value, win: +$('fm-win').value || 8, step: +$('fm-step').value || 4, duration: +$('fm-dur').value || 1, offset: +$('fm-off').value || 0 });
+const ereq = () => ({ mode: $('fm-mode').value, win: +$('fm-win').value || 8, step: +$('fm-step').value || 4, duration: +$('fm-dur').value || 1, offset: +$('fm-off').value || 0, source: $('fm-src').value, space: $('fm-space').value });
 $('fm-embed').onclick = () => runBtn('fm-embed', () => embed(ereq()));
 $('fm-mode').addEventListener('change', syncMode);
 function syncMode() { const ep = $('fm-mode').value === 'epochs'; document.querySelectorAll('.fm-cont').forEach(e => e.style.display = ep ? 'none' : ''); document.querySelectorAll('.fm-ep').forEach(e => e.style.display = ep ? '' : 'none'); }
@@ -129,7 +175,8 @@ export async function analyze(req) {
   if (r.decode) o.push(kv('decoding', `model ${pct(r.decode.model.acc)} vs signal ${pct(r.decode.signal.acc)} (chance ${pct(r.decode.chance)})`));
   if (r.rsa?.rho != null) o.push(kv('RSA model ↔ signal', `ρ = ${r.rsa.rho.toFixed(3)}`));
   if (r.outliers) o.push(kv('unusual segments', `${r.outliers.segments.length} (z > ${r.outliers.threshold})`));
-  if (r.channels) o.push(kv('channel geometry ↔ signal correlation', `ρ = ${r.channels.rho.toFixed(3)}, p = ${fmtP(r.channels.p)}`));
+  if (r.channels) o.push(kv(r.channels.fmri ? 'area geometry ↔ functional connectivity' : 'channel geometry ↔ signal correlation', `ρ = ${r.channels.rho.toFixed(3)}, p = ${fmtP(r.channels.p)}`));
+  if (r.areas) o.push(kv('best areas (decoding)', r.areas.top.slice(0, 5).map(a => `${esc(a.name)} ${pct(a.acc)}`).join(' · ') + ` · ${r.areas.n_above} of ${r.areas.n_tested} above the corrected threshold ${pct(r.areas.threshold)}`));
   o.push(kv('time', fmtMs(r.ms)));
   $('fm-an-out').innerHTML = o.join('');
   $('fm-bad').disabled = !(r.outliers?.segments?.length);
@@ -145,6 +192,61 @@ $('fm-bad').onclick = () => runBtn('fm-bad', async () => {
 });
 ['fm-map-kind', 'fm-color'].forEach(id => $(id).addEventListener('change', () => fMap.redraw()));
 document.querySelector('nav#steps button[data-view=fm]')?.addEventListener('click', () => redraw());
+
+// ------------------------------------------------------- fMRI inputs
+function syncSource() {
+  const src = $('fm-src').value;
+  document.querySelectorAll('.fm-cifti').forEach(e => e.style.display = src === 'cifti' ? '' : 'none');
+  document.querySelectorAll('.fm-vol').forEach(e => e.style.display = src === 'volume' ? '' : 'none');
+}
+$('fm-src').addEventListener('change', syncSource);
+export async function loadCifti(file, tr = 0) {
+  if (!FM.fslr) throw new Error('load a UBM fMRI model first (it fetches the grayordinate template)');
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const r = await job('CIFTI series', () => eng.json('fm_load_cifti', [buf, file.name, tr]));
+  FM.cifti = r;
+  $('fm-src').value = 'cifti'; syncSource();
+  $('fm-cifti-out').innerHTML = kv('series', `${esc(r.name)}: ${r.nt} × ${r.tr} s (${(r.duration / 60).toFixed(1)} min)`) + kv('grayordinates', `${r.grayordinates} of 91,282 with signal`);
+  return r;
+}
+export function parseEventsTsv(text) {
+  const lines = text.split(/\r?\n/).filter(l => l.trim());
+  const head = lines.shift().split('\t').map(x => x.trim());
+  const io = head.indexOf('onset'), idur = head.indexOf('duration'), it = head.indexOf('trial_type');
+  if (io < 0) throw new Error('events.tsv needs an onset column');
+  return lines.map(l => { const c = l.split('\t'); return { onset: +c[io], duration: idur >= 0 ? +c[idur] || 0 : 0, trial_type: it >= 0 ? c[it].trim() : 'task' }; }).filter(e => isFinite(e.onset));
+}
+export async function loadCiftiEvents(text) {
+  const ev = parseEventsTsv(text);
+  const r = await eng.json('fm_cifti_events', [JSON.stringify(ev)]);
+  $('fm-cifti-out').innerHTML += kv('events', `${r.n} (${r.conditions.map(esc).join(', ')})`);
+  return r;
+}
+$('fm-cifti').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) runBtn('fm-embed', () => loadCifti(f, +$('fm-cifti-tr').value || 0)); });
+$('fm-cifti-ev').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) runBtn('fm-embed', async () => loadCiftiEvents(await f.text())); });
+
+// ------------------------------------------- MEG/EEG ↔ fMRI alignment
+export async function align(req) {
+  const r = await job('MEG/EEG ↔ fMRI alignment', () => eng.json('fm_align', [JSON.stringify(req)]));
+  FM.align = r;
+  record('fm_align', { req });
+  const o = [kv('pair', `${esc(r.meg_model)} ${esc(r.meg_device.toUpperCase())} (${esc(r.meg_mode)}) ↔ UBM fMRI (${esc(r.fmri_mode)})`)];
+  if (r.fusion) {
+    const f = r.fusion, wb = Math.max(...f.whole);
+    o.push(kv('shared conditions', r.conditions.map(esc).join(', ') + ` (${f.n_pairs} condition pairs)`));
+    o.push(kv('whole-brain fusion', `peak ρ = ${wb.toFixed(2)}${f.time_resolved ? ` at ${f.times[f.whole.indexOf(wb)].toFixed(2)} s` : ''}`));
+    o.push(kv('best areas', f.top.slice(0, 5).map(a => `${esc(a.name)} ρ ${a.rho.toFixed(2)}${f.time_resolved ? ` (${a.time.toFixed(2)} s)` : ''}`).join(' · ')));
+    o.push(kv('significance', `${f.n_fwe} areas above the family-wise threshold ρ ${f.fwe_threshold.toFixed(2)} (${f.n_perm} condition relabelings${r.conditions.length < 6 ? '; with this few conditions only very consistent effects can pass' : ''})`));
+  }
+  if (r.shared) o.push(kv('shared UBM space', `${r.shared.matched} of ${r.shared.n} conditions closest to their own counterpart · CKA ${r.shared.cka.toFixed(2)}`));
+  if (r.temporal) o.push(kv('MEG/EEG → fMRI prediction', `mean r = ${r.temporal.mean_r.toFixed(3)} over ${r.temporal.components} components (time-shift null ${r.temporal.null_mean.toFixed(3)}, p = ${fmtP(r.temporal.p)}) · ${r.n_pairs} windows`));
+  o.push(kv('time', fmtMs(r.ms)));
+  $('fm-align-out').innerHTML = o.join('');
+  if ($('fm-area-val').value !== 'fusion' && r.fusion) $('fm-area-val').value = 'fusion';
+  redraw();
+  return r;
+}
+$('fm-align-run').onclick = () => runBtn('fm-align-run', () => align({ lag_s: +$('fm-lag').value || 0, seed: 0 }));
 
 // -------------------------------------------------------- reconstruction
 async function loadTokenizer() {
@@ -366,7 +468,7 @@ const fCh = new Figure($('f-fm-ch'), {
   render(ctx, w, h, f, pal) {
     const c = FM.res.channels, n = c.names.length;
     const colors = c.names.map(nm => /[23]$/.test(nm) && /^MEG/.test(nm) ? [79, 123, 255] : /^MEG/.test(nm) ? [250, 70, 22] : [43, 182, 115]);
-    return P.matrix(ctx, w, h, pal, { M: chMatrix(), n, labels: c.names, colors, view: f.view, cmap: 'ufdiv', caption: `${n} channels · ρ = ${c.rho.toFixed(3)} (Mantel p = ${fmtP(c.p)}) · ρ with sensor distance = ${c.rho_distance.toFixed(3)}` });
+    return P.matrix(ctx, w, h, pal, { M: chMatrix(), n, labels: c.names, colors, view: f.view, cmap: 'ufdiv', caption: `${n} ${c.fmri ? 'areas · upper: area-embedding similarity · lower: BOLD connectivity' : 'channels'} · ρ = ${c.rho.toFixed(3)} (Mantel p = ${fmtP(c.p)}) · ρ with ${c.fmri ? 'centroid' : 'sensor'} distance = ${c.rho_distance.toFixed(3)}` });
   },
   hover(px, py, f) {
     const L = f.L, c = FM.res?.channels; if (!L || !c) return null;
@@ -455,6 +557,79 @@ const fTr = new Figure($('f-fm-rtr'), {
   csv() { const r = FM.trace; if (!r) return null; return csvRows(['t_s', 'signal_z', 'imputed', 'denoised'], r.signal.map((v, i) => [r.t0 + i / r.sfreq, v, r.imputed[i], r.denoised[i]])); },
 });
 
+// per-area values on the fs_LR mid-thickness surface
+function areaValues() {
+  const by = $('fm-area-val').value, r = FM.res, a = FM.align;
+  const fus = () => { const f = a.fusion, v = f.peak_rho.map((x, i) => x != null && f.p[i] < 0.05 ? x : null);
+    return { v, lo: 0, hi: Math.max(0.2, ...f.peak_rho.filter(x => x != null)), unit: 'peak fusion ρ', names: f.names, note: `areas with permutation p < 0.05 (uncorrected); ${f.n_fwe} above the family-wise threshold ρ ${f.fwe_threshold.toFixed(2)}`, raw: f.peak_rho }; };
+  if (by === 'fusion' && a?.fusion) return fus();
+  if (r?.areas) return { v: r.areas.acc, lo: r.areas.chance, hi: Math.max(r.areas.chance + 0.05, ...r.areas.acc.filter(x => x != null)), thr: r.areas.threshold, unit: 'decoding accuracy', names: r.areas.names, note: `${r.areas.n_above} of ${r.areas.n_tested} areas above the Bonferroni-corrected threshold ${pct(r.areas.threshold)}` };
+  if (a?.fusion) return fus();
+  return null;
+}
+const fAreas = fig3d($('f-fm-areas'), {
+  id: 'fm-areas', section: 'fm', title: 'Area map (UBM fMRI)', subtitle: 'per HCP-MMP1.0 area on the fs_LR mid-thickness surface', quad: true,
+  empty: 'Load a UBM fMRI model, embed epochs (decoding per area) or align with MEG/EEG (fusion).',
+  ready: () => !!(FM.fslr && areaValues()),
+  hover(px, py, fig) {
+    const av = areaValues(); if (!av || !FM.areaMeshes) return null;
+    const hit = fig.scene.pick(px, py, FM.areaMeshes); if (!hit) return null;
+    const h = FM.areaMeshes.indexOf(hit.object), p = FM.fslr.mesh[h].patch[hit.vertex];
+    if (p < 0) return { html: 'medial wall', text: '', anchor: { space: '3d', p: hit.point } };
+    const v = (av.raw || av.v)[p];
+    return { html: `<b>${esc(av.names[p])}</b><br>${esc(av.unit)} ${v == null ? '–' : v.toFixed(3)}`, text: av.names[p], anchor: { space: '3d', p: hit.point } };
+  },
+});
+function drawAreas() {
+  const sc = fAreas.scene, av = areaValues(); if (!sc || !av || !FM.fslr) return;
+  {
+    FM.areaMeshes = [];
+    for (const h of [0, 1]) {
+      const m = FM.fslr.mesh[h], n = m.patch.length, col = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) {
+        const g = 0.78 - 0.16 * m.conv[i], p = m.patch[i], v = p >= 0 ? av.v[p] : null, cut = av.thr ?? av.lo;
+        if (v == null || !isFinite(v) || v <= cut) { col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = p >= 0 ? g : g * 0.72; continue; }
+        const fr = Math.min(1, (v - cut) / ((av.hi - cut) || 1)), c = cmaps.ufheat(0.4 + 0.6 * fr), wt = 0.85 + 0.15 * fr;
+        for (let d = 0; d < 3; d++) col[i * 3 + d] = (1 - wt) * g + wt * c[d] / 255;
+      }
+      const mesh = meshFrom(m.pos, null, m.tri, { colors: col });
+      FM.areaMeshes.push(mesh);
+      sc.set(`fslr${h}`, mesh);
+    }
+    if (!FM.areaViewed) { sc.view('lat-l'); FM.areaViewed = true; }
+    const sub = fAreas.host.querySelector('.fig-title small');
+    if (sub) sub.textContent = `${av.unit}: ${av.note} · scale ${av.lo.toFixed(2)}–${av.hi.toFixed(2)}`;
+  }
+}
+fAreas.spec.csv = () => { const av = areaValues(); if (!av) return null; return csvRows(['area', av.unit], av.names.map((nm, i) => [nm, (av.raw || av.v)[i] ?? ''])); };
+$('fm-area-val').addEventListener('change', () => { drawAreas(); fAreas.redraw(); });
+
+const fFus = new Figure($('f-fm-fus'), {
+  id: 'fm-fusion', section: 'fm', title: 'MEG/EEG ↔ fMRI fusion', subtitle: 'Spearman ρ between condition RDMs: MEG/EEG tokens at each time × fMRI tokens of each area', zoom: 'xy',
+  empty: 'Embed epochs of MEG/EEG and of fMRI with ≥ 3 shared condition names, then run the alignment.',
+  ready: () => !!FM.align?.fusion,
+  render(ctx, w, h, f, pal) {
+    const fu = FM.align.fusion, top = fu.top.slice(0, 20);
+    const rows = [{ name: 'whole brain', v: fu.whole }, ...top.map(t => ({ name: t.name, v: fu.areas[t.patch] }))];
+    if (!fu.time_resolved) return P.bars(ctx, w, h, pal, { labels: rows.map(r => r.name), values: rows.map(r => Math.max(0, r.v[0])), xlabel: 'fusion ρ (whole window)', colors: rows.map((r, i) => i ? pal.acc2 : pal.acc) });
+    const ys = rows.map((_, i) => i), Z = fu.times.map((_, t) => rows.map(r => r.v[t]));
+    return P.heatmap(ctx, w, h, pal, { xs: fu.times, ys, Z, lo: -1, hi: 1, cmap: 'ufdiv', view: f.view, xlabel: 'MEG/EEG token time (s)', yfmt: (y) => rows[Math.round(y)]?.name ?? '', unit: 'Spearman ρ' });
+  },
+  csv() { const fu = FM.align?.fusion; if (!fu) return null; const rows = [['whole brain', ...fu.whole]]; fu.areas.forEach((v, p) => v && rows.push([fu.names[p], ...v])); return csvRows(['area', ...fu.times.map(t => `t_${t.toFixed(2)}s`)], rows); },
+});
+const fShared = new Figure($('f-fm-shared'), {
+  id: 'fm-shared', section: 'fm', title: 'Conditions in the shared UBM space', subtitle: 'cosine similarity of centred condition means, MEG/EEG vs fMRI', zoom: 'xy',
+  empty: 'Align UBM MEG/EEG epochs with UBM fMRI epochs (same condition names).',
+  ready: () => !!FM.align?.shared,
+  render(ctx, w, h, f, pal) {
+    const s2 = FM.align.shared, n = s2.n, c = FM.align.conditions, ix = c.map((_, k) => k);
+    const L = P.heatmap(ctx, w, h - 16 * P.K(pal), pal, { xs: ix, ys: ix, Z: ix.map(jj => ix.map(ii => s2.similarity[ii][jj])), signed: true, cmap: 'ufdiv', view: f.view, xlabel: 'fMRI condition', ylabel: 'MEG/EEG condition', xfmt: (v) => c[Math.round(v)] ?? '', yfmt: (v) => c[Math.round(v)] ?? '', unit: 'cosine' });
+    const sub = f.host.querySelector('.fig-title small'); if (sub) sub.textContent = `${s2.matched} of ${n} conditions closest to their own counterpart · linear CKA ${s2.cka.toFixed(2)}`;
+    return L;
+  },
+  csv() { const a = FM.align; if (!a?.shared) return null; const rows = []; a.conditions.forEach((c, i) => a.conditions.forEach((d, j) => rows.push([c, d, a.shared.similarity[i][j]]))); return csvRows(['meg_condition', 'fmri_condition', 'cosine'], rows); },
+});
+
 function renderTable() {
   const rows = [], m = FM.model, e = FM.emb, r = FM.res;
   if (m) rows.push(['model', esc(m.label)], ['device', esc(m.device.toUpperCase())], ['licence', m.license.startsWith('CC') ? `${esc(m.license)} (non-commercial)` : esc(m.license)]);
@@ -464,7 +639,12 @@ function renderTable() {
   if (r?.rsa?.rho != null) rows.push(['RSA model ↔ signal', `ρ = ${r.rsa.rho.toFixed(3)}`]);
   if (r?.outliers) rows.push(['unusual segments', r.outliers.segments.map(([a, b]) => `${a.toFixed(1)}–${b.toFixed(1)} s`).join(', ') || 'none']);
   if (r?.states) rows.push(['embedding states', r.states.occupancy.map((o, i) => `${i + 1}: ${pct(o)}`).join(' · ')]);
-  if (r?.channels) rows.push(['channel geometry ↔ signal', `ρ = ${r.channels.rho.toFixed(3)} (p = ${fmtP(r.channels.p)})`]);
+  if (r?.channels) rows.push([r.channels.fmri ? 'area geometry ↔ connectivity' : 'channel geometry ↔ signal', `ρ = ${r.channels.rho.toFixed(3)} (p = ${fmtP(r.channels.p)})`]);
+  if (r?.areas) rows.push(['best areas (decoding)', r.areas.top.slice(0, 5).map(a => `${esc(a.name)} ${pct(a.acc)}`).join(' · ')]);
+  const al = FM.align;
+  if (al?.fusion) rows.push(['MEG/EEG ↔ fMRI fusion', `whole brain ρ ${Math.max(...al.fusion.whole).toFixed(2)} · ${al.fusion.top.slice(0, 3).map(a => `${esc(a.name)} ${a.rho.toFixed(2)}`).join(' · ')} · ${al.fusion.n_fwe} areas pass FWE`]);
+  if (al?.shared) rows.push(['shared UBM space', `${al.shared.matched}/${al.shared.n} matched · CKA ${al.shared.cka.toFixed(2)}`]);
+  if (al?.temporal) rows.push(['MEG/EEG → fMRI prediction', `r = ${al.temporal.mean_r.toFixed(3)} (null ${al.temporal.null_mean.toFixed(3)}, p = ${fmtP(al.temporal.p)})`]);
   if (FM.history.length > 1) rows.push(['decoding by model', FM.history.map(h => `${esc(h.model)} ${pct(h.acc)}`).join(' · ')]);
   const q = FM.rec;
   if (q) rows.push(['reconstruction model', q.model === 'cbramod' ? 'CBraMod (masked patches)' : 'BrainOmni tokenizer'], ['reconstruction-flagged channels', q.flagged.map(esc).join(', ') || 'none'], ['reconstruction-flagged segments', q.segments.map(([a, b]) => `${a.toFixed(0)}–${b.toFixed(0)} s`).join(', ') || 'none'],
@@ -473,11 +653,14 @@ function renderTable() {
   $('fdn-note').textContent = m ? `${m.label} · ${m.device.toUpperCase()}` : '';
 }
 
-function redraw() { [fMap, fDec, fFew, fRsa, fOut, fSim, fCh, fRch, fRseg, fRmat, fTr].forEach(f => f.redraw()); renderTable(); }
-export const figs = { fMap, fDec, fFew, fRsa, fOut, fSim, fCh, fRch, fRseg, fRmat, fTr };
+function redraw() {
+  const t = fCh.host.querySelector('.fig-title span'); if (t) t.textContent = FM.res?.channels?.fmri ? 'Area geometry of the embeddings' : 'Sensor geometry of the embeddings';
+  drawAreas(); [fMap, fDec, fFew, fRsa, fOut, fSim, fCh, fRch, fRseg, fRmat, fTr, fAreas, fFus, fShared].forEach(f => f.redraw()); renderTable(); }
+export const figs = { fMap, fDec, fFew, fRsa, fOut, fSim, fCh, fRch, fRseg, fRmat, fTr, fAreas, fFus, fShared };
 export function results() {
   const m = FM.model, r = FM.res; if (!m && !FM.rec) return null;
   if (!m) return { recon: { flagged: FM.rec.flagged, segments: FM.rec.segments, median: FM.rec.median_score } };
   return { model: m.label, device: m.device, by_model: FM.history.length > 1 ? FM.history : undefined, decode: r?.decode && { model: r.decode.model.acc, signal: r.decode.signal.acc, chance: r.decode.chance }, rsa_rho: r?.rsa?.rho, segments: r?.outliers?.segments,
+    areas: r?.areas?.top?.slice(0, 10), align: FM.align && { fusion_whole: FM.align.fusion?.whole, fusion_top: FM.align.fusion?.top?.slice(0, 10), shared: FM.align.shared, temporal: FM.align.temporal && { r: FM.align.temporal.mean_r, p: FM.align.temporal.p } },
     recon: FM.rec && { model: FM.rec.model, flagged: FM.rec.flagged, segments: FM.rec.segments, median: FM.rec.median_score } };
 }

@@ -107,6 +107,30 @@ impl Engine {
         let r: fxcore::session_bo::BoTraceRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.eeg_trace(&r).map(js).map_err(jerr)
     }
+    // UBM fMRI: grayordinate layout, CIFTI input, cross-modal alignment
+    pub fn fslr_install(&mut self, template: &[u8], glasser: &[u8], label_l: &[u8], label_r: &[u8], mid_l: &[u8], mid_r: &[u8]) -> Result<String, JsValue> {
+        self.s.fslr_install(template, glasser, label_l, label_r, mid_l, mid_r).map(js).map_err(jerr)
+    }
+    pub fn fslr_mesh_pos(&self, h: usize) -> Result<Float32Array, JsValue> {
+        self.s.fslr_mesh_pos(h).map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fslr_mesh_tri(&self, h: usize) -> Result<Uint32Array, JsValue> {
+        self.s.fslr_mesh_tri(h).map(|v| Uint32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fslr_vertex_patch(&self, h: usize) -> Result<js_sys::Int32Array, JsValue> {
+        self.s.fslr_vertex_patch(h).map(|v| js_sys::Int32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn fm_load_cifti(&mut self, buf: &[u8], name: &str, tr: f64) -> Result<String, JsValue> {
+        self.s.fm_load_cifti(buf, name, tr).map(js).map_err(jerr)
+    }
+    pub fn fm_cifti_events(&mut self, json: &str) -> Result<String, JsValue> {
+        let v: Value = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fm_cifti_events(&v).map(js).map_err(jerr)
+    }
+    pub fn fm_align(&self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_fmrifm::AlignRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.fm_align(&r).map(js).map_err(jerr)
+    }
     pub fn fm_analyze(&mut self, json: &str) -> Result<String, JsValue> {
         let r: fxcore::session_fm::FmAnalyzeRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.fm_analyze(&r).map(js).map_err(jerr)

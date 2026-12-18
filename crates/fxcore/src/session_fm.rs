@@ -22,6 +22,7 @@ pub struct FmPre {
 }
 
 /// One embedded window.
+#[derive(Clone)]
 pub struct FmItem {
     /// start, seconds from the first sample
     pub t0: f64,
@@ -37,6 +38,7 @@ pub struct FmItem {
     pub sig: Option<Vec<f32>>,
 }
 
+#[derive(Clone)]
 pub struct FmResult {
     /// "ubm", "brainomni", or the EEG model ("labram", "cbramod", "eegpt", "biot")
     pub kind: String,
@@ -68,6 +70,15 @@ pub struct FmState {
     pub eeg: Option<crate::fm::eegfm::EegFm>,
     pub eeg_id: String,
     pub eeg_pre: Option<crate::session_eegfm::EegPre>,
+    /// UBM fMRI encoder, grayordinate layout and template, inputs
+    pub fmri_model: Option<Ubm>,
+    pub fmri_id: String,
+    pub fslr: Option<crate::fm::fslr::Layout>,
+    pub fslr_tpl: Option<crate::fm::fslr::Cifti>,
+    pub cifti: Option<crate::session_fmrifm::CiftiInput>,
+    pub fmri_pre: Option<crate::session_fmrifm::FmriFmPre>,
+    /// last embeddings of the other modality family (MEG/EEG vs fMRI)
+    pub other: Option<FmResult>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -86,6 +97,12 @@ pub struct FmEmbedRequest {
     /// window start relative to the event (s), epochs mode
     #[serde(default)]
     pub offset: f64,
+    /// fMRI: "cifti" or "volume" (default: CIFTI when loaded)
+    #[serde(default)]
+    pub source: String,
+    /// fMRI volume: "auto", "mni" (already in MNI space) or "subject"
+    #[serde(default)]
+    pub space: String,
 }
 fn d8() -> f64 {
     8.0
@@ -139,13 +156,19 @@ impl Session {
         let cfg: Value = serde_json::from_str(config).map_err(|e| format!("model config: {e}"))?;
         let pre = ubm::tensor_prefixes(dev);
         let pre: Vec<&str> = pre.iter().map(|s| s.as_str()).collect();
-        let ws = Weights::from_safetensors(weights, &pre)?;
-        let m = Ubm::new(&cfg, &ws, dev)?;
-        let out = json!({"model": model_id, "device": device, "dim": m.dim, "heads": m.heads, "layers": cfg["brain_model_config"]["encoder"]["depth"], "params": m.n_params, "ms": now_ms() - t0});
+        let mut ws = Weights::from_safetensors(weights, &pre)?;
+        let m = Ubm::new(&cfg, &mut ws, dev)?;
+        drop(ws);
+        let out = json!({"model": model_id, "device": device, "dim": m.dim, "heads": m.heads, "layers": cfg["brain_model_config"]["encoder"]["depth"], "params": m.n_params, "patches": m.n_patch, "ms": now_ms() - t0});
+        if dev == Device::Fmri {
+            self.fm.fmri_model = Some(m);
+            self.fm.fmri_id = model_id.to_string();
+            self.fm.active = "ubm-fmri".into();
+            return Ok(out);
+        }
         self.fm.model = Some(m);
         self.fm.model_id = format!("{model_id}:{device}");
         self.fm.active = "ubm".into();
-        self.fm.res = None;
         Ok(out)
     }
 
@@ -167,7 +190,7 @@ impl Session {
             return Ok(());
         }
         let info = self.info()?;
-        let picks: Vec<usize> = info.chs.iter().enumerate().filter(|(_, c)| match dev { Device::Meg => c.is_meg(), Device::Eeg => c.type_str() == "eeg" }).map(|(i, _)| i).collect();
+        let picks: Vec<usize> = info.chs.iter().enumerate().filter(|(_, c)| match dev { Device::Meg => c.is_meg(), Device::Eeg => c.type_str() == "eeg", Device::Fmri => false }).map(|(i, _)| i).collect();
         if picks.is_empty() {
             return Err(format!("no {} channels", dev.name()));
         }
@@ -197,6 +220,9 @@ impl Session {
         }
         if self.fm.active == "eegfm" {
             return self.eeg_embed(req, progress);
+        }
+        if self.fm.active == "ubm-fmri" {
+            return self.fmri_embed(req, progress);
         }
         let t0 = now_ms();
         let dev = self.fm.model.as_ref().ok_or("load a foundation model first")?.dev;
@@ -288,7 +314,7 @@ impl Session {
         let ch_names: Vec<String> = pre.picks.iter().map(|&c| info.chs[c].name.clone()).collect();
         let dropped = pre.feats.iter().filter(|f| f.is_none()).count();
         let n_items = items.len();
-        self.fm.res = Some(FmResult { kind: "ubm".into(), mode: mode.into(), dev, win: win_s, items, conds: conds.clone(), n_ch: nc, n_t, dim: d, ch_names });
+        self.fm_set_result(FmResult { kind: "ubm".into(), mode: mode.into(), dev, win: win_s, items, conds: conds.clone(), n_ch: nc, n_t, dim: d, ch_names });
         let ms = now_ms() - t0;
         Ok(json!({"mode": mode, "device": dev.name(), "n_windows": n_items, "window_s": win_s, "n_channels": nc, "n_dropped": dropped, "tokens_per_window": nc * n_t, "dim": d, "conditions": conds, "ms": ms, "ms_per_window": ms / n_items as f64}))
     }
@@ -298,6 +324,7 @@ impl Session {
         let t0 = now_ms();
         let r = self.fm.res.as_ref().ok_or("embed the recording first")?;
         let want = |k: &str| req.only.is_empty() || req.only.iter().any(|o| o == k);
+        let wantd: &dyn Fn(&str) -> bool = &want;
         let pooled: Vec<Vec<f64>> = rows64(&r.items.iter().map(|i| i.pooled.clone()).collect::<Vec<_>>());
         let times: Vec<f64> = r.items.iter().map(|i| i.t0).collect();
         let mut out = json!({"model": r.kind, "mode": r.mode, "device": r.dev.name(), "n": r.items.len(), "times": times, "window_s": r.win, "conditions": r.conds, "dim": r.dim});
@@ -394,6 +421,9 @@ impl Session {
             let rho_dist = an::spearman(&an::upper(&emb_rdm), &an::upper(&dist));
             let to32 = |m: &crate::linalg::Mat| -> Vec<Vec<f32>> { (0..m.rows).map(|i| (0..m.cols).map(|j| (1.0 - m.data[i * m.cols + j]) as f32).collect()).collect() };
             out["channels"] = json!({"names": r.ch_names, "emb_sim": to32(&emb_rdm), "sig_corr": to32(&sig_rdm), "rho": rho, "p": p, "rho_distance": rho_dist});
+        }
+        if r.dev == Device::Fmri {
+            self.fmri_fm_analyze(r, wantd, req.folds, req.seed, &mut out);
         }
         // ---- epochs: decoding, few-shot curve, condition RSA
         if r.mode == "epochs" && r.conds.len() >= 2 {
