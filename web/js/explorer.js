@@ -26,7 +26,7 @@ const EX = {
   colorBy: 'atlas', sensorBy: 'type', band: 2, explode: 0, glass: 0.16, grid: 6, bloom: true, motion: !reduced,
   sel: null, hov: null, playing: false,
   hemi: [], deep: [], sens: null, nodes: null, links: null, lattice: null, head: null,
-  pal: null, palTex: null, sensors: [], sites: [], psd: {}, raw: null,
+  pal: null, palTex: null, sensors: [], sites: [], psd: {}, raw: null, rpsd: {}, psdBand: 2, deepPsd: {},
 };
 S.explorer = EX;
 EX.pick = (px, py) => pickAt(px, py);
@@ -67,7 +67,7 @@ void main() {
   vec3 col = base * dif * (0.3 + 0.8 * emph) + uRim * fres * 0.45 + base * grid * (0.35 + 0.6 * emph) + base * vB * 0.45 + vec3(spec) * 0.3 + uRim * scan * 0.45;
   float a = uAlpha * (0.5 + 1.3 * emph) + fres * 0.3 + grid * 0.14 + vB * 0.16 + scan * 0.14 + spec * 0.2;
   if (isHov) { col += base * 0.55 + 0.08; a += 0.22; }
-  if (isSel) { float p = 0.78 + 0.22 * sin(uTime * 3.6); col = base * (0.55 + 0.7 * p) * dif + uRim * fres * 0.8 + vec3(spec) * 0.6 + 0.06; a = 0.94; }
+  if (isSel) { float p = 0.78 + 0.22 * sin(uTime * 3.6); col = min(base, vec3(0.75)) * (0.5 + 0.4 * p) * dif + uRim * fres * 0.5 + vec3(spec) * 0.3 + 0.04; a = 0.94; }
   else if (uFocus > 0.5) { col *= 0.42; a *= 0.55; }
   if (uBack > 0.5) a *= 0.45;
   gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
@@ -404,6 +404,64 @@ function nodePositions() {
 }
 
 // -------------------------------------------------------------- colours
+// ---------------------------------------------------------------- spectra
+/** Region-spectra request: the Source step's spectrum settings, for the explorer's atlas. */
+function specRequest(atlas, extra = {}) {
+  return { atlas, source: $('sp-src')?.value || 'auto', fmin: +($('sp-fmin')?.value || 1), fmax: +($('sp-fmax')?.value || 45), seg_len: +($('sp-seg')?.value || 2),
+    inverse: S.stc?.req?.method && S.stc.req.method !== 'lcmv' ? S.stc.req.method : 'dSPM', snr: 1, flip: true, tmin: 0, tmax: Math.min(S.info?.duration || 300, 300), ...extra };
+}
+/** Region spectra for the explorer's atlas: the Source step's if they match, else the explorer's own. */
+function regionSpec() { return S.spec?.req?.atlas === EX.atlas ? S.spec : EX.rpsd[EX.atlas] || null; }
+async function ensureRegionSpec() {
+  if (regionSpec() || !S.info || !S.trans || !EX.a) return regionSpec();
+  const req = specRequest(EX.atlas);
+  const r = await job('region spectra', () => eng.json('region_psd', [JSON.stringify(req)]));
+  const nf = r.nf;
+  r.rows = [...Array(r.n).keys()].map(l => Float64Array.from(r.psd.slice(l * nf, (l + 1) * nf)));
+  r.total = r.band_power.map(b => b.reduce((a, x) => a + x, 0)); r.req = req;
+  EX.rpsd[EX.atlas] = r; record('region_psd', req);
+  return r;
+}
+/** Sensor PSDs for every sensor type shown (reuses the Data step's PSD where it has them). */
+async function ensureSensorPsd() {
+  if (!S.info) return;
+  const kinds = [...new Set(EX.sites.flatMap(s => s.ch.map(c => c.kind)))];
+  for (const kind of kinds) {
+    const name = EX.sites.flatMap(s => s.ch).find(c => c.kind === kind)?.name;
+    if (!name || psdFor(name)) continue;
+    const fmax = Math.min(S.info.sfreq / 2 - 1, 120);
+    const r = await job('PSD ' + kind, () => eng.json('psd', [0.5, fmax, kind]));
+    const nf = r.nf, ys = [], names = [];
+    for (let c = 0; c < r.n_ch; c++) { ys.push(r.psd_db.slice(c * nf, (c + 1) * nf)); names.push(r.names?.[c] ?? `${kind}${c}`); }
+    EX.psd[kind] = { freqs: r.freqs, ys, names };
+  }
+}
+/** Select and fly to the strongest region (or sensor) for the current spectral colouring. */
+function jumpToPeak() {
+  const pv = EX.pv, band = EX.psdBand === 'peak' ? 2 : EX.psdBand;
+  if (EX.colorBy === 'spectra' && regionSpec()) {
+    const r = regionSpec(), vals = r.band_power.map((b, l) => (EX.psdBand === 'peak' && r.peak_alpha[l] == null) ? -1 : b[band] / (r.total[l] || 1));
+    let best = 0; vals.forEach((v, l) => { if (v > vals[best]) best = l; });
+    return select({ kind: 'roi', atlas: EX.atlas, p: best }, true);
+  }
+  if (EX.colorBy === 'activity' || EX.colorBy === 'peak') {
+    const P0 = S.srcParcels?.[EX.atlas]; if (!P0) return;
+    let best = 0; P0.peak.forEach((v, l) => { if (v > P0.peak[best]) best = l; });
+    bus.set('time', P0.lat[best], 'explorer'); return select({ kind: 'roi', atlas: EX.atlas, p: best }, true);
+  }
+  if (pv?.vals && pv.kind !== 'modules') { let best = 0; pv.vals.forEach((v, l) => { if (v > pv.vals[best]) best = l; }); return select({ kind: 'roi', atlas: EX.atlas, p: best }, true); }
+  // sensors by band power
+  let best = -1, bv = -Infinity;
+  EX.sites.forEach((s, i) => { const p = psdFor(s.ch[0].name); if (p && p.rel[band] > bv) { bv = p.rel[band]; best = i; } });
+  if (best >= 0) select({ kind: 'sensor', i: best }, true);
+}
+async function setPsdBand(b) {
+  EX.psdBand = b;
+  OV.bands?.querySelectorAll('[data-b]').forEach(x => x.classList.toggle('on', x.dataset.b === String(b)));
+  if (EX.colorBy !== 'spectra') return setColorBy('spectra');
+  recolor(); renderInfo();
+}
+
 /** Parcel colour + emphasis for the current colour mode, written to the palette texture. */
 function parcelValues() {
   const n = EX.np, out = { vals: null, kind: EX.colorBy, max: 1, signed: false, unit: '' };
@@ -416,6 +474,12 @@ function parcelValues() {
     const P0 = S.srcParcels?.[EX.atlas]; if (!P0) return out;
     let m = 0; for (const x of P0.peak) m = Math.max(m, x);
     return { vals: P0.peak, kind: 'peak', max: m || 1, signed: false, unit: S.stc.req.method };
+  }
+  if (EX.colorBy === 'spectra') {
+    const r = regionSpec(); if (!r) return out;
+    if (EX.psdBand === 'peak') return { vals: r.peak_alpha.map(x => x ?? NaN), kind: 'peakfreq', lo: 7, hi: 14, unit: 'alpha peak (Hz)' };
+    const v = r.band_power.map((b, l) => b[EX.psdBand] / (r.total[l] || 1)), ok = v.filter(Number.isFinite);
+    return { vals: v, kind: 'band', lo: Math.min(...ok), hi: Math.max(...ok), unit: `relative ${BANDS[EX.psdBand][0]} power`, pct: true };
   }
   if ((EX.colorBy === 'hubs' || EX.colorBy === 'modules') && S.conn?.req.atlas === EX.atlas) {
     if (EX.colorBy === 'modules') return { vals: S.conn.graph.communities, kind: 'modules' };
@@ -430,6 +494,11 @@ function recolor() {
   for (let l = 0; l < n; l++) {
     let c = a.colors[l] || [180, 180, 180], e = 0.5;
     if (pv.vals && pv.kind === 'modules') { c = MODULES[pv.vals[l] % MODULES.length]; e = 0.62; }
+    else if (pv.vals && pv.lo != null) {
+      const v = pv.vals[l];
+      if (!Number.isFinite(v)) { c = [120, 130, 160]; e = 0.06; }
+      else { const u = Math.max(0, Math.min(1, (v - pv.lo) / (pv.hi - pv.lo || 1))); c = pv.kind === 'peakfreq' ? cmaps.viridis(u) : cmaps.magma(0.25 + 0.75 * u); e = 0.15 + 0.85 * u * u; }
+    }
     else if (pv.vals) {
       const x = pv.vals[l] / pv.max, ax = Math.min(1, Math.abs(x));
       c = pv.signed ? cmaps.ufdiv(0.5 + 0.5 * Math.sign(x) * (0.25 + 0.75 * ax)) : cmaps.ufheat(0.3 + 0.68 * ax);
@@ -438,7 +507,7 @@ function recolor() {
       // atlas colours, slightly saturated so they read through the glass
       const m = (c[0] + c[1] + c[2]) / 3; c = c.map(x => Math.max(0, Math.min(255, m + (x - m) * 1.35)));
     }
-    const cl = lin(c), boost = pv.vals && pv.kind !== 'modules' ? 1 + 1.4 * e : 1.15;
+    const cl = lin(c), boost = pv.vals && pv.kind !== 'modules' ? 1 + (pv.lo != null ? 0.7 : 1.4) * e : 1.15;
     EX.pal[l * 4] = cl.r * boost; EX.pal[l * 4 + 1] = cl.g * boost; EX.pal[l * 4 + 2] = cl.b * boost; EX.pal[l * 4 + 3] = e;
   }
   EX.palTex.needsUpdate = true;
@@ -456,7 +525,14 @@ function psdFor(name) {
   const lin10 = Array.from(y, v => Math.pow(10, v / 10));
   let tot = 0; const bp = BANDS.map(() => 0);
   for (let k = 0; k < f.length; k++) { if (f[k] < 1 || f[k] > 45) continue; tot += lin10[k]; BANDS.forEach(([, lo, hi], b) => { if (f[k] >= lo && f[k] < hi) bp[b] += lin10[k]; }); }
-  return { freqs: f, db: y, rel: bp.map(x => x / (tot || 1)) };
+  // alpha peak: largest excess over the straight log-log line between 7 and 14 Hz
+  const ks = [...f.keys()].filter(k => f[k] >= 7 && f[k] <= 14);
+  let peak = null;
+  if (ks.length > 2) {
+    const k0 = ks[0], k1 = ks[ks.length - 1], lf0 = Math.log(f[k0]), lf1 = Math.log(f[k1]); let best = 0.05 * 10 / Math.LN10;
+    for (const k of ks) { const tr = y[k0] + (y[k1] - y[k0]) * (Math.log(f[k]) - lf0) / (lf1 - lf0), e = y[k] - tr; if (e > best) { best = e; peak = f[k]; } }
+  }
+  return { freqs: f, db: y, rel: bp.map(x => x / (tot || 1)), peak };
 }
 function fmFlags(name) {
   const r = S.fm?.rec; if (!r?.channels) return null;
@@ -465,13 +541,16 @@ function fmFlags(name) {
 function paintSensors() {
   if (!EX.sens) return;
   const col = new THREE.Color(), rel = [];
-  if (EX.sensorBy === 'band') EX.sites.forEach(s => { const p = psdFor(s.ch[0].name); rel.push(p ? p.rel[EX.band] : null); });
+  const mode = sensorMode(), band = EX.colorBy === 'spectra' && EX.psdBand !== 'peak' ? EX.psdBand : EX.band;
+  if (mode === 'band') EX.sites.forEach(s => { const p = psdFor(s.ch[0].name); rel.push(p ? p.rel[band] : null); });
+  if (mode === 'peak') EX.sites.forEach(s => { const p = psdFor(s.ch[0].name); rel.push(p?.peak ?? null); });
   const ok = rel.filter(x => x != null), lo = Math.min(...ok), hi = Math.max(...ok);
   EX.sites.forEach((s, i) => {
     const bad = s.ch.some(c => isBad(c.name)), fl = s.ch.some(c => fmFlags(c.name)?.flag);
     let c;
-    if (EX.sensorBy === 'flags') c = bad ? [1.0, 0.25, 0.3] : fl ? [1.0, 0.72, 0.1] : [0.2, 0.75, 0.9];
-    else if (EX.sensorBy === 'band') { const v = rel[i]; c = v == null ? [0.25, 0.3, 0.4] : cmaps.viridis((v - lo) / (hi - lo || 1)).map(x => x / 255); }
+    if (mode === 'peak') { const v = rel[i]; c = v == null ? [0.25, 0.3, 0.4] : cmaps.viridis((v - 7) / 7).map(x => x / 255); }
+    else if (mode === 'flags') c = bad ? [1.0, 0.25, 0.3] : fl ? [1.0, 0.72, 0.1] : [0.2, 0.75, 0.9];
+    else if (mode === 'band') { const v = rel[i]; c = v == null ? [0.25, 0.3, 0.4] : cmaps.viridis((v - lo) / (hi - lo || 1)).map(x => x / 255); }
     else c = bad ? [1.0, 0.25, 0.3] : TYPE_RGB[s.ch.find(x => x.kind === 'mag')?.kind || s.ch[0].kind] || [0.8, 0.8, 0.8];
     col.setRGB(c[0] * 0.85, c[1] * 0.85, c[2] * 0.85, THREE.SRGBColorSpace);
     for (const m of sensMeshes()) if (m.userData.local.has(i)) m.setColorAt(m.userData.local.get(i), col);
@@ -479,6 +558,8 @@ function paintSensors() {
   sensMeshes().forEach(m => m.instanceColor.needsUpdate = true);
   scene.dirty = true;
 }
+/** Sensor colouring: follows the spectral band when regions are coloured by spectra. */
+const sensorMode = () => EX.colorBy === 'spectra' ? (EX.psdBand === 'peak' ? 'peak' : 'band') : EX.sensorBy;
 const isBad = (name) => !!(S.info?.bads || []).includes(name);
 
 // ------------------------------------------------------- layers, explode
@@ -606,13 +687,16 @@ function buildOverlay() {
   bar.innerHTML = `
     <div class="ex-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="ex-find" list="ex-names" placeholder="find a region or sensor"><datalist id="ex-names"></datalist></div>
     <div class="ex-chips" id="ex-layers">${[['cortex', 'Cortex'], ['deep', 'Deep'], ['sensors', 'Sensors'], ['net', 'Network'], ['head', 'Scalp']].map(([k, l]) => `<button data-l="${k}" class="${EX.layers[k] ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="ex-chips seg" id="ex-color">${[['atlas', 'Atlas'], ['activity', 'Activity'], ['peak', 'Peak'], ['hubs', 'Hubs'], ['modules', 'Modules']].map(([k, l]) => `<button data-c="${k}" class="${EX.colorBy === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="ex-chips"><button id="ex-play" title="Play the source time course on the glass brain">▶ Play</button><button id="ex-spin" title="Rotate slowly">⟳ Orbit</button><button id="ex-reset" title="Reset the view">⌂</button></div>`;
+    <div class="ex-chips seg" id="ex-color">${[['atlas', 'Atlas'], ['activity', 'Activity'], ['peak', 'Peak'], ['spectra', 'Spectra'], ['hubs', 'Hubs'], ['modules', 'Modules']].map(([k, l]) => `<button data-c="${k}" class="${EX.colorBy === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="ex-chips ex-bandbar" id="ex-bands">${BANDS.map(([n, lo, hi], b) => `<button data-b="${b}" class="${b === EX.psdBand ? 'on' : ''}" title="${n} ${lo}–${hi} Hz">${'δθαβγ'[b]} ${n}</button>`).join('')}<button data-b="peak" title="Individual alpha peak frequency (7–14 Hz)">α peak Hz</button></div>
+    <div class="ex-chips"><button id="ex-jump" title="Select the region (or sensor) with the highest value in the current colouring">⤒ Jump to peak</button><button id="ex-play" title="Play the source time course on the glass brain">▶ Play</button><button id="ex-spin" title="Rotate slowly">⟳ Orbit</button><button id="ex-reset" title="Reset the view">⌂</button></div>`;
   const info = document.createElement('aside'); info.className = 'ex-info'; info.id = 'ex-info';
   const legend = document.createElement('div'); legend.className = 'ex-legend'; legend.id = 'ex-legend';
   const stamp = document.createElement('div'); stamp.className = 'ex-stamp'; stamp.id = 'ex-stamp';
   [bar, info, legend, stamp].forEach(el => { stop(el); body.appendChild(el); });
-  OV = { bar, info, legend, stamp };
+  OV = { bar, info, legend, stamp, bands: bar.querySelector('#ex-bands') };
+  OV.bands.querySelectorAll('[data-b]').forEach(b => b.onclick = () => setPsdBand(b.dataset.b === 'peak' ? 'peak' : +b.dataset.b));
+  bar.querySelector('#ex-jump').onclick = () => jumpToPeak();
   bar.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { EX.layers[b.dataset.l] = !EX.layers[b.dataset.l]; b.classList.toggle('on', EX.layers[b.dataset.l]); syncCtl(); applyLayers(); });
   bar.querySelectorAll('[data-c]').forEach(b => b.onclick = () => setColorBy(b.dataset.c));
   $('ex-play').onclick = () => togglePlay();
@@ -632,7 +716,7 @@ function refreshOverlay() {
   EX.sites.forEach(s => s.ch.forEach(c => names.push(c.name)));
   $('ex-names').innerHTML = names.map(n => `<option value="${esc(n)}">`).join('');
   OV.bar.querySelectorAll('[data-c]').forEach(b => {
-    const k = b.dataset.c, ok = k === 'atlas' || ((k === 'activity' || k === 'peak') && !!S.stc) || ((k === 'hubs' || k === 'modules') && S.conn?.req.atlas === EX.atlas);
+    const k = b.dataset.c, ok = k === 'atlas' || (k === 'spectra' && !!S.trans && !!S.info) || ((k === 'activity' || k === 'peak') && !!S.stc) || ((k === 'hubs' || k === 'modules') && S.conn?.req.atlas === EX.atlas);
     b.disabled = !ok; b.title = ok ? '' : (k === 'activity' || k === 'peak') ? 'Compute a source estimate (step 6)' : 'Compute connectivity with this atlas (step 7)';
   });
   $('ex-play').disabled = !S.stc;
@@ -655,7 +739,9 @@ function setColorBy(k) {
   EX.colorBy = k;
   OV.bar.querySelectorAll('[data-c]').forEach(b => b.classList.toggle('on', b.dataset.c === k));
   if ($('ex-colorby')) $('ex-colorby').value = k;
-  ensureParcels().then(() => { recolor(); renderInfo(); });
+  OV.bar.classList.toggle('spectra', k === 'spectra');
+  const prep = k === 'spectra' ? Promise.all([ensureRegionSpec(), ensureSensorPsd()]) : ensureParcels();
+  prep.catch(e => toast(String(e.message || e), true)).then(() => { recolor(); renderInfo(); });
 }
 async function ensureParcels() {
   if (!S.stc || !EX.a) return;
@@ -676,13 +762,17 @@ function drawLegend() {
   const pv = EX.pv, el = OV.legend; if (!el) return;
   let html = '';
   if (!pv?.vals) html = `<b>${esc(EX.a?.name || '')}</b> parcels`;
+  else if (pv.lo != null) {
+    const stops = [...Array(9).keys()].map(i => i / 8), cm = pv.kind === 'peakfreq' ? (u) => cmaps.viridis(u) : (u) => cmaps.magma(0.25 + 0.75 * u), f = (v) => pv.pct ? `${(100 * v).toFixed(0)}%` : v.toFixed(1);
+    html = `<b>Regions: ${esc(pv.unit)}</b><div class="ex-ramp" style="background:linear-gradient(90deg,${stops.map(u => `rgb(${cm(u).map(x => x | 0)})`).join(',')})"></div><div class="ex-ticks"><span>${f(pv.lo)}</span><span>${f(pv.hi)}</span></div>`;
+  }
   else if (pv.kind === 'modules') { const m = Math.max(...pv.vals) + 1; html = `<b>Network modules</b><div class="ex-mods">${[...Array(Math.min(m, MODULES.length)).keys()].map(i => `<span style="background:rgb(${MODULES[i]})">${i + 1}</span>`).join('')}</div>`; }
   else {
     const stops = [...Array(9).keys()].map(i => i / 8), cm = pv.signed ? (u) => cmaps.ufdiv(u) : (u) => cmaps.ufheat(0.3 + 0.68 * u);
     html = `<b>${pv.kind === 'hubs' ? 'Node strength' : pv.kind === 'peak' ? `Peak ${esc(pv.unit)}` : esc(pv.unit)}</b><div class="ex-ramp" style="background:linear-gradient(90deg,${stops.map(u => `rgb(${cm(u).map(x => x | 0)})`).join(',')})"></div><div class="ex-ticks"><span>${pv.signed ? P.fmt(-pv.max) : 0}</span><span>${P.fmt(pv.max)}</span></div>`;
   }
   if (EX.sens && EX.layers.sensors) {
-    const sb = EX.sensorBy === 'band' ? `sensors: relative ${BANDS[EX.band][0]} power (low → high)` : EX.sensorBy === 'flags' ? 'sensors: <i style="color:#ff4050">bad</i> · <i style="color:#ffb81a">model-flagged</i> · ok' : `sensors: ${[['mag', 'MEG', '#40d9ff'], ['eeg', 'EEG', '#4dff9e']].filter(([k]) => EX.sites.some(s => s.ch.some(c => c.kind === k || (k === 'mag' && c.kind === 'grad')))).map(([, l, c]) => `<i style="color:${c}">${l}</i>`).join(' · ')} · <i style="color:#ff4050">bad</i>`;
+    const sm = sensorMode(), sb = sm === 'peak' ? 'sensors: alpha peak frequency (7 → 14 Hz, viridis)' : sm === 'band' ? `sensors: relative ${BANDS[EX.colorBy === 'spectra' ? EX.psdBand : EX.band][0]} power (low → high)` : sm === 'flags' ? 'sensors: <i style="color:#ff4050">bad</i> · <i style="color:#ffb81a">model-flagged</i> · ok' : `sensors: ${[['mag', 'MEG', '#40d9ff'], ['eeg', 'EEG', '#4dff9e']].filter(([k]) => EX.sites.some(s => s.ch.some(c => c.kind === k || (k === 'mag' && c.kind === 'grad')))).map(([, l, c]) => `<i style="color:${c}">${l}</i>`).join(' · ')} · <i style="color:#ff4050">bad</i>`;
     html += `<div class="ex-sub">${sb}</div>`;
   }
   el.innerHTML = html;
@@ -699,6 +789,11 @@ function renderInfo() {
   else if (s.kind === 'deep') el.innerHTML = deepInfo(s.i);
   else if (s.kind === 'sensor') { el.innerHTML = sensorInfo(s.i); fetchRaw(s.i); }
   drawSparks();
+}
+/** Band-power bars; click one to colour the brain by that band. */
+function bandBars(rel) {
+  const cur = EX.colorBy === 'spectra' ? EX.psdBand : -1, m = Math.max(...rel) || 1;
+  return `<div class="ex-bands">${BANDS.map(([n, lo, hi], b) => `<div data-act="band" data-b="${b}" class="${b === cur ? 'on' : ''}" title="Colour the brain by relative ${n} power (${lo}–${hi} Hz)"><i style="height:${(100 * rel[b] / m).toFixed(0)}%"></i><span>${n}</span><em>${(100 * rel[b]).toFixed(0)}%</em></div>`).join('')}</div>`;
 }
 const row = (k, v) => `<div class="ex-kv"><span>${k}</span><b>${v}</b></div>`;
 const mm = (p) => p.map(x => x.toFixed(1)).join(', ');
@@ -720,6 +815,15 @@ function roiInfo(p) {
         <canvas class="ex-spark" data-spark="roi" data-p="${p}"></canvas><div class="ex-btns"><button data-act="peak" data-p="${p}">Jump to peak</button></div></section>`;
     } else h += `<section><h4>Source activity</h4><div class="ex-btns"><button data-act="parcels">Load region time courses</button></div></section>`;
   } else h += `<section class="ex-empty">Compute a source estimate (step 6) to see this region's activity.</section>`;
+  const rs = regionSpec();
+  if (rs) {
+    const rel = rs.band_power[p].map(x => x / (rs.total[p] || 1)), dom = rel.indexOf(Math.max(...rel));
+    const b = EX.psdBand === 'peak' ? 2 : EX.psdBand, all = rs.band_power.map((x, l) => x[b] / (rs.total[l] || 1)), rank = all.filter(x => x > all[p]).length + 1;
+    h += `<section><h4>Spectrum <small>${esc(rs.method || rs.req?.inverse || '')} source PSD · ${rs.n_segments} × ${(rs.seg_times / rs.sfreq).toFixed(1)} s</small></h4>
+      ${row('alpha peak', rs.peak_alpha[p] != null ? `${(+rs.peak_alpha[p]).toFixed(1)} Hz` : 'none above the 1/f trend')}${row('dominant band', BANDS[dom][0])}${row(`rank by ${BANDS[b][0]}`, `${rank} of ${rs.n}`)}
+      <canvas class="ex-spark tall" data-spark="rpsd" data-p="${p}"></canvas>${bandBars(rel)}
+      <div class="ex-btns"><button data-act="jump">Jump to the strongest ${BANDS[b][0]} region</button></div></section>`;
+  } else if (S.trans) h += `<section><h4>Spectrum</h4><div class="ex-btns"><button data-act="rspec">Compute region spectra</button></div></section>`;
   const cn = S.conn;
   if (cn && cn.req.atlas === EX.atlas) {
     const n = cn.n, M = connMatrix(), g = cn.graph;
@@ -740,8 +844,18 @@ function deepInfo(i) {
   // atlas parcels whose centroid falls nearest to this structure
   const a = EX.a, near = a.centroids.map((c, p) => [p, Math.hypot(c[0] - d.center.x, c[1] - d.center.y, c[2] - d.center.z)]).sort((x, y) => x[1] - y[1]).slice(0, 4);
   h += `<section><h4>Nearest ${esc(a.name)} regions</h4><ul class="ex-links">${near.map(([p, dd]) => `<li data-go="roi:${p}"><span class="sw" style="background:rgb(${a.colors[p]})"></span><span class="nm">${esc(a.labels[p])}</span><em>${dd.toFixed(0)} mm</em></li>`).join('')}</ul></section>`;
+  const dp = EX.deepPsd[i];
+  if (dp) {
+    const rel = dpRel(dp);
+    h += `<section><h4>Spectrum <small>volume source ${dp.src} · ${dp.dist.toFixed(0)} mm from the centre</small></h4><canvas class="ex-spark tall" data-spark="dpsd" data-i="${i}"></canvas>${bandBars(rel)}</section>`;
+  } else if (S.volSrc && S.trans) h += `<section><h4>Spectrum</h4><div class="ex-btns"><button data-act="dpsd" data-i="${i}">Compute the PSD inside this structure</button></div></section>`;
+  else h += `<section class="ex-empty">Build the anatomy with deep sources (step 4) to get a spectrum inside this structure.</section>`;
   if (EX.sites.length) h += `<section><h4>Nearest sensors</h4><ul class="ex-links">${nearestSites([d.center.x, d.center.y, d.center.z], 3).map(([j, dd]) => `<li data-go="sensor:${j}"><span class="sw" style="background:#40d9ff"></span><span class="nm">${esc(EX.sites[j].ch.map(x => x.name).join(' · '))}</span><em>${dd.toFixed(0)} mm</em></li>`).join('')}</ul></section>`;
   return h;
+}
+function dpRel(dp) {
+  const tot = dp.freqs.reduce((a, f, k) => a + (f >= 1 && f < 45 ? dp.psd[k] : 0), 0) || 1;
+  return BANDS.map(([, lo, hi]) => dp.freqs.reduce((a, f, k) => a + (f >= lo && f < hi ? dp.psd[k] : 0), 0) / tot);
 }
 function sensorInfo(i) {
   const s = EX.sites[i], names = s.ch.map(c => c.name), bad = s.ch.filter(c => isBad(c.name));
@@ -767,7 +881,7 @@ function sensorInfo(i) {
   if (ps.length) {
     const r = ps[0][1];
     h += `<section><h4>Spectrum <small>${esc(ps.map(x => x[0].name).join(', '))}</small></h4><canvas class="ex-spark tall" data-spark="psd" data-i="${i}"></canvas>
-      <div class="ex-bands">${BANDS.map(([n, lo, hi], b) => `<div><i style="height:${(100 * r.rel[b] / Math.max(...r.rel)).toFixed(0)}%"></i><span>${n}</span><em>${(100 * r.rel[b]).toFixed(0)}%</em></div>`).join('')}</div></section>`;
+      ${row('alpha peak', r.peak != null ? `${r.peak.toFixed(1)} Hz` : 'none above the 1/f trend')}${bandBars(r.rel)}</section>`;
   } else h += `<section><h4>Spectrum</h4><div class="ex-btns"><button data-act="psd" data-kind="${s.ch[0].kind}">Compute ${esc(s.ch[0].kind)} PSD</button></div></section>`;
   return h;
 }
@@ -776,6 +890,19 @@ async function infoAction(act, b) {
     if (act === 'close') return select(null);
     if (act === 'peak') { const P0 = S.srcParcels[EX.atlas]; bus.set('time', P0.lat[+b.dataset.p], 'explorer'); if (EX.colorBy !== 'activity') setColorBy('activity'); return; }
     if (act === 'parcels') { await ensureParcels(); return renderInfo(); }
+    if (act === 'band') return setPsdBand(+b.dataset.b);
+    if (act === 'jump') return jumpToPeak();
+    if (act === 'rspec') { b.disabled = true; b.textContent = 'computing…'; await ensureRegionSpec(); if (EX.colorBy === 'spectra') recolor(); return renderInfo(); }
+    if (act === 'dpsd') {
+      const i = +b.dataset.i, c = EX.deep[i].userData.center, rr = S.volSrc.rr, n0 = S.volSrc.n_surf;
+      let best = -1, bd = Infinity;
+      for (let s = 0; s < rr.length / 3; s++) { const d = (rr[s * 3] - c.x) ** 2 + (rr[s * 3 + 1] - c.y) ** 2 + (rr[s * 3 + 2] - c.z) ** 2; if (d < bd) { bd = d; best = s; } }
+      if (best < 0) return;
+      b.disabled = true; b.textContent = 'computing…';
+      const r = JSON.parse(await job('deep-source PSD', () => eng.call('source_psd', [n0 + best, JSON.stringify(specRequest(EX.atlas, { mixed: true }))])));
+      EX.deepPsd[i] = { ...r, src: n0 + best, dist: Math.sqrt(bd) };
+      return renderInfo();
+    }
     if (act === 'psd') {
       const kind = b.dataset.kind; b.disabled = true; b.textContent = 'computing…';
       const fmax = Math.min(S.info.sfreq / 2 - 1, 120);
@@ -810,6 +937,12 @@ async function fetchRaw(i) {
     drawSparks();
   } catch (e) { const n = $('ex-raw-note'); if (n) n.textContent = 'unavailable'; }
 }
+/** Shade the current spectral band on a spectrum plot. */
+function bandShade(g, xs, w, hh) {
+  if (EX.colorBy !== 'spectra' || !xs.length) return;
+  const [lo, hi] = EX.psdBand === 'peak' ? [7, 14] : BANDS[EX.psdBand].slice(1), X = (f) => 4 + (w - 8) * (f - xs[0]) / (xs[xs.length - 1] - xs[0] || 1);
+  g.fillStyle = 'rgba(255, 200, 120, 0.13)'; g.fillRect(X(Math.max(lo, xs[0])), 0, X(Math.min(hi, xs[xs.length - 1])) - X(Math.max(lo, xs[0])), hh);
+}
 /** Small canvas plots in the info panel. */
 function drawSparks() {
   const pal = palette('dark');
@@ -838,9 +971,19 @@ function drawSparks() {
       g.strokeStyle = r.kind === 'eeg' ? '#4dff9e' : '#40d9ff'; g.lineWidth = 1;
       g.beginPath(); for (let o = 0; o < n; o++) { const x = 4 + (w - 8) * o / (n - 1); g.moveTo(x, hh / 2 - (r.mm[o * 2 + 1] - mid) * sc); g.lineTo(x, hh / 2 - (r.mm[o * 2] - mid) * sc + 0.5); } g.stroke();
       g.fillText(`${r.dur.toFixed(0)} s`, 4, 10);
+    } else if (kind === 'rpsd' || kind === 'dpsd') {
+      const r = kind === 'rpsd' ? regionSpec() : EX.deepPsd[+cv.dataset.i]; if (!r) return;
+      const row = kind === 'rpsd' ? r.rows[+cv.dataset.p] : r.psd, keep = [...r.freqs.keys()].filter(k => r.freqs[k] >= 1 && r.freqs[k] <= 45);
+      const xs = keep.map(k => r.freqs[k]), ys = keep.map(k => 10 * Math.log10(Math.max(row[k], 1e-30)));
+      const c = kind === 'rpsd' ? EX.a.colors[+cv.dataset.p] : EX.deep[+cv.dataset.i].userData.color;
+      bandShade(g, xs, w, hh);
+      const { X } = line(ys, xs, `rgb(${c})`, `rgba(${c},0.3)`);
+      const pk = kind === 'rpsd' ? r.peak_alpha[+cv.dataset.p] : null;
+      if (pk != null) { const kk = xs.findIndex(f => f >= pk); g.strokeStyle = '#ffe08a'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(kk), 2); g.lineTo(X(kk), hh); g.stroke(); g.setLineDash([]); g.fillStyle = '#ffe08a'; g.fillText(`${(+pk).toFixed(1)} Hz`, X(kk) + 3, 10); g.fillStyle = pal.dim; }
+      g.fillText('1', 4, hh - 1); g.textAlign = 'right'; g.fillText('45 Hz', w - 4, hh - 1);
     } else if (kind === 'psd') {
       const s = EX.sites[+cv.dataset.i], colors = ['#40d9ff', '#b48cff', '#ffb81a'];
-      s.ch.forEach((c, j) => { const p = psdFor(c.name); if (!p) return; const keep = [...p.freqs.keys()].filter(k => p.freqs[k] <= 60); const ys = keep.map(k => p.db[k]), xs = keep.map(k => p.freqs[k]); const { X } = line(ys, xs, colors[j % 3], j ? null : 'rgba(64,217,255,0.25)');
+      s.ch.forEach((c, j) => { const p = psdFor(c.name); if (!p) return; const keep = [...p.freqs.keys()].filter(k => p.freqs[k] <= 60); const ys = keep.map(k => p.db[k]), xs = keep.map(k => p.freqs[k]); if (!j) bandShade(g, xs, w, hh); const { X } = line(ys, xs, colors[j % 3], j ? null : 'rgba(64,217,255,0.25)');
         if (!j) { BANDS.forEach(([n, lo]) => { const kk = xs.findIndex(f => f >= lo); if (kk > 0) { g.strokeStyle = 'rgba(255,255,255,0.12)'; g.beginPath(); g.moveTo(X(kk), 0); g.lineTo(X(kk), hh); g.stroke(); } }); } });
       g.fillText('1', 4, hh - 1); g.textAlign = 'right'; g.fillText('60 Hz', w - 4, hh - 1);
     }
@@ -864,7 +1007,11 @@ $('ex-atlas')?.addEventListener('change', async () => {
   catch (e) { toast(String(e.message || e), true); }
 });
 $('ex-colorby')?.addEventListener('change', () => setColorBy($('ex-colorby').value));
-$('ex-sensorby')?.addEventListener('change', () => { EX.sensorBy = $('ex-sensorby').value; paintSensors(); drawLegend(); });
+$('ex-sensorby')?.addEventListener('change', async () => {
+  EX.sensorBy = $('ex-sensorby').value;
+  if (EX.sensorBy === 'band' || EX.sensorBy === 'peak') await ensureSensorPsd().catch(e => toast(String(e.message || e), true));
+  paintSensors(); drawLegend();
+});
 $('ex-band')?.addEventListener('change', () => { EX.band = +$('ex-band').value; paintSensors(); drawLegend(); });
 $('ex-explode')?.addEventListener('input', () => { EX.explode = +$('ex-explode').value; applyExplode(); });
 $('ex-glass')?.addEventListener('input', () => { EX.glass = +$('ex-glass').value; applyLayers(); });
@@ -888,7 +1035,7 @@ bus.on('roi', (r, src) => { if (src !== 'explorer' && EX.built) setHover(EX.hov)
 /** Called when the explorer view is shown, and after pipeline steps change what it can show. */
 export async function refresh() {
   if (!S.surf?.lh || !S.anatReady) { fEx.redraw(); return; }
-  const sig = [!!S.trans, (S.info?.bads || []).join(','), S.stc?.req?.method, S.stc?.n_src, S.conn?.req?.atlas, S.conn?.req?.method, S.conn?.win, S.fm?.rec ? 1 : 0, S.psd ? S.psd.names.length : 0].join('|');
+  const sig = [!!S.trans, (S.info?.bads || []).join(','), S.stc?.req?.method, S.stc?.n_src, S.conn?.req?.atlas, S.conn?.req?.method, S.conn?.win, S.fm?.rec ? 1 : 0, S.psd ? S.psd.names.length : 0, S.spec?.req?.atlas, S.spec?.ms?.total].join('|');
   const anatChanged = EX.sigAnat !== S.surf.lh, transChanged = EX.sigTrans !== S.trans, connChanged = EX.sigConn !== (S.conn || null), stcChanged = EX.sigStc !== (S.stc || null);
   if (EX.built && !anatChanged && !transChanged && !connChanged && !stcChanged && sig === EX.sig) { scene.dirty = true; return; }
   let atlasChanged = false;
