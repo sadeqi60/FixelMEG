@@ -468,6 +468,9 @@ impl Engine {
     pub fn sensors_and_dig(&self) -> Result<String, JsValue> {
         self.s.sensors_and_dig().map(js).map_err(jerr)
     }
+    pub fn sensor_layout(&self) -> Result<String, JsValue> {
+        self.s.sensor_layout().map(js).map_err(jerr)
+    }
     pub fn forward(&mut self) -> Result<String, JsValue> {
         self.s.forward().map(js).map_err(jerr)
     }
