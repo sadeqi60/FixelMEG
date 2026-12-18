@@ -452,7 +452,9 @@ body.drawer-open .drawer-inner, body.drawer-pinned .drawer-inner { opacity: 1; t
 #view-source .dash { grid-template: "pl pl pl pl" auto "s3 s3 gs gs" 580px "tc tc roi roi" 420px "rp rp sp sp" 440px "bm bm gb gb" 560px "sps sps sps sps" 380px / 1fr 1fr 1fr 1fr; }
 #view-conn .dash { grid-template: "mx mx ch ch" 560px "pl pl pl pl" auto "c3 c3 gg gg" 560px "dyn dyn st st" 400px "tab tab tab tab" 440px / 1fr 1fr 1fr 1fr; }
 #view-hmm .dash { grid-template: "tc tc tc tc" 400px "pw pw coh coh" 480px "tr tr st st" 420px "psd psd tab tab" 420px / 1fr 1fr 1fr 1fr; }
-#view-sleep .dash { grid-template: "hy hy hy hy" 300px "sg sg sg st" 440px "bp bp sa sw" 380px / 1fr 1fr 1fr 1fr; }
+#view-sleep .dash { grid-template: "hy hy hy hy" 300px "hd hd hd hd" 300px "sg sg sg st" 440px "cm cm mp mp" 400px "bp bp sa sw" 380px / 1fr 1fr 1fr 1fr; }
+.sfm-chans { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; align-items: center; font-size: 12px; margin: 6px 0; max-height: 220px; overflow: auto; }
+.sfm-chans select { font-size: 12px; padding: 1px 4px; }
 #view-ana .dash { grid-template: "tf tf itc itc" 440px "dec dec cs cs" 440px "ct ct gr gr" 420px "gd gd tab tab" 400px / 1fr 1fr 1fr 1fr; }
 #view-fmri .dash { grid-template: "sl sl tc tc" 300px "sl sl dm dm" 300px "cm cm cp cp" 440px "mo mo tab tab" 400px / 1fr 1fr 1fr 1fr; }
 #view-mm .dash { grid-template: "pr pr pl pl" 460px "wt wt tc tc" 460px "mx mx sc sc" 440px "nu nu tab tab" 400px / 1fr 1fr 1fr 1fr; }

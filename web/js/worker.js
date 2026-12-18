@@ -229,7 +229,7 @@ async function boLoad(spec, progress) {
     if (cache) { try { await cache.put(url, new Response(buf)); await cache.put(curl, new Response(cfg)); } catch (e) { } }
   }
   progress('building the model', 1);
-  const r = JSON.parse(o.kind ? eng.eeg_install(o.id, o.kind, buf) : eng.bo_install(o.id, o.role, cfg, buf));
+  const r = JSON.parse(o.kind === 'sleepfm' ? eng.sleepfm_install(buf) : o.kind ? eng.eeg_install(o.id, o.kind, buf) : eng.bo_install(o.id, o.role, cfg, buf));
   r.cached = cached; r.bytes = buf.length;
   return JSON.stringify(r);
 }
@@ -248,6 +248,7 @@ onmessage = async (e) => {
     else if (method === 'fm_embed') result = eng.fm_embed(args[0], progress);
     else if (method === 'bo_load') result = await boLoad(args[0], progress);
     else if (method === 'bo_recon') result = eng.bo_recon(args[0], progress);
+    else if (method === 'sleepfm_stage') result = eng.sleepfm_stage(args[0], progress);
     else if (method === 'eeg_recon') result = eng.eeg_recon(args[0], progress);
     else if (method === 'build_anatomy') result = eng.build_anatomy(args[0], progress);
     else if (method === 'restore_labels') result = await restoreLabels(args[0], args[1]);

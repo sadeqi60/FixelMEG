@@ -235,6 +235,31 @@ fn main() {
                 write_f32(&format!("{out}_enc.f32"), &h);
             }
         }
+        "sleepfm" => {
+            // sleepfm <stager.safetensors> <psg.edf> <out_prefix> [assign.json] [hypnogram.txt]
+            let mut ses = fxcore::session::Session::default();
+            ses.load_edf(&std::fs::read(&args[3]).unwrap()).unwrap();
+            ses.sleepfm_install(&std::fs::read(&args[2]).unwrap()).unwrap();
+            let out = &args[4];
+            let mut req = fxcore::session_sleepfm::SleepFmRequest { ablation: true, ..Default::default() };
+            if args.len() > 5 && args[5] != "-" {
+                req.assign = serde_json::from_str(&std::fs::read_to_string(&args[5]).unwrap()).unwrap();
+            }
+            if args.len() > 6 {
+                ses.sleep_load_hypnogram(&std::fs::read(&args[6]).unwrap(), 30.0).unwrap();
+            }
+            let t0 = std::time::Instant::now();
+            let r = ses.sleepfm_stage(&req, &mut |m, f| eprintln!("  {m} {:.0}%", 100.0 * f)).unwrap();
+            eprintln!("staged {} patches in {:.1} s", r["n_patches"], t0.elapsed().as_secs_f64());
+            let p: Vec<f32> = r["probs5"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+            write_f32(&format!("{out}_probs5.f32"), &p);
+            let (_, emb, _, _) = ses.sleepfm.emb.as_ref().unwrap();
+            write_f32(&format!("{out}_emb.f32"), emb);
+            let mut j = r.clone();
+            j["probs5"] = serde_json::Value::Null;
+            std::fs::write(format!("{out}.json"), serde_json::to_string(&j).unwrap()).unwrap();
+            eprintln!("agreement {}", r["agreement"]);
+        }
         "eegfm" => {
             // eegfm <labram|cbramod|eegpt|biot> <model.safetensors> <x.f32> <n_ch> <len> <ids,comma> <out_prefix> [mask.f32]
             use fxcore::fm::{eegfm, st::Weights};

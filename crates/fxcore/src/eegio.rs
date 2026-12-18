@@ -88,8 +88,9 @@ pub fn read_edf(buf: &[u8]) -> Result<(MatRecording, Vec<EdfAnnotation>), String
     let n_rec = (n_rec as usize).min((buf.len().saturating_sub(hdr_bytes)) / rec_bytes.max(1));
     let is_annot = |l: &str| l == "EDF Annotations" || l == "BDF Annotations";
     let sig: Vec<usize> = (0..ns).filter(|&i| !is_annot(&labels[i])).collect();
-    let nmax = sig.iter().map(|&i| nsamp[i]).max().ok_or("no signals")?;
-    let sfreq = nmax as f64 / if rec_dur > 0.0 { rec_dur } else { 1.0 };
+    // an annotation-only file (e.g. a Sleep-EDF hypnogram) has no signals
+    let nmax = sig.iter().map(|&i| nsamp[i]).max().unwrap_or(0);
+    let sfreq = if nmax > 0 { nmax as f64 / if rec_dur > 0.0 { rec_dur } else { 1.0 } } else { 1.0 };
     let nt = n_rec * nmax;
     let is_stim = |l: &str| l.eq_ignore_ascii_case("Status") || l.eq_ignore_ascii_case("TRIGGER");
     // read every signal at its own rate (stim channels as raw digital codes)

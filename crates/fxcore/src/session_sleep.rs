@@ -63,6 +63,7 @@ impl Session {
             return Err("no sleep stages found in the hypnogram file".into());
         }
         self.hypnogram = Some((epoch, h.clone()));
+        self.sleepfm.scored = None;
         Ok(json!({"epoch": epoch, "n_epochs": h.len(), "n_scored": scored, "hypnogram": h}))
     }
 

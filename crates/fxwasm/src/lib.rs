@@ -107,6 +107,19 @@ impl Engine {
         let r: fxcore::session_bo::BoTraceRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.eeg_trace(&r).map(js).map_err(jerr)
     }
+    // SleepFM automatic sleep staging
+    pub fn sleepfm_install(&mut self, weights: &[u8]) -> Result<String, JsValue> {
+        self.s.sleepfm_install(weights).map(js).map_err(jerr)
+    }
+    pub fn sleepfm_channels(&self) -> Result<String, JsValue> {
+        self.s.sleepfm_channels().map(js).map_err(jerr)
+    }
+    pub fn sleepfm_stage(&mut self, json: &str, progress: Function) -> Result<String, JsValue> {
+        let r: fxcore::session_sleepfm::SleepFmRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.sleepfm_stage(&r, &mut |s: &str, f: f64| {
+            let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
+        }).map(js).map_err(jerr)
+    }
     // UBM fMRI: grayordinate layout, CIFTI input, cross-modal alignment
     pub fn fslr_install(&mut self, template: &[u8], glasser: &[u8], label_l: &[u8], label_r: &[u8], mid_l: &[u8], mid_r: &[u8]) -> Result<String, JsValue> {
         self.s.fslr_install(template, glasser, label_l, label_r, mid_l, mid_r).map(js).map_err(jerr)
