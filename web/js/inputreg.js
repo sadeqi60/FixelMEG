@@ -6,7 +6,7 @@ import { $, S, eng, toast, esc, kv, job, record } from './core.js';
 
 S.inputsLoaded = S.inputsLoaded || {};
 
-const STEP = { 1: 'Data', 2: 'Preprocess', 3: 'Evoked', 4: 'MRI', 5: 'Coreg', 6: 'Source', 7: 'Connectivity', 8: 'States', 9: 'Sleep', 10: 'Analyses', 11: 'fMRI', 12: 'Multimodal', 13: 'Report' };
+const STEP = { 1: 'Data', 2: 'Preprocess', 3: 'Evoked', 4: 'MRI', 5: 'Coreg', 6: 'Source', 7: 'Connectivity', 8: 'States', 9: 'Sleep', 10: 'Analyses', 11: 'fMRI', 12: 'Multimodal', 13: 'Report', D: 'DBS' };
 
 /** need: 'required' | 'optional' | 'alternative'. ids: file inputs (first = the one the Load button opens). */
 export const INPUTS = [
@@ -66,6 +66,14 @@ export const INPUTS = [
     formats: ['events.tsv (onset, duration, trial_type)'],
     purpose: 'Task timing for the GLM design matrix (one regressor per trial type convolved with the canonical HRF). Not needed for resting-state analysis.',
     steps: [11] },
+  { key: 'dbspost', cat: 'DBS', name: 'Post-op CT or MRI', need: 'required', needFor: 'the DBS page', ids: ['in-dbs-post'],
+    formats: ['.nii / .nii.gz / .mgz (CT in Hounsfield units)'],
+    purpose: 'The image showing the implanted electrodes. It is co-registered rigidly to the pre-op T1 (with skull); the metal artefact (CT) or susceptibility void (MRI) gives the electrode trajectories, and the CT marker artefact gives the rotation of directional leads.',
+    steps: ['D'], status: () => S.dbs?.post ? S.dbs.post : null },
+  { key: 'dbspre', cat: 'DBS', name: 'Pre-op T1', need: 'alternative', needFor: 'instead of the session T1', ids: ['in-dbs-pre', 'in-dbs-brain'],
+    formats: ['.nii / .nii.gz / .mgz', 'optional skull-stripped copy in the same space'],
+    purpose: 'The planning T1. Normalisation to MNI152 uses the skull-stripped brain (from the MRI page segmentation, or a file you give); co-registration of the post-op image uses the T1 with skull.',
+    steps: ['D'] },
   { key: 'session', cat: 'Session', name: 'fixelMEG session', need: 'optional', needFor: 'to reopen an analysis', ids: ['in-session'],
     formats: ['.json saved by fixelMEG'],
     purpose: 'Re-runs the saved pipeline (steps, parameters, segmentation), restores the views, pinned annotations and report choices. The original data files are asked for again.',

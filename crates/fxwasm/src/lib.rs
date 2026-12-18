@@ -342,6 +342,43 @@ impl Engine {
         let p: Vec<[f64; 3]> = pts.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         self.s.dbs_map_points(&p, from, to).map(js).map_err(jerr)
     }
+    pub fn dbs_lead_models(&self) -> String {
+        js(self.s.dbs_lead_models())
+    }
+    pub fn dbs_detect_leads(&mut self, model: &str, threshold: f64) -> Result<String, JsValue> {
+        let t = if threshold.is_finite() && threshold != 0.0 { Some(threshold) } else { None };
+        self.s.dbs_detect_leads(model, t).map(js).map_err(jerr)
+    }
+    pub fn dbs_set_lead(&mut self, side: &str, tip: &[f64], entry: &[f64], model: &str) -> Result<String, JsValue> {
+        if tip.len() != 3 || entry.len() != 3 {
+            return Err(jerr("tip and entry need 3 coordinates".into()));
+        }
+        self.s.dbs_set_lead(side, [tip[0], tip[1], tip[2]], [entry[0], entry[1], entry[2]], model).map(js).map_err(jerr)
+    }
+    pub fn dbs_set_rotation(&mut self, side: &str, deg: f64) -> Result<String, JsValue> {
+        self.s.dbs_set_rotation(side, deg).map(js).map_err(jerr)
+    }
+    pub fn dbs_orientation(&mut self, side: &str, method: &str) -> Result<String, JsValue> {
+        self.s.dbs_orientation(side, method).map(js).map_err(jerr)
+    }
+    pub fn dbs_leads(&self) -> Result<String, JsValue> {
+        self.s.dbs_leads().map(js).map_err(jerr)
+    }
+    pub fn dbs_artifact_mni(&self) -> Result<Float32Array, JsValue> {
+        self.s.dbs_artifact_mni().map(|v| Float32Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn dbs_load_preop_brain(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.dbs_load_preop_brain(buf).map(js).map_err(jerr)
+    }
+    pub fn dbs_install_atlas(&mut self, name: &str, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.dbs_install_atlas(name, buf).map(js).map_err(jerr)
+    }
+    pub fn dbs_atlas_meshes(&self, name: &str, values: &[u32]) -> Result<String, JsValue> {
+        self.s.dbs_atlas_meshes(name, values).map(js).map_err(jerr)
+    }
+    pub fn dbs_contact_regions(&self, name: &str) -> Result<String, JsValue> {
+        self.s.dbs_contact_regions(name).map(js).map_err(jerr)
+    }
     pub fn load_mri(&mut self, buf: &[u8]) -> Result<String, JsValue> {
         self.s.load_mri(buf).map(js).map_err(jerr)
     }

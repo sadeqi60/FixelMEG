@@ -30,6 +30,8 @@ pub struct DbsState {
     pub leads: Vec<Lead>,
     /// artefact voxels of the last detection (pre-op mm), for display
     pub cloud: Vec<[f32; 3]>,
+    /// MNI label atlases installed for the DBS view (name -> volume)
+    pub atlases: std::collections::HashMap<String, crate::nifti::Volume>,
 }
 
 #[derive(Clone, Debug)]
@@ -358,6 +360,123 @@ impl Session {
             let q = invert_point(norm, [p[0] as f64, p[1] as f64, p[2] as f64]);
             [q[0] as f32, q[1] as f32, q[2] as f32]
         }).collect())
+    }
+}
+
+
+fn atlas_label_at(a: &crate::nifti::Volume, p: [f64; 3]) -> u32 {
+    let inv = crate::geom::invert4(&a.affine);
+    let v = [0, 1, 2].map(|r| inv[r][0] * p[0] + inv[r][1] * p[1] + inv[r][2] * p[2] + inv[r][3]);
+    let [nx, ny, nz] = a.dims;
+    let i = v.map(|x| x.round() as isize);
+    if i[0] < 0 || i[1] < 0 || i[2] < 0 || i[0] as usize >= nx || i[1] as usize >= ny || i[2] as usize >= nz {
+        return 0;
+    }
+    a.data[i[0] as usize + nx * (i[1] as usize + ny * i[2] as usize)].round() as u32
+}
+
+impl Session {
+    /// Install an MNI label atlas (NIfTI) for the DBS view and contact labelling.
+    pub fn dbs_install_atlas(&mut self, name: &str, buf: &[u8]) -> Res<Value> {
+        let v = crate::nifti::read_volume(buf)?;
+        let out = json!({"name": name, "dims": v.dims});
+        self.dbs.atlases.insert(name.to_string(), v);
+        Ok(out)
+    }
+
+    /// Smoothed surface meshes (MNI mm) of the given labels: [{value, pos:[...], idx:[...]}].
+    pub fn dbs_atlas_meshes(&self, name: &str, values: &[u32]) -> Res<Value> {
+        use rayon::prelude::*;
+        let a = self.dbs.atlases.get(name).ok_or_else(|| format!("atlas {name} not installed"))?;
+        let [nx, ny, nz] = a.dims;
+        let meshes: Vec<Value> = values
+            .par_iter()
+            .filter_map(|&val| {
+                let (mut lo, mut hi) = ([usize::MAX; 3], [0usize; 3]);
+                for z in 0..nz {
+                    for y in 0..ny {
+                        for x in 0..nx {
+                            if a.data[x + nx * (y + ny * z)].round() as u32 == val {
+                                for (k, c) in [x, y, z].into_iter().enumerate() {
+                                    lo[k] = lo[k].min(c);
+                                    hi[k] = hi[k].max(c);
+                                }
+                            }
+                        }
+                    }
+                }
+                if lo[0] == usize::MAX {
+                    return None;
+                }
+                let lo = lo.map(|c| c.saturating_sub(1));
+                let hi = [(hi[0] + 1).min(nx - 1), (hi[1] + 1).min(ny - 1), (hi[2] + 1).min(nz - 1)];
+                let d = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1];
+                let mut sub = vec![0u8; d[0] * d[1] * d[2]];
+                for z in 0..d[2] {
+                    for y in 0..d[1] {
+                        for x in 0..d[0] {
+                            if a.data[(x + lo[0]) + nx * ((y + lo[1]) + ny * (z + lo[2]))].round() as u32 == val {
+                                sub[x + d[0] * (y + d[1] * z)] = 1;
+                            }
+                        }
+                    }
+                }
+                let s = crate::mesh::marching_tetrahedra(&sub, d);
+                let m = &a.affine;
+                let rr: Vec<crate::geom::V3> = s
+                    .rr
+                    .iter()
+                    .map(|p| {
+                        let v = [p[0] + lo[0] as f64, p[1] + lo[1] as f64, p[2] + lo[2] as f64];
+                        [0, 1, 2].map(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2] + m[r][3])
+                    })
+                    .collect();
+                let mut s = crate::mesh::Surface::new(rr, s.tris);
+                crate::mesh::taubin_smooth(&mut s, 40, 0.5, -0.53);
+                crate::mri::orient_outward(&mut s);
+                let pos: Vec<f32> = s.rr.iter().flat_map(|p| p.map(|x| x as f32)).collect();
+                let idx: Vec<u32> = s.tris.iter().flat_map(|t| t.map(|i| i as u32)).collect();
+                Some(json!({"value": val, "pos": pos, "idx": idx}))
+            })
+            .collect();
+        Ok(json!({"meshes": meshes}))
+    }
+
+    /// Atlas label at each contact (MNI): [{side, contact, value, nearest, dist_mm}], where `nearest` is the
+    /// closest labelled voxel within 4 mm when the contact itself lies outside every structure.
+    pub fn dbs_contact_regions(&self, name: &str) -> Res<Value> {
+        let a = self.dbs.atlases.get(name).ok_or_else(|| format!("atlas {name} not installed"))?;
+        let leads = self.dbs_leads()?;
+        let mut out = Vec::new();
+        for l in leads["leads"].as_array().unwrap() {
+            for c in l["contacts"].as_array().unwrap() {
+                let Some(m) = c["mni"].as_array() else { continue };
+                let p = [m[0].as_f64().unwrap(), m[1].as_f64().unwrap(), m[2].as_f64().unwrap()];
+                let v = atlas_label_at(a, p);
+                let (mut best, mut bd) = (v, if v > 0 { 0.0 } else { f64::INFINITY });
+                if v == 0 {
+                    let st = 0.5;
+                    let n = (4.0 / st) as i32;
+                    for i in -n..=n {
+                        for j in -n..=n {
+                            for k in -n..=n {
+                                let d = ((i * i + j * j + k * k) as f64).sqrt() * st;
+                                if d > 4.0 || d >= bd {
+                                    continue;
+                                }
+                                let w = atlas_label_at(a, [p[0] + i as f64 * st, p[1] + j as f64 * st, p[2] + k as f64 * st]);
+                                if w > 0 {
+                                    best = w;
+                                    bd = d;
+                                }
+                            }
+                        }
+                    }
+                }
+                out.push(json!({"side": l["side"], "contact": c["name"], "value": v, "nearest": if bd.is_finite() { json!(best) } else { Value::Null }, "dist_mm": if bd.is_finite() { json!(bd) } else { Value::Null }}));
+            }
+        }
+        Ok(json!({"atlas": name, "contacts": out}))
     }
 }
 
