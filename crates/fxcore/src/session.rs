@@ -116,6 +116,10 @@ pub struct Session {
     pub fmri_prior: Option<crate::session_multimodal::FmriPrior>,
     /// apply `fmri_prior` when building the inverse operator
     pub prior_on: bool,
+    /// foundation-model state (installed model, embeddings)
+    pub fm: crate::session_fm::FmState,
+    /// event ids of each epochs condition (name, ids), as last epoched
+    pub epoch_conds: Vec<(String, Vec<i64>)>,
     /// the current inverse operator was built with the fMRI prior
     pub inv_prior: bool,
     /// last band-pass / notch applied to the data (re-used for the empty-room recording)
@@ -753,6 +757,7 @@ impl Session {
             conds = ids.iter().map(|i| (format!("event {i}"), vec![*i])).collect();
         }
         let mut out = vec![];
+        self.epoch_conds = conds.clone();
         for (name, ids) in conds {
             let ev: Vec<i64> = self.events.iter().filter(|e| ids.contains(&e[2])).map(|e| e[0]).collect();
             if ev.is_empty() {

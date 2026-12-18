@@ -21,6 +21,7 @@ import './sleep.js';
 import './analyses.js';
 import './fmri.js';
 import './multimodal.js';
+import './foundation.js';
 import './freesurfer.js';
 import { initTooltips } from './tooltip.js';
 import { initInputRegistry } from './inputreg.js';

@@ -51,6 +51,7 @@ recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 | Spectra | Welch PSD of sensors (several channel types, selections, mean ± SD), of atlas regions (label time courses incl. PCA-flip for volume labels), band power per region (δ θ α β γ, relative, α peak above the 1/f trend), source band-power maps from the band-limited sensor cross-spectrum, PSD of any clicked source |
 | Connectivity | Coherence, imaginary coherence, PLV, PLI, wPLI, debiased wPLI², AEC, orthogonalized AEC, correlation, PDC, DTF, conditional Granger causality, sliding-window dynamics |
 | Graph theory | Strength, Onnela clustering, betweenness, global/local efficiency, characteristic path length, Louvain modularity |
+| Foundation models | Meta's **Universal Brain Model** (UBM, xtiny/tiny/small/base) for MEG and EEG, run in Rust: only the tensors of one device are streamed from the Hugging Face Hub with HTTP range requests and cached in the browser (tiny MEG ≈ 22 MB). Reference preprocessing (50/60 Hz notch, 0.1–75 Hz FIR, 200 Hz, robust scaling), MNI sensor positions. Analyses on the embeddings: t-SNE/PCA maps, unusual segments (robust z of distance to the median window, can be marked BAD), embedding states (k-means) with transitions, window similarity, channel-embedding geometry vs signal correlation (Mantel), and for epochs ridge decoding (model tokens vs signal), few-shot curves and RSA |
 
 ## Validation (see `validation/`)
 
@@ -66,6 +67,8 @@ recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 | Mixed (cortical + subcortical) inverse | MNE `setup_volume_source_space` + `apply_inverse`, loose = {surface 0.2, volume 1} | relative error 6e-8 to 7e-8 for all four methods, r = 1.0 |
 | Source band power | integral of the Welch PSD of each source | relative error 5e-8 |
 | MNI registration (sample subject) | 96 label centroids vs MNI152 | RMS 1.6 mm, leave-one-out 2.7 mm |
+| Universal Brain Model (MEG, EEG) | `universal_brain` 0.1.1 PyTorch encoder and neuralset processor | tokens 7.5e-6 (MEG) and 3.0e-6 (EEG) relative; preprocessing ≤ 1.9e-6; positions exact |
+| Embedding decoding, PCA, RSA | scikit-learn `RidgeClassifierCV`, `PCA`; NumPy | identical folds and alphas; 3e-16; 5e-15 |
 
 ## Build and run
 
@@ -106,3 +109,5 @@ Diedrichsen lab cerebellar atlas collection; licences and citations in `web/atla
 Schaefer/Yeo (MIT-style, CBIG), Harvard-Oxford (FSL, CC BY-SA 4.0 via TemplateFlow HOCPA/HOSPA),
 MIAL thalamic nuclei (CC BY-SA 4.0), MASSP (CC BY 4.0), Diedrichsen cerebellar lobules (CC BY-SA 4.0, as in FSL),
 Buckner cerebellar networks (research use; check the original terms before redistribution).
+Universal Brain Model weights (facebook/universal-brain-*): CC BY-NC 4.0, non-commercial use only. They are not
+redistributed: the browser downloads them from the Hugging Face Hub after the user accepts the licence.

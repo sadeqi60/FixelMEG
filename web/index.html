@@ -58,7 +58,8 @@
   <button data-view="ana"><i>10</i><span>Analyses</span></button>
   <button data-view="fmri"><i>11</i><span>fMRI</span></button>
   <button data-view="mm"><i>12</i><span>Multimodal</span></button>
-  <button data-view="report"><i>13</i><span>Report</span></button>
+  <button data-view="fm"><i>13</i><span>Foundation</span></button>
+  <button data-view="report"><i>14</i><span>Report</span></button>
   <div class="spacer"></div>
   <div id="joblog" title="Recent jobs"></div>
 </nav>
@@ -277,10 +278,28 @@
   </div>
 </section>
 
+<!-- ========================================================== FOUNDATION -->
+<section id="view-fm" class="view" data-title="Foundation models">
+  <div class="sec-head">
+    <div><div class="kicker">Step 13</div><h1>Brain foundation models</h1><p class="lede">Meta’s Universal Brain Model, one pretrained encoder for MEG and EEG, run in Rust in your browser: embeddings of windows or epochs, 2-D maps, decoding and few-shot curves, representational similarity, unusual segments and embedding states.</p></div>
+    <div class="sec-tools" data-section="fm"></div>
+  </div>
+  <div class="dash">
+  <div class="fig" id="f-fm-map" style="grid-area:mp"></div>
+  <div class="fig" id="f-fm-dec" style="grid-area:dc"></div>
+  <div class="fig" id="f-fm-few" style="grid-area:fs"></div>
+  <div class="fig" id="f-fm-rsa" style="grid-area:rs"></div>
+  <div class="fig" id="f-fm-out" style="grid-area:ou"></div>
+  <div class="fig" id="f-fm-sim" style="grid-area:si"></div>
+  <div class="fig" id="f-fm-ch" style="grid-area:ch"></div>
+  <div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Summary</h3><span class="note" id="fm-note"></span></div><div id="fm-table" class="scroll"></div></div>
+  </div>
+</section>
+
 <!-- ============================================================== REPORT -->
 <section id="view-report" class="view" data-title="Report">
   <div class="sec-head">
-    <div><div class="kicker">Step 13</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
+    <div><div class="kicker">Step 14</div><h1>Report</h1><p class="lede">A complete, typeset PDF of the analysis (Typst compiled to WebAssembly), plus session files and processing log.</p></div>
     <div class="sec-tools" data-section="report"></div>
   </div>
   <div class="dash">
@@ -636,6 +655,38 @@
           <div class="form"><label>permutations<input id="mm-np" type="number" value="5000" step="1000" min="100"></label></div>
           <button id="mm-net-run" class="btn primary wide">Compare networks</button><div class="out" id="mm-net-out"></div>
           <div class="formula" data-formula="mantel"></div>
+        </div>
+        <div class="ctl" data-view="fm">
+          <h4>Model</h4>
+          <div class="form">
+            <label>model<select id="fm-model"><option value="ubm-xtiny">UBM XTiny · 1.6M</option><option value="ubm-tiny" selected>UBM Tiny · 5.3M</option><option value="ubm-small">UBM Small · 21M</option><option value="ubm-base">UBM Base · 85M</option></select></label>
+            <label>device<select id="fm-dev"><option value="auto">auto (MEG when present)</option><option value="meg">MEG</option><option value="eeg">EEG</option></select></label>
+          </div>
+          <label class="check"><input id="fm-agree" type="checkbox"> I use these weights for non-commercial research (<a href="https://huggingface.co/facebook/universal-brain-tiny" target="_blank" rel="noopener">CC BY-NC 4.0</a>)</label>
+          <button id="fm-load" class="btn primary wide">Download and load model</button><div class="out" id="fm-model-out"></div>
+          <p class="hint">Only the tensors of one device are fetched from the Hugging Face Hub (Tiny MEG ≈ 22 MB) and kept in the browser cache. The encoder runs in Rust/WebAssembly and reproduces the reference PyTorch model to 1e-5 (validation/val_ubm.py).</p>
+          <h4>Embed</h4>
+          <div class="form">
+            <label>windows<select id="fm-mode"><option value="continuous">continuous (sliding windows)</option><option value="epochs">epochs (after each event)</option></select></label>
+            <label class="fm-cont">window (s)<input id="fm-win" type="number" value="8" step="0.5" min="0.5" max="16"></label>
+            <label class="fm-cont">step (s)<input id="fm-step" type="number" value="4" step="0.5" min="0.5"></label>
+            <label class="fm-ep">window after event (s)<input id="fm-dur" type="number" value="1" step="0.5" min="0.5" max="8"></label>
+            <label class="fm-ep">offset (s)<input id="fm-off" type="number" value="0" step="0.1"></label>
+          </div>
+          <p class="hint">The model’s own preprocessing is applied to the current data: notch at 50/60 Hz harmonics, 0.1–75 Hz, 200 Hz, per-channel robust scaling, ±20 clipping; tokens are 0.5 s of one channel. Epochs come from step 3.</p>
+          <button id="fm-embed" class="btn primary wide">Embed and analyse</button><div class="out" id="fm-emb-out"></div>
+          <h4>Analyses</h4>
+          <div class="form">
+            <label>t-SNE perplexity<input id="fm-perp" type="number" value="30" step="5" min="2"></label>
+            <label>decoding folds<input id="fm-folds" type="number" value="5" step="1" min="2"></label>
+            <label>embedding states (k)<input id="fm-k" type="number" value="3" step="1" min="2" max="12"></label>
+            <label>unusual-segment z<input id="fm-z" type="number" value="3.5" step="0.5" min="1"></label>
+            <label>map<select id="fm-map-kind"><option value="tsne">t-SNE</option><option value="pca">PCA</option></select></label>
+            <label>colour by<select id="fm-color"><option value="condition">condition</option><option value="time">time</option><option value="state">state</option></select></label>
+          </div>
+          <button id="fm-analyze" class="btn wide">Re-run analyses</button><div class="out" id="fm-an-out"></div>
+          <button id="fm-bad" class="btn ghost wide" disabled>Mark unusual segments as BAD</button>
+          <div class="formula" data-formula="ridgegcv"></div>
         </div>
         <!-- source -->
         <div class="ctl" data-view="source">

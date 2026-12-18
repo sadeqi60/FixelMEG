@@ -181,3 +181,25 @@ recording (oct-4 MEG forward model).
 Browser (MNE sample MEG + synthetic BOLD on the same T1): fMRI prior on 6958 sources 0.2 s; MNE without and with the prior
 1.4 s (share of source power in fMRI-active sources 1.7% → 40%); network comparison on 68 Desikan–Killiany regions with
 5000 permutations 0.06 s.
+
+## 11. Brain foundation models (Universal Brain Model)
+
+`val_ubm.py` (results in `val_ubm.json`; `fxcli ubmpre`, `ubmenc`, `fm`) against `universal_brain` 0.1.1 (Meta,
+neuraltrain/neuralset, PyTorch 2, MNE 1.13) with the tiny checkpoint, on the MNE sample recording tiled to 60 s
+(neuralset's 0.1 Hz FIR needs more than 20 s).
+
+| Component | Reference | Result |
+|---|---|---|
+| Preprocessing: MNE FIR notch at line harmonics, 0.1–75 Hz FIR, FFT resample to 200 Hz, RobustScaler, clip ±20 | `universal_brain.load_processor` | MEG 9.5e-7, EEG 1.9e-6 max abs (scale 10–20) |
+| Channel features (MNI305 position via `dev_head_t` + fsaverage, coil direction, mag/grad) | same | exact (0.0) |
+| Encoder tokens (conv patch tokenizer, Fourier space/time embeddings, 12 Llama blocks) | `universal_brain.load_encoder` | MEG max abs 5.5e-5 on scale 7.3 (7.5e-6 relative); EEG 2.1e-5 (3.0e-6) |
+| Ridge decoding of 4 conditions (5 folds, alphas 1–1e6) on tokens and on the preprocessed signal | sklearn `StandardScaler` + `RidgeClassifierCV` on the same folds | identical per-fold accuracy and chosen alpha (74.8% vs 73.5%, chance 25%) |
+| PCA explained variance of the pooled embeddings | sklearn `PCA` | 3.2e-16 |
+| Condition RDMs (1 − Pearson r) | NumPy | 4.9e-15 |
+| t-SNE (exact, sklearn's schedule) | sklearn `TSNE(method="exact")` | not point-wise comparable (chaotic, sklearn in float32); trustworthiness 0.910 vs 0.887 |
+
+Speed: native 3.3 s per 8 s MEG window (306 channels, 4896 tokens) on 4 threads vs PyTorch 1.4 s; 0.15 s per 1 s
+epoch. Browser (headless Chromium, 4 threads): model download 3 s (22 MB), 7.9 s per 8 s window, 0.31 s per 1 s epoch.
+On a recording with an injected 2 s movement artifact, the unusual-segment detector flags it (z ≈ 11); muscle bursts in
+40 channels score z ≈ 1.5–2. Embedding distances did not identify the known bad channel (MEG 2443), so channel-level
+artifact detection is left to a reconstruction model.
