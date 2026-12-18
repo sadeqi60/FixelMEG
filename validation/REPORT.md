@@ -343,3 +343,40 @@ fail (no EEG pre-whitening entry); it is fixed.
 
 Speed (browser, 4 threads): ICLabel 1.0 s for 15 components; MEGnet 3.9 s for 20 components of 80 s, including the
 first download of the networks (11.6 MB and 29.5 MB, cached afterwards by the browser).
+
+## DBS engine (ported from FixeLead)
+
+`validation/val_dbs.py` (needs antspyx 0.6.3, nibabel, pandas; data: mne-testing-data `subjects/sample/mri`, TemplateFlow
+MNI152NLin2009cAsym brain T1w + FreeSurfer aseg). Results in `validation/val_dbs.json`.
+
+**MNI normalisation on a real brain.** The `sample` brain is normalised to MNI152NLin2009cAsym and its FreeSurfer aseg
+is carried into MNI, then compared with FreeSurfer's aseg of the template (16 subcortical structures incl. ventral DC,
+which holds STN/SN). The aseg in the test data is 3 mm, which caps Dice for every method.
+
+| method | time | mean Dice | centroid error mean |
+|---|---|---|---|
+| ANTs Affine (antspyx) | 13 s | 0.687 | 2.16 mm |
+| ANTs SyN (antspyx default) | 41 s | 0.716 | 1.64 mm |
+| fixelMEG linear | 0.15 s | 0.694 | 2.12 mm |
+| fixelMEG ants_syn | 0.98 s | 0.725 | 1.74 mm |
+| fixelMEG fireants | 0.51 s | 0.727 | 1.73 mm |
+| fixelMEG elastix | 0.63 s | 0.708 | 1.91 mm |
+
+The input must be skull-stripped (the session uses the brainchop labels): with the skull on, the affine stage lands
+~6 mm off. The 2 mm template shipped in `web/dbs` gives the same accuracy as the 1 mm one (SyN centroid 1.71 mm).
+
+**Co-registration with known motion** (random ±12°, ±15 mm, 0.7×0.7×1.5 mm post-op grid, 3 cases; error at four
+STN/GPi-like points). The CT is a pseudo-CT built from the subject (HU per T1 tissue class, bone = T1-dark head voxels).
+
+| | fixelMEG rigid | ANTs Rigid |
+|---|---|---|
+| post-op CT | 0.055 mm (max 0.068), 0.66 s | 0.110 mm, 25 s |
+| post-op MRI | 0.021 mm (max 0.028), 0.61 s | 0.007 mm, 25 s |
+
+Changes from FixeLead found by these tests: the NMI now uses partial-volume binning (FixeLead's hard bins made the cost
+piecewise constant, so the search stalled) and the rigid search ends with a 2.5 mm-grid pass; post-op MRI error went
+from 0.12 to 0.02 mm. FixeLead's CerebNet / uniGradICON / ACAPULCO modes were stand-ins that scored like the affine
+(Dice 0.47–0.50 vs 0.46 with the skull on) and were not ported. A non-linear refinement after the rigid CT step added
+~1 mm of error on the pseudo-CT, so co-registration should stay rigid by default.
+
+In the browser (WASM, single-threaded engine code): normalisation linear 0.2 s, ants_syn 1.3 s; CT co-registration 1.1 s.
