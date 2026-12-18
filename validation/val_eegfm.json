@@ -1,0 +1,308 @@
+{
+ "encoders": {
+  "labram": {
+   "tokens": 1.374224120809231e-05,
+   "pooled": 1.1413493439249578e-06
+  },
+  "cbramod": {
+   "tokens": 3.0973797038313933e-06,
+   "pooled": 6.639323260060337e-07,
+   "masked_reconstruction": 9.940841891875607e-07
+  },
+  "eegpt": {
+   "summary_tokens": 1.4786246538278647e-06,
+   "pooled": 2.2193172810602846e-07
+  },
+  "biot": {
+   "tokens": 1.1459364941401873e-06,
+   "pooled": 1.8461602735442284e-07
+  }
+ },
+ "preprocessing": {
+  "labram": {
+   "rows": 58,
+   "by_position": 58,
+   "unmapped": 2,
+   "rel_err": 8.617472252909546e-08,
+   "mapping": {
+    "AF3": "EEG 001",
+    "AF1": "EEG 002",
+    "AF2": "EEG 003",
+    "AF4": "EEG 007",
+    "F7": "EEG 008",
+    "F5": "EEG 004",
+    "F3": "EEG 005",
+    "FZ": "EEG 012",
+    "F2": "EEG 006",
+    "F4": "EEG 015",
+    "FT7": "EEG 018",
+    "FC5": "EEG 009",
+    "FC3": "EEG 010",
+    "FC1": "EEG 011",
+    "FCZ": "EEG 013",
+    "FC2": "EEG 014",
+    "FC4": "EEG 022",
+    "FC6": "EEG 016",
+    "C5": "EEG 019",
+    "C1": "EEG 020",
+    "CZ": "EEG 030",
+    "C2": "EEG 031",
+    "C6": "EEG 023",
+    "T8": "EEG 024",
+    "TP9": "EEG 025",
+    "TP7": "EEG 037",
+    "CP3": "EEG 038",
+    "CP1": "EEG 039",
+    "CPZ": "EEG 040",
+    "CP2": "EEG 041",
+    "CP6": "EEG 042",
+    "TP8": "EEG 035",
+    "P7": "EEG 044",
+    "P5": "EEG 045",
+    "P3": "EEG 046",
+    "P1": "EEG 047",
+    "PZ": "EEG 048",
+    "P2": "EEG 050",
+    "P4": "EEG 051",
+    "P6": "EEG 052",
+    "P8": "EEG 043",
+    "PO7": "EEG 053",
+    "PO5": "EEG 054",
+    "PO4": "EEG 055",
+    "PO6": "EEG 056",
+    "O1": "EEG 057",
+    "OZ": "EEG 058",
+    "O2": "EEG 059",
+    "IZ": "EEG 060",
+    "CCP1": "EEG 029",
+    "CCP2": "EEG 032",
+    "CCP3": "EEG 028",
+    "CCP4": "EEG 033",
+    "CCP5": "EEG 027",
+    "CCP6": "EEG 034",
+    "FTT9H": "EEG 017",
+    "TTP7H": "EEG 026",
+    "TPP9H": "EEG 036"
+   }
+  },
+  "cbramod": {
+   "rows": 60,
+   "by_position": 16,
+   "unmapped": 0,
+   "rel_err": 8.858803954974087e-08,
+   "mapping": {
+    "EEG 001": "EEG 001",
+    "EEG 002": "EEG 002",
+    "EEG 003": "EEG 003",
+    "EEG 006": "EEG 006",
+    "EEG 007": "EEG 007",
+    "EEG 004": "EEG 004",
+    "EEG 010": "EEG 010",
+    "F3": "EEG 005",
+    "EEG 011": "EEG 011",
+    "EEG 012": "EEG 012",
+    "FZ": "EEG 013",
+    "EEG 014": "EEG 014",
+    "F4": "EEG 015",
+    "F7": "EEG 008",
+    "EEG 009": "EEG 009",
+    "EEG 021": "EEG 021",
+    "EEG 022": "EEG 022",
+    "EEG 016": "EEG 016",
+    "EEG 018": "EEG 018",
+    "EEG 017": "EEG 017",
+    "EEG 019": "EEG 019",
+    "EEG 020": "EEG 020",
+    "EEG 023": "EEG 023",
+    "T8": "EEG 024",
+    "EEG 025": "EEG 025",
+    "T7": "EEG 026",
+    "EEG 027": "EEG 027",
+    "C3": "EEG 028",
+    "EEG 029": "EEG 029",
+    "CZ": "EEG 030",
+    "EEG 031": "EEG 031",
+    "EEG 032": "EEG 032",
+    "C4": "EEG 033",
+    "EEG 034": "EEG 034",
+    "EEG 035": "EEG 035",
+    "EEG 036": "EEG 036",
+    "EEG 037": "EEG 037",
+    "EEG 038": "EEG 038",
+    "EEG 039": "EEG 039",
+    "EEG 040": "EEG 040",
+    "EEG 041": "EEG 041",
+    "EEG 042": "EEG 042",
+    "P8": "EEG 043",
+    "P7": "EEG 044",
+    "EEG 045": "EEG 045",
+    "EEG 053": "EEG 053",
+    "P3": "EEG 046",
+    "EEG 047": "EEG 047",
+    "PZ": "EEG 048",
+    "EEG 049": "EEG 049",
+    "EEG 050": "EEG 050",
+    "P4": "EEG 051",
+    "EEG 052": "EEG 052",
+    "EEG 054": "EEG 054",
+    "O1": "EEG 057",
+    "EEG 058": "EEG 058",
+    "O2": "EEG 059",
+    "EEG 055": "EEG 055",
+    "EEG 056": "EEG 056",
+    "EEG 060": "EEG 060"
+   }
+  },
+  "eegpt": {
+   "rows": 48,
+   "by_position": 48,
+   "unmapped": 12,
+   "rel_err": 1.2499704241172994e-07,
+   "mapping": {
+    "AF3": "EEG 001",
+    "AF4": "EEG 007",
+    "F7": "EEG 008",
+    "F5": "EEG 004",
+    "F3": "EEG 005",
+    "FZ": "EEG 012",
+    "F2": "EEG 006",
+    "F4": "EEG 015",
+    "FT7": "EEG 018",
+    "FC5": "EEG 009",
+    "FC3": "EEG 010",
+    "FC1": "EEG 011",
+    "FCZ": "EEG 013",
+    "FC2": "EEG 014",
+    "FC4": "EEG 022",
+    "FC6": "EEG 016",
+    "T7": "EEG 026",
+    "C5": "EEG 027",
+    "C3": "EEG 028",
+    "C1": "EEG 020",
+    "CZ": "EEG 030",
+    "C2": "EEG 032",
+    "C4": "EEG 033",
+    "C6": "EEG 034",
+    "T8": "EEG 024",
+    "TP7": "EEG 037",
+    "CP3": "EEG 038",
+    "CP1": "EEG 039",
+    "CPZ": "EEG 040",
+    "CP2": "EEG 041",
+    "CP6": "EEG 042",
+    "TP8": "EEG 035",
+    "P7": "EEG 044",
+    "P5": "EEG 045",
+    "P3": "EEG 046",
+    "P1": "EEG 047",
+    "PZ": "EEG 048",
+    "P2": "EEG 050",
+    "P4": "EEG 051",
+    "P6": "EEG 052",
+    "P8": "EEG 043",
+    "PO7": "EEG 053",
+    "PO5": "EEG 054",
+    "PO4": "EEG 055",
+    "PO6": "EEG 056",
+    "O1": "EEG 057",
+    "OZ": "EEG 058",
+    "O2": "EEG 059"
+   }
+  },
+  "biot": {
+   "rows": 11,
+   "by_position": 11,
+   "unmapped": 47,
+   "rel_err": 8.274165659855428e-08,
+   "mapping": {
+    "F7-T7": "EEG 008 \u2212 EEG 026",
+    "T7-P7": "EEG 026 \u2212 EEG 044",
+    "P7-O1": "EEG 044 \u2212 EEG 057",
+    "T8-P8": "EEG 024 \u2212 EEG 043",
+    "P8-O2": "EEG 043 \u2212 EEG 059",
+    "F3-C3": "EEG 005 \u2212 EEG 028",
+    "C3-P3": "EEG 028 \u2212 EEG 046",
+    "P3-O1": "EEG 046 \u2212 EEG 057",
+    "F4-C4": "EEG 015 \u2212 EEG 033",
+    "C4-P4": "EEG 033 \u2212 EEG 051",
+    "P4-O2": "EEG 051 \u2212 EEG 059"
+   }
+  }
+ },
+ "detection": {
+  "clean, sample bads kept (EEG 053 bad)": {
+   "flagged": [
+    "EEG 053",
+    "EEG 057"
+   ],
+   "segments": [],
+   "lowest": [
+    [
+     "EEG 053",
+     -0.021,
+     -4.33
+    ],
+    [
+     "EEG 057",
+     0.117,
+     -3.09
+    ],
+    [
+     "EEG 003",
+     0.239,
+     -1.99
+    ],
+    [
+     "EEG 018",
+     0.252,
+     -1.87
+    ],
+    [
+     "EEG 008",
+     0.266,
+     -1.74
+    ]
+   ]
+  },
+  "injected artifacts, bads cleared": {
+   "flagged": [
+    "EEG 025",
+    "EEG 040",
+    "EEG 053"
+   ],
+   "segments": [
+    [
+     40.0,
+     42.0
+    ]
+   ],
+   "lowest": [
+    [
+     "EEG 040",
+     -0.008,
+     -4.7
+    ],
+    [
+     "EEG 053",
+     -0.004,
+     -4.66
+    ],
+    [
+     "EEG 025",
+     0.006,
+     -4.58
+    ],
+    [
+     "EEG 003",
+     0.21,
+     -2.83
+    ],
+    [
+     "EEG 018",
+     0.229,
+     -2.67
+    ]
+   ]
+  }
+ }
+}

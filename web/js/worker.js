@@ -154,12 +154,14 @@ async function fmLoad(spec, progress) {
   return JSON.stringify(r);
 }
 
-// BrainOmni checkpoints are torch .pt files (a zip of raw storages): fetched
-// whole, cached, and parsed in Rust (no pickle code runs).
+// Whole-file model download with its config, cached in Cache Storage:
+// BrainOmni checkpoints are torch .pt files (a zip of raw storages, parsed in
+// Rust; no pickle code runs) installed with bo_install; with spec.kind set,
+// a braindecode EEG model's safetensors, installed with eeg_install.
 async function boLoad(spec, progress) {
   const o = JSON.parse(spec);
   const base = `https://huggingface.co/${o.repo}/resolve/${o.revision || 'main'}`;
-  const url = `${base}/${o.file}`, curl = `${base}/${o.config}`;
+  const url = `${base}/${o.file}`, curl = `${base}/${o.config || 'config.json'}`;
   const cache = (self.caches && await caches.open('fixelmeg-models-v1').catch(() => null)) || null;
   let cfg = null, buf = null, cached = false;
   if (cache) {
@@ -187,7 +189,7 @@ async function boLoad(spec, progress) {
     if (cache) { try { await cache.put(url, new Response(buf)); await cache.put(curl, new Response(cfg)); } catch (e) { } }
   }
   progress('building the model', 1);
-  const r = JSON.parse(eng.bo_install(o.id, o.role, cfg, buf));
+  const r = JSON.parse(o.kind ? eng.eeg_install(o.id, o.kind, buf) : eng.bo_install(o.id, o.role, cfg, buf));
   r.cached = cached; r.bytes = buf.length;
   return JSON.stringify(r);
 }
@@ -205,6 +207,7 @@ onmessage = async (e) => {
     else if (method === 'fm_embed') result = eng.fm_embed(args[0], progress);
     else if (method === 'bo_load') result = await boLoad(args[0], progress);
     else if (method === 'bo_recon') result = eng.bo_recon(args[0], progress);
+    else if (method === 'eeg_recon') result = eng.eeg_recon(args[0], progress);
     else if (method === 'build_anatomy') result = eng.build_anatomy(args[0], progress);
     else if (method === 'restore_labels') result = await restoreLabels(args[0], args[1]);
     else if (method === 'dicom_add_many') { for (const [name, buf] of args[0]) eng.dicom_add(name, buf); result = eng.dicom_series(); }

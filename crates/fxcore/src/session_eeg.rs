@@ -57,6 +57,28 @@ pub fn canon_name(n: &str) -> String {
     }
 }
 
+/// Electrode positions of a bundled standard montage in its head frame
+/// (metres), keyed by canonical name (first occurrence wins).
+pub fn montage_head_positions(name: &str) -> Vec<(String, V3)> {
+    let all: Value = serde_json::from_str(MONTAGES).unwrap_or(json!({}));
+    let m = &all[name];
+    let (Some(names), Some(pos)) = (m["names"].as_array(), m["pos"].as_array()) else { return vec![] };
+    let frame = match (v3(&m["nasion"]), v3(&m["lpa"]), v3(&m["rpa"])) {
+        (Some(n), Some(l), Some(r)) => head_frame(n, l, r),
+        _ => ([0.0; 3], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+    };
+    let mut out: Vec<(String, V3)> = vec![];
+    for (n, p) in names.iter().zip(pos) {
+        if let (Some(n), Some(p)) = (n.as_str(), v3(p)) {
+            let c = canon_name(n);
+            if !out.iter().any(|(k, _)| *k == c) {
+                out.push((c, to_head(p, &frame)));
+            }
+        }
+    }
+    out
+}
+
 fn v3(v: &Value) -> Option<V3> {
     let a = v.as_array()?;
     Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])

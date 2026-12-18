@@ -91,6 +91,22 @@ impl Engine {
         let r: fxcore::session_bo::BoTraceRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.bo_trace(&r).map(js).map_err(jerr)
     }
+    pub fn eeg_install(&mut self, model_id: &str, kind: &str, weights: &[u8]) -> Result<String, JsValue> {
+        self.s.eeg_install(model_id, kind, weights).map(js).map_err(jerr)
+    }
+    pub fn eeg_channel_map(&mut self) -> Result<String, JsValue> {
+        self.s.eeg_channel_map().map(js).map_err(jerr)
+    }
+    pub fn eeg_recon(&mut self, json: &str, progress: Function) -> Result<String, JsValue> {
+        let r: fxcore::session_bo::BoReconRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.eeg_recon(&r, &|s: &str, f: f64| {
+            let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
+        }).map(js).map_err(jerr)
+    }
+    pub fn eeg_trace(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_bo::BoTraceRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.eeg_trace(&r).map(js).map_err(jerr)
+    }
     pub fn fm_analyze(&mut self, json: &str) -> Result<String, JsValue> {
         let r: fxcore::session_fm::FmAnalyzeRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.fm_analyze(&r).map(js).map_err(jerr)

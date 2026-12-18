@@ -663,22 +663,23 @@
         <div class="ctl" data-view="fm">
           <h4>Model</h4>
           <div class="form">
-            <label>model<select id="fm-model"><option value="ubm-xtiny">UBM XTiny · 1.6M</option><option value="ubm-tiny" selected>UBM Tiny · 5.3M</option><option value="ubm-small">UBM Small · 21M</option><option value="ubm-base">UBM Base · 85M</option><option value="bo-tiny">BrainOmni Tiny · 11M (MEG + EEG)</option><option value="bo-base">BrainOmni Base · 33M (MEG + EEG)</option></select></label>
+            <label>model<select id="fm-model"><option value="ubm-xtiny">UBM XTiny · 1.6M</option><option value="ubm-tiny" selected>UBM Tiny · 5.3M</option><option value="ubm-small">UBM Small · 21M</option><option value="ubm-base">UBM Base · 85M</option><option value="bo-tiny">BrainOmni Tiny · 11M (MEG + EEG)</option><option value="bo-base">BrainOmni Base · 33M (MEG + EEG)</option><optgroup label="EEG models"><option value="labram">LaBraM · 5.8M (EEG)</option><option value="cbramod">CBraMod · 4.9M (EEG)</option><option value="eegpt">EEGPT · 25M (EEG)</option><option value="biot">BIOT · 3.4M (EEG)</option></optgroup></select></label>
             <label>device<select id="fm-dev"><option value="auto">auto (MEG when present)</option><option value="meg">MEG</option><option value="eeg">EEG</option></select></label>
           </div>
           <label class="check fm-ubm"><input id="fm-agree" type="checkbox"> I use these weights for non-commercial research (<a href="https://huggingface.co/facebook/universal-brain-tiny" target="_blank" rel="noopener">CC BY-NC 4.0</a>)</label>
           <button id="fm-load" class="btn primary wide">Download and load model</button><div class="out" id="fm-model-out"></div>
           <p class="hint fm-ubm">Only the tensors of one device are fetched from the Hugging Face Hub (Tiny MEG ≈ 22 MB) and kept in the browser cache. The encoder runs in Rust/WebAssembly and reproduces the reference PyTorch model to 1e-5 (validation/val_ubm.py).</p>
           <p class="hint fm-bo" style="display:none">BrainOmni (OpenTSLab, NeurIPS 2025, MIT) reads MEG and EEG together: each channel is tokenized and mapped onto 16 latent sources; embeddings are the sources' tokens after 11 transformer blocks. Weights (Tiny 49 MB, Base 147 MB) come from the Hugging Face Hub and stay in the browser cache; the Rust port matches the reference code (validation/val_brainomni.py).</p>
+          <p class="hint fm-eeg" style="display:none">EEG foundation models, ported from braindecode (BSD-3-Clause) and matched to it within 1.4e-5 (validation/val_eegfm.py): LaBraM (ICLR 2024) and CBraMod (ICLR 2025, 9,000 h of TUEG) tokenize 1 s of each channel, EEGPT (NeurIPS 2024) summarises each 250 ms across channels, BIOT (NeurIPS 2023) reads bipolar spectrograms. Channels are matched to each model's 10-20 names by name or, for numbered caps, by electrode position. Weights (3–100 MB) come from the Hugging Face Hub and stay in the browser cache.</p>
           <h4>Embed</h4>
           <div class="form">
             <label>windows<select id="fm-mode"><option value="continuous">continuous (sliding windows)</option><option value="epochs">epochs (after each event)</option></select></label>
-            <label class="fm-cont">window (s)<input id="fm-win" type="number" value="8" step="0.5" min="0.5" max="16"></label>
+            <label class="fm-cont">window (s)<input id="fm-win" type="number" value="8" step="0.5" min="0.5" max="30"></label>
             <label class="fm-cont">step (s)<input id="fm-step" type="number" value="4" step="0.5" min="0.5"></label>
-            <label class="fm-ep">window after event (s)<input id="fm-dur" type="number" value="1" step="0.5" min="0.5" max="8"></label>
+            <label class="fm-ep">window after event (s)<input id="fm-dur" type="number" value="1" step="0.5" min="0.5" max="16"></label>
             <label class="fm-ep">offset (s)<input id="fm-off" type="number" value="0" step="0.1"></label>
           </div>
-          <p class="hint">The model’s own preprocessing is applied to the current data: notch at 50/60 Hz harmonics, 0.1–75 Hz, 200 Hz, per-channel robust scaling, ±20 clipping; tokens are 0.5 s of one channel. Epochs come from step 3.</p>
+          <p class="hint" id="fm-pre-hint">The model’s own preprocessing is applied to the current data: notch at 50/60 Hz harmonics, 0.1–75 Hz, 200 Hz, per-channel robust scaling, ±20 clipping; tokens are 0.5 s of one channel. Epochs come from step 3.</p>
           <button id="fm-embed" class="btn primary wide">Embed and analyse</button><div class="out" id="fm-emb-out"></div>
           <h4>Analyses</h4>
           <div class="form">
@@ -693,8 +694,9 @@
           <button id="fm-bad" class="btn ghost wide" disabled>Mark unusual segments as BAD</button>
           <div class="formula" data-formula="ridgegcv"></div>
           <h4>Reconstruction: bad channels, artifacts, imputation</h4>
-          <p class="hint">BrainOmni's tokenizer (MIT, 24 MB) rebuilds each channel from the others: channels are hidden from the encoder in random groups and the decoder predicts them from the rest of the array. A channel the array cannot predict is likely broken; a 2 s window where many channels drop is an artifact. Bad channels are never shown to the encoder, so their reconstruction is an imputation.</p>
+          <p class="hint">A model rebuilds each channel from the others: channels are hidden in random groups and predicted from the rest of the array. A channel the array cannot predict is likely broken; a 2 s window where many channels drop is an artifact. Bad channels are never shown to the model, so their reconstruction is an imputation. BrainOmni's tokenizer (MIT, 24 MB) reads MEG and EEG; CBraMod (EEG) uses its pretraining head, which rebuilds hidden 1 s patches: whole channels are hidden to score channels and interleaved patches (space and time context) to score segments. Choosing CBraMod also makes it the embedding model.</p>
           <div class="form">
+            <label>model<select id="fm-rec-model"><option value="brainomni">BrainOmni tokenizer (MEG + EEG)</option><option value="cbramod">CBraMod (EEG)</option></select></label>
             <label>from (s)<input id="fm-rec-t0" type="number" value="0" step="10" min="0"></label>
             <label>to (s, empty = end)<input id="fm-rec-t1" type="number" step="10" min="0"></label>
             <label>channel groups<input id="fm-rec-folds" type="number" value="4" step="1" min="2" max="10"></label>

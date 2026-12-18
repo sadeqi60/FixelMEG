@@ -326,69 +326,14 @@ impl Session {
             w_off += nw;
             progress(&format!("reconstructing segment {}/{}", si + 1, segs.len()), (si + 1) as f64 / segs.len() as f64);
         }
-        // channel scores: median correlation; robust z within each sensor type over good channels
-        let score: Vec<f64> = (0..nc).map(|c| median(&mut corr[c * n_win..(c + 1) * n_win].iter().map(|&v| v as f64).collect::<Vec<_>>())).collect();
-        let mut z = vec![0f64; nc];
-        for ty in [bo::SENSOR_EEG, bo::SENSOR_MAG, bo::SENSOR_GRAD] {
-            let idx: Vec<usize> = (0..nc).filter(|&c| pre.types[c] == ty).collect();
-            if idx.len() < 4 {
-                continue;
-            }
-            let v: Vec<f64> = idx.iter().map(|&c| score[c]).collect();
-            let u: Vec<bool> = idx.iter().map(|&c| good[c]).collect();
-            for (k, zz) in robust_z(&v, &u).into_iter().enumerate() {
-                z[idx[k]] = zz;
-            }
-        }
-        let flagged: Vec<usize> = (0..nc).filter(|&c| z[c] < -req.z_chan).collect();
-        // window scores: each channel's drop below its own typical score; the
-        // window's score is the 10th percentile of those drops over good,
-        // unflagged channels, so an artifact in a tenth of the array shows
-        let use_c: Vec<bool> = (0..nc).map(|c| good[c] && !flagged.contains(&c)).collect();
-        let wscore: Vec<f64> = (0..n_win)
-            .map(|w| {
-                let mut v: Vec<f64> = (0..nc).filter(|&c| use_c[c] && score[c].is_finite()).map(|c| corr[c * n_win + w] as f64 - score[c]).collect();
-                if v.is_empty() {
-                    return f64::NAN;
-                }
-                v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let p = 0.1 * (v.len() - 1) as f64;
-                let (i, fr) = (p.floor() as usize, p - p.floor());
-                v[i] + fr * (v[(i + 1).min(v.len() - 1)] - v[i])
-            })
-            .collect();
-        let wz = robust_z(&wscore, &vec![true; n_win]);
         let mut wt = vec![];
         for &(a, len) in &segs {
             for w in 0..len / WIN {
                 wt.push((a + w * WIN) as f64 / sf);
             }
         }
-        let wlen = WIN as f64 / sf;
-        let mut segments: Vec<[f64; 2]> = vec![];
-        for w in 0..n_win {
-            if wz[w] < -req.z_seg {
-                let (s, e) = (wt[w], wt[w] + wlen);
-                match segments.last_mut() {
-                    Some(l) if (l[1] - s).abs() < 1e-9 => l[1] = e,
-                    _ => segments.push([s, e]),
-                }
-            }
-        }
-        let nf = |v: f64| if v.is_finite() { json!(v) } else { Value::Null };
-        let chans: Vec<Value> = (0..nc).map(|c| json!({"name": pre.names[c], "type": type_name(pre.types[c]), "bad": pre.bad[c], "score": nf(score[c]), "z": nf(z[c]), "flag": flagged.contains(&c)})).collect();
-        let by_type: Value = [bo::SENSOR_EEG, bo::SENSOR_MAG, bo::SENSOR_GRAD]
-            .iter()
-            .filter(|&&ty| pre.types.contains(&ty))
-            .map(|&ty| {
-                let mut v: Vec<f64> = (0..nc).filter(|&c| use_c[c] && pre.types[c] == ty).map(|c| score[c]).collect();
-                (type_name(ty).to_string(), json!(median(&mut v)))
-            })
-            .collect::<serde_json::Map<_, _>>()
-            .into();
-        Ok(json!({"channels": chans, "flagged": flagged.iter().map(|&c| pre.names[c].clone()).collect::<Vec<_>>(), "median_score": by_type,
-            "windows": {"t0": wt, "len": wlen, "score": wscore.iter().map(|&v| nf(v)).collect::<Vec<_>>(), "z": wz.iter().map(|&v| nf(v)).collect::<Vec<_>>()},
-            "segments": segments, "matrix": corr, "n_ch": nc, "n_win": n_win, "folds": folds, "seconds": (a1 - a0) as f64 / sf, "ms": now_ms() - t0}))
+        let good_v = good.clone();
+        Ok(recon_scores(ReconInput { corr, corr_seg: None, nc, n_win, names: &pre.names, types: &pre.types, bad: &pre.bad, good: &good_v, wt, wlen: WIN as f64 / sf, folds, seconds: (a1 - a0) as f64 / sf, z_chan: req.z_chan, z_seg: req.z_seg, t0 }))
     }
 
     /// Signal, leave-out reconstruction (imputation: the channel predicted
@@ -434,4 +379,92 @@ impl Session {
         Ok(json!({"channel": req.channel, "type": type_name(pre.types[ci]), "bad": pre.bad[ci], "t0": a as f64 / sf, "sfreq": sf, "signal": sig, "imputed": loo, "denoised": full,
             "r_imputed": cw(&loo), "r_denoised": cw(&full), "ms": now_ms() - t0}))
     }
+}
+
+/// Inputs of the reconstruction scoring shared by BrainOmni and CBraMod.
+pub(crate) struct ReconInput<'a> {
+    /// per channel and window, correlation of signal and reconstruction (n_ch x n_win)
+    pub corr: Vec<f32>,
+    /// correlations used for the window scores instead of `corr`, when given
+    pub corr_seg: Option<Vec<f32>>,
+    pub nc: usize,
+    pub n_win: usize,
+    pub names: &'a [String],
+    pub types: &'a [usize],
+    pub bad: &'a [bool],
+    pub good: &'a [bool],
+    /// window start times (s) and length (s)
+    pub wt: Vec<f64>,
+    pub wlen: f64,
+    pub folds: usize,
+    pub seconds: f64,
+    pub z_chan: f64,
+    pub z_seg: f64,
+    pub t0: f64,
+}
+
+/// Channel and segment scores from per-window reconstruction correlations.
+pub(crate) fn recon_scores(r: ReconInput) -> Value {
+    let ReconInput { corr, corr_seg, nc, n_win, names, types, bad, good, wt, wlen, folds, seconds, z_chan, z_seg, t0 } = r;
+    // channel scores: median correlation; robust z within each sensor type over good channels
+    let score: Vec<f64> = (0..nc).map(|c| median(&mut corr[c * n_win..(c + 1) * n_win].iter().map(|&v| v as f64).collect::<Vec<_>>())).collect();
+    let mut z = vec![0f64; nc];
+    for ty in [bo::SENSOR_EEG, bo::SENSOR_MAG, bo::SENSOR_GRAD] {
+        let idx: Vec<usize> = (0..nc).filter(|&c| types[c] == ty).collect();
+        if idx.len() < 4 {
+            continue;
+        }
+        let v: Vec<f64> = idx.iter().map(|&c| score[c]).collect();
+        let u: Vec<bool> = idx.iter().map(|&c| good[c]).collect();
+        for (k, zz) in robust_z(&v, &u).into_iter().enumerate() {
+            z[idx[k]] = zz;
+        }
+    }
+    let flagged: Vec<usize> = (0..nc).filter(|&c| z[c] < -z_chan).collect();
+    // window scores: each channel's drop below its own typical score; the
+    // window's score is the 10th percentile of those drops over good,
+    // unflagged channels, so an artifact in a tenth of the array shows
+    let use_c: Vec<bool> = (0..nc).map(|c| good[c] && !flagged.contains(&c)).collect();
+    let cs: &[f32] = corr_seg.as_deref().unwrap_or(&corr);
+    let score_s: Vec<f64> = match &corr_seg {
+        Some(m) => (0..nc).map(|c| median(&mut m[c * n_win..(c + 1) * n_win].iter().map(|&v| v as f64).collect::<Vec<_>>())).collect(),
+        None => score.clone(),
+    };
+    let wscore: Vec<f64> = (0..n_win)
+        .map(|w| {
+            let mut v: Vec<f64> = (0..nc).filter(|&c| use_c[c] && score[c].is_finite()).map(|c| cs[c * n_win + w] as f64 - score_s[c]).collect();
+            if v.is_empty() {
+                return f64::NAN;
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p = 0.1 * (v.len() - 1) as f64;
+            let (i, fr) = (p.floor() as usize, p - p.floor());
+            v[i] + fr * (v[(i + 1).min(v.len() - 1)] - v[i])
+        })
+        .collect();
+    let wz = robust_z(&wscore, &vec![true; n_win]);
+    let mut segments: Vec<[f64; 2]> = vec![];
+    for w in 0..n_win {
+        if wz[w] < -z_seg {
+            let (s, e) = (wt[w], wt[w] + wlen);
+            match segments.last_mut() {
+                Some(l) if (l[1] - s).abs() < 1e-9 => l[1] = e,
+                _ => segments.push([s, e]),
+            }
+        }
+    }
+    let nf = |v: f64| if v.is_finite() { json!(v) } else { Value::Null };
+    let chans: Vec<Value> = (0..nc).map(|c| json!({"name": names[c], "type": type_name(types[c]), "bad": bad[c], "score": nf(score[c]), "z": nf(z[c]), "flag": flagged.contains(&c)})).collect();
+    let by_type: Value = [bo::SENSOR_EEG, bo::SENSOR_MAG, bo::SENSOR_GRAD]
+        .iter()
+        .filter(|&&ty| types.contains(&ty))
+        .map(|&ty| {
+            let mut v: Vec<f64> = (0..nc).filter(|&c| use_c[c] && types[c] == ty).map(|c| score[c]).collect();
+            (type_name(ty).to_string(), json!(median(&mut v)))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    json!({"channels": chans, "flagged": flagged.iter().map(|&c| names[c].clone()).collect::<Vec<_>>(), "median_score": by_type,
+        "windows": {"t0": wt, "len": wlen, "score": wscore.iter().map(|&v| nf(v)).collect::<Vec<_>>(), "z": wz.iter().map(|&v| nf(v)).collect::<Vec<_>>()},
+        "segments": segments, "matrix": corr, "matrix_seg": corr_seg, "n_ch": nc, "n_win": n_win, "folds": folds, "seconds": seconds, "ms": now_ms() - t0})
 }

@@ -42,3 +42,4 @@ pub mod session_sleep;
 pub mod fm;
 pub mod session_fm;
 pub mod session_bo;
+pub mod session_eegfm;
