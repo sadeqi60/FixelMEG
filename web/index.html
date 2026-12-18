@@ -53,6 +53,7 @@
   <button data-view="coreg"><i>5</i><span>Coreg</span></button>
   <button data-view="source"><i>6</i><span>Source</span></button>
   <button data-view="conn"><i>7</i><span>Network</span></button>
+  <button data-view="explore" class="rail-explore"><i>✦</i><span>Explore</span></button>
   <button data-view="hmm"><i>8</i><span>States</span></button>
   <button data-view="sleep"><i>9</i><span>Sleep</span></button>
   <button data-view="ana"><i>10</i><span>Analyses</span></button>
@@ -192,6 +193,17 @@
   <div class="playerbar glass-card" id="pl-conn" style="grid-area:pl"></div>
   <div class="fig" id="f-ggseg-conn" style="grid-area:gg"></div><div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Graph metrics &amp; hubs</h3></div><div id="cn-graph" class="scroll"></div></div>
   <div class="fig" id="f-dyn" style="grid-area:dyn"></div><div class="fig" id="f-strength" style="grid-area:st"></div>
+  </div>
+</section>
+
+<!-- ============================================================ EXPLORE -->
+<section id="view-explore" class="view" data-title="Brain explorer">
+  <div class="sec-head">
+    <div><div class="kicker">Explore</div><h1>Brain explorer</h1><p class="lede">A glass brain built from this subject's anatomy. Click a region, deep structure, network node or sensor to see what the pipeline found for it; search by name, explode the view, or play the source time course.</p></div>
+    <div class="sec-tools" data-section="explore"></div>
+  </div>
+  <div class="dash">
+  <div class="fig" id="f-explorer" style="grid-area:ex"></div>
   </div>
 </section>
 
@@ -836,6 +848,29 @@
           </div>
           <button id="cn-run" class="btn primary wide">Compute connectivity</button><p class="hint">Several methods × bands run as a batch; switch between results on the matrix figure.</p><div class="out" id="cn-out"></div>
           <div class="formula" data-formula="wpli"></div><div class="formula" data-formula="coh"></div><div class="formula" data-formula="aec"></div><div class="formula" data-formula="graph"></div>
+        </div>
+        <div class="ctl" data-view="explore">
+          <h4>Brain explorer</h4>
+          <div class="form">
+            <label>atlas<select id="ex-atlas"></select></label>
+            <label>colour regions by<select id="ex-colorby"><option value="atlas">atlas colours</option><option value="activity">source activity at the time cursor</option><option value="peak">peak source activity</option><option value="hubs">network strength (hubs)</option><option value="modules">network modules</option></select></label>
+            <label>colour sensors by<select id="ex-sensorby"><option value="type">type and bad channels</option><option value="band">relative band power (PSD)</option><option value="flags">quality flags</option></select></label>
+            <label>band<select id="ex-band"><option value="0">delta 1–4 Hz</option><option value="1">theta 4–8 Hz</option><option value="2" selected>alpha 8–13 Hz</option><option value="3">beta 13–30 Hz</option><option value="4">gamma 30–45 Hz</option></select></label>
+            <label>explode<input id="ex-explode" type="range" min="0" max="1.5" step="0.01" value="0"></label>
+            <label>glass opacity<input id="ex-glass" type="range" min="0.02" max="0.6" step="0.01" value="0.16"></label>
+            <label>mesh spacing (mm, 0 = off)<input id="ex-grid" type="range" min="0" max="14" step="0.5" value="6"></label>
+          </div>
+          <div class="form">
+            <label class="check"><input id="ex-l-cortex" type="checkbox" checked> cortex</label>
+            <label class="check"><input id="ex-l-deep" type="checkbox" checked> deep structures</label>
+            <label class="check"><input id="ex-l-sensors" type="checkbox" checked> sensors</label>
+            <label class="check"><input id="ex-l-net" type="checkbox" checked> network</label>
+            <label class="check"><input id="ex-l-head" type="checkbox"> scalp</label>
+            <label class="check"><input id="ex-bloom" type="checkbox" checked> glow (bloom)</label>
+            <label class="check"><input id="ex-motion" type="checkbox" checked> motion (scan line, link pulses)</label>
+          </div>
+          <button id="ex-shot" class="btn wide">Save view as PNG</button>
+          <p class="hint">Drag to rotate, wheel to zoom, right-drag to pan. Click empty space to clear the selection. The explorer reuses the results of the other steps, so re-open it after computing a source estimate or connectivity.</p>
         </div>
         <!-- report -->
         <div class="ctl" data-view="report">

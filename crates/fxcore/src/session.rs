@@ -1267,6 +1267,38 @@ impl Session {
         Ok(json!({"dig": dig, "sensors": sens}))
     }
 
+    /// Every MEG and EEG channel with a position, bad ones included, in the MRI
+    /// frame (mm): name, type, channel index, bad flag, location and normal.
+    /// Feeds the 3D explorer, which needs names to link sensors to results.
+    pub fn sensor_layout(&self) -> Res<Value> {
+        let info = self.info()?;
+        let t = self.head_mri.ok_or("no coregistration")?;
+        let dm = info.dev_head_t.map(|d| t.compose(&d));
+        let out: Vec<Value> = info
+            .chs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let l = c.loc;
+                if !l[..3].iter().all(|x| x.is_finite()) || l[..3].iter().all(|x| *x == 0.0) {
+                    return None;
+                }
+                let (p, n) = if c.is_meg() {
+                    let m = dm?;
+                    (m.apply([l[0] as f64, l[1] as f64, l[2] as f64]), m.apply_dir([l[9] as f64, l[10] as f64, l[11] as f64]))
+                } else if c.type_str() == "eeg" {
+                    let p = t.apply([l[0] as f64, l[1] as f64, l[2] as f64]);
+                    let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-9);
+                    (p, [p[0] / r, p[1] / r, p[2] / r])
+                } else {
+                    return None;
+                };
+                Some(json!({"i": i, "name": c.name, "kind": c.type_str(), "bad": info.bads.contains(&c.name), "r": scale(p, 1e3), "n": n}))
+            })
+            .collect();
+        Ok(json!({"modality": self.active_modality(), "sensors": out}))
+    }
+
     // ---------------------------------------------------------- forward
     pub fn forward(&mut self) -> Res<Value> {
         if self.active_modality() == "eeg" {
