@@ -318,6 +318,30 @@ impl Engine {
     }
 
     // ---------------------------------------------------------------- MRI
+    // ---------------------------------------------------------------- DBS
+    pub fn dbs_install_template(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.dbs_install_template(buf).map(js).map_err(jerr)
+    }
+    pub fn dbs_use_session_mri(&mut self) -> Result<String, JsValue> {
+        self.s.dbs_use_session_mri().map(js).map_err(jerr)
+    }
+    pub fn dbs_load_preop(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.dbs_load_preop(buf).map(js).map_err(jerr)
+    }
+    pub fn dbs_load_postop(&mut self, buf: &[u8], is_ct: bool) -> Result<String, JsValue> {
+        self.s.dbs_load_postop(buf, is_ct).map(js).map_err(jerr)
+    }
+    pub fn dbs_normalize(&mut self, method: &str, grid: usize) -> Result<String, JsValue> {
+        self.s.dbs_normalize(method, grid).map(js).map_err(jerr)
+    }
+    pub fn dbs_coregister(&mut self, method: &str, grid: usize, brain_shift: bool) -> Result<String, JsValue> {
+        self.s.dbs_coregister(method, grid, brain_shift).map(js).map_err(jerr)
+    }
+    /// points: flat [x0,y0,z0,x1,...] in mm
+    pub fn dbs_map_points(&self, pts: &[f64], from: &str, to: &str) -> Result<String, JsValue> {
+        let p: Vec<[f64; 3]> = pts.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        self.s.dbs_map_points(&p, from, to).map(js).map_err(jerr)
+    }
     pub fn load_mri(&mut self, buf: &[u8]) -> Result<String, JsValue> {
         self.s.load_mri(buf).map(js).map_err(jerr)
     }

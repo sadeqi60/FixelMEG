@@ -763,6 +763,35 @@ fn main() {
                 write_f64(&format!("{}_dics_power.bin", args[3]), &pw);
             }
         }
+        "dbsnorm" => {
+            // fxcli dbsnorm MRI MNI METHOD GRID POINTS.json  -> JSON: MNI points mapped to native mm
+            use fxcore::dbs::api;
+            let mri = api::from_nifti(&nifti::read_volume(&std::fs::read(&args[2]).unwrap()).unwrap());
+            let mni = api::from_nifti(&nifti::read_volume(&std::fs::read(&args[3]).unwrap()).unwrap());
+            let m = api::Method::parse(&args[4]).expect("method");
+            let n: usize = args[5].parse().unwrap();
+            let pts = v3s(&serde_json::from_slice::<Value>(&std::fs::read(&args[6]).unwrap()).unwrap());
+            let t0 = std::time::Instant::now();
+            let t = api::normalize(&mri, &mni, m, n);
+            let secs = t0.elapsed().as_secs_f64();
+            let mapped: Vec<[f64; 3]> = pts.iter().map(|p| t.map_point(*p)).collect();
+            println!("{}", serde_json::json!({"secs": secs, "matrix": t.matrix.to_vec(), "before": t.metric_before, "after": t.metric_after, "max_disp": t.max_disp_mm, "mapped": mapped}));
+        }
+        "dbscoreg" => {
+            // fxcli dbscoreg POST PRE IS_CT METHOD GRID POINTS.json -> JSON: pre-op points mapped to post-op mm
+            use fxcore::dbs::api;
+            let post = api::from_nifti(&nifti::read_volume(&std::fs::read(&args[2]).unwrap()).unwrap());
+            let pre = api::from_nifti(&nifti::read_volume(&std::fs::read(&args[3]).unwrap()).unwrap());
+            let is_ct = args[4] == "1";
+            let m = api::Method::parse(&args[5]).expect("method");
+            let n: usize = args[6].parse().unwrap();
+            let pts = v3s(&serde_json::from_slice::<Value>(&std::fs::read(&args[7]).unwrap()).unwrap());
+            let t0 = std::time::Instant::now();
+            let t = api::coregister(&post, &pre, is_ct, false, m, n);
+            let secs = t0.elapsed().as_secs_f64();
+            let mapped: Vec<[f64; 3]> = pts.iter().map(|p| t.map_point(*p)).collect();
+            println!("{}", serde_json::json!({"secs": secs, "matrix": t.matrix.to_vec(), "before": t.metric_before, "after": t.metric_after, "mapped": mapped}));
+        }
         "info" => {
             let buf = std::fs::read(&args[2]).unwrap();
             let raw = fif::RawFif::open(&buf).unwrap();
