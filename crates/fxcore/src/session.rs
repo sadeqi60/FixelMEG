@@ -118,6 +118,8 @@ pub struct Session {
     pub prior_on: bool,
     /// foundation-model state (installed model, embeddings)
     pub fm: crate::session_fm::FmState,
+    /// SleepFM model and cached modality embeddings
+    pub sleepfm: crate::session_sleepfm::SleepFmState,
     /// event ids of each epochs condition (name, ids), as last epoched
     pub epoch_conds: Vec<(String, Vec<i64>)>,
     /// the current inverse operator was built with the fMRI prior
@@ -377,6 +379,9 @@ impl Session {
     pub fn load_edf(&mut self, buf: &[u8]) -> Res<Value> {
         let t0 = now_ms();
         let (rec, ann) = crate::eegio::read_edf(buf)?;
+        if rec.info.chs.is_empty() {
+            return Err("the EDF file has no signals (only annotations: load it as a hypnogram on the Sleep page)".into());
+        }
         let mut out = self.load_recording(rec, t0)?;
         self.annotations = ann.iter().map(|a| (a.onset, a.duration, a.desc.clone())).collect();
         out["annotations"] = json!(ann.iter().take(5000).map(|a| json!({"onset": a.onset, "duration": a.duration, "description": a.desc})).collect::<Vec<_>>());
@@ -410,6 +415,8 @@ impl Session {
         self.eeg_ref.clear();
         self.annotations.clear();
         self.hypnogram = None;
+        self.sleepfm.emb = None;
+        self.sleepfm.scored = None;
         self.compute_picks();
         let n_ssp = self.apply_ssp();
         self.filter_desc = String::new();

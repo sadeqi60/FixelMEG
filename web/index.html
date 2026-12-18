@@ -212,7 +212,7 @@
 <!-- ============================================================== SLEEP -->
 <section id="view-sleep" class="view" data-title="Sleep">
   <div class="sec-head">
-    <div><div class="kicker">Step 9</div><h1>Sleep</h1><p class="lede">Hypnogram, whole-night spectrogram and band power, sleep spindles and slow waves (YASA algorithms, in Rust), event densities per stage and sleep statistics.</p></div>
+    <div><div class="kicker">Step 9</div><h1>Sleep</h1><p class="lede">Automatic sleep staging with the SleepFM foundation model, hypnogram, whole-night spectrogram and band power, sleep spindles and slow waves (YASA algorithms, in Rust), event densities per stage and sleep statistics.</p></div>
     <div class="sec-tools" data-section="sleep"></div>
   </div>
   <div class="dash">
@@ -221,6 +221,9 @@
   <div class="fig" id="f-sl-band" style="grid-area:bp"></div>
   <div class="fig" id="f-sl-sp" style="grid-area:sa"></div>
   <div class="fig" id="f-sl-sw" style="grid-area:sw"></div>
+  <div class="fig" id="f-sl-fmhd" style="grid-area:hd"></div>
+  <div class="fig" id="f-sl-fmcm" style="grid-area:cm"></div>
+  <div class="fig" id="f-sl-fmmap" style="grid-area:mp"></div>
   <div class="glass-card tablecard" style="grid-area:st"><div class="card-head"><h3>Sleep statistics &amp; events</h3><span class="note" id="sl-note"></span></div><div id="sl-table" class="scroll"></div></div>
   </div>
 </section>
@@ -530,6 +533,17 @@
           </div>
           <label class="btn ghost small">Load hypnogram (EDF+, .txt, .csv)<input type="file" id="in-hyp" accept=".edf,.txt,.csv,.tsv" hidden></label>
           <div class="out" id="sl-hyp-out"></div>
+          <h4>Automatic staging (SleepFM)</h4>
+          <p class="hint">SleepFM (Thapa et al., Nature Medicine 2026), a polysomnography foundation model, with its released 5-class stager: one prediction per 5 s, averaged to 30 s epochs. It uses EEG/EOG, respiration, ECG and EMG channels, each group as one modality. Weights: 26 MB from Hugging Face, run in your browser.</p>
+          <label class="check"><input id="sfm-agree" type="checkbox"> I use these weights for non-commercial research (<a href="https://huggingface.co/braindecode/SleepFMStager" target="_blank" rel="noopener">CC BY-NC 4.0</a>)</label>
+          <div id="sfm-chans" class="sfm-chans"></div>
+          <div class="form">
+            <label>from (h)<input id="sfm-tmin" type="number" value="0" min="0" step="0.5"></label>
+            <label>to (h, 0 = end)<input id="sfm-tmax" type="number" value="0" min="0" step="0.5"></label>
+          </div>
+          <label class="check"><input id="sfm-use" type="checkbox" checked> use the predicted hypnogram for the analysis below</label>
+          <label class="check"><input id="sfm-abl" type="checkbox" checked> modality ablation (stage again without each modality)</label>
+          <button id="sfm-run" class="btn wide">Stage with SleepFM</button><div class="out" id="sfm-out"></div>
           <h4>Spindles</h4>
           <div class="form">
             <label>band (Hz)<span class="pair"><input id="sl-sp-lo" type="number" value="12" step="0.5"><input id="sl-sp-hi" type="number" value="15" step="0.5"></span></label>

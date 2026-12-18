@@ -292,3 +292,26 @@ grayordinate noise is present).
 Alignment uses the validated building blocks (condition RDMs, Spearman correlation and ridge decoding as in
 §11). Speed (browser, 4 threads): weights 196 MB for the tiny model (the 175 MB per-area readout is the same for
 every size) plus 2.5 MB of layout files; 3.8 s per 16 s window (3,256 tokens).
+
+## 15. SleepFM automatic sleep staging
+
+`val_sleepfm.py` (results in `val_sleepfm.json`; `fxcli sleepfm`) against braindecode 2.1's `SleepFMStager`
+(weights `braindecode/SleepFMStager`, bit-identical to the upstream `model_base` + `model_sleep_staging` checkpoints)
+on the SleepFM repository's demo PSG (2.4 h, 256 Hz: C3-A2, airflow, ECG, arm EMG), with the release's
+preprocessing re-implemented in NumPy/SciPy (mne EDF reading, 4th-order Butterworth low-pass `filtfilt`, `np.interp`
+to 128 Hz, standardisation).
+
+| Component | Reference | Result |
+|---|---|---|
+| Preprocessing + tokenizer (6 conv blocks with BatchNorm, ELU, LayerNorm), channel pooling, 6-layer encoder over 5-minute chunks, modality pooling, night Transformer, BiLSTM, 5-class layer | `SleepFMStager` logits → softmax, 4 modalities | max abs 4.2e-7, identical argmax for all 1,745 patches and 290 epochs |
+| Same, two channels in one modality and a missing modality | same | max abs 2.4e-7, identical stages |
+| Agreement metrics (Cohen's κ, per-stage F1) | scikit-learn `cohen_kappa_score`, `f1_score` | identical |
+
+Sleep-EDF Expanded (PhysioNet, cassette nights SC4001 and SC4002, a dataset SleepFM did not train on): the app's
+automatic channel grouping (Fpz-Cz, Pz-Oz and EOG as EEG/EOG, oro-nasal respiration, submental EMG at 1 Hz upsampled
+like MNE) and cropping of the 22–24 h recordings to the scored sleep period ±30 min give κ 0.74 and 0.76 against the
+human scoring (accuracy 80 % and 82 %, macro F1 0.77 and 0.78, in the range the SleepFM paper reports on external
+cohorts). Leaving out EEG/EOG collapses the staging (κ ≈ 0); leaving out respiration or EMG changes 3–6 % of epochs.
+
+Speed (browser, 4 threads): 26 MB download, 7 h of PSG staged in 22 s including the modality ablation.
+

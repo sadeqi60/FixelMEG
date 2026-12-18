@@ -1,0 +1,83 @@
+{
+ "edf": "demo_psg.edf",
+ "channels": {
+  "C3-A2": "BAS",
+  "Airflow": "RESP",
+  "EKG": "EKG",
+  "Arm EMG": "EMG"
+ },
+ "n_patches": 1745,
+ "probs_max_abs_diff": 4.172325134277344e-07,
+ "patch_argmax_agreement": 1.0,
+ "epoch_hypnogram_agreement": 1.0,
+ "scored_nights": [
+  {
+   "psg": "SC4001E0-PSG.edf",
+   "hours": 7.008333333333334,
+   "epochs": 841,
+   "kappa": 0.7382585683952319,
+   "accuracy": 0.7990487514863258,
+   "macro_f1": 0.765296735677083,
+   "f1": [
+    0.8150470219435737,
+    0.4755244755244755,
+    0.8181818181818182,
+    0.7823691460055097,
+    0.935361216730038
+   ],
+   "modalities": {
+    "BAS": [
+     "Fpz-Cz",
+     "Pz-Oz",
+     "EOG horizontal"
+    ],
+    "RESP": [
+     "Resp oro-nasal"
+    ],
+    "EMG": [
+     "EMG submental"
+    ]
+   },
+   "ablation_kappa": {
+    "BAS": -0.0012943675894724926,
+    "RESP": 0.7584516870233786,
+    "EMG": 0.7134434049613712
+   }
+  },
+  {
+   "psg": "SC4002E0-PSG.edf",
+   "hours": 9.4,
+   "epochs": 1127,
+   "kappa": 0.7619223028058971,
+   "accuracy": 0.8234250221827861,
+   "macro_f1": 0.7772940279032019,
+   "f1": [
+    0.9064327485380117,
+    0.5225225225225225,
+    0.8201603665521191,
+    0.8983364140480592,
+    0.7390180878552972
+   ],
+   "modalities": {
+    "BAS": [
+     "Fpz-Cz",
+     "Pz-Oz",
+     "EOG horizontal"
+    ],
+    "RESP": [
+     "Resp oro-nasal"
+    ],
+    "EMG": [
+     "EMG submental"
+    ]
+   },
+   "ablation_kappa": {
+    "BAS": 0.0,
+    "RESP": 0.7598721590909091,
+    "EMG": 0.7376501151174877
+   }
+  }
+ ],
+ "metrics_match_sklearn": true,
+ "pass": true
+}

@@ -8,3 +8,4 @@ pub mod brainomni;
 pub mod analysis;
 pub mod eegfm;
 pub mod fslr;
+pub mod sleepfm;
