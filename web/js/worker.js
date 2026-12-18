@@ -229,7 +229,7 @@ async function boLoad(spec, progress) {
     if (cache) { try { await cache.put(url, new Response(buf)); await cache.put(curl, new Response(cfg)); } catch (e) { } }
   }
   progress('building the model', 1);
-  const r = JSON.parse(o.kind === 'sleepfm' ? eng.sleepfm_install(buf) : o.kind ? eng.eeg_install(o.id, o.kind, buf) : eng.bo_install(o.id, o.role, cfg, buf));
+  const r = JSON.parse(o.kind === 'biomedclip' ? eng.bmc_install(buf, cfg) : o.kind === 'sleepfm' ? eng.sleepfm_install(buf) : o.kind ? eng.eeg_install(o.id, o.kind, buf) : eng.bo_install(o.id, o.role, cfg, buf));
   r.cached = cached; r.bytes = buf.length;
   return JSON.stringify(r);
 }
@@ -332,10 +332,13 @@ async function mslLoad(spec, files, progress) {
 // Render the T1 slices, embed them (WebGPU, else CPU threads) and analyse.
 async function mslRun(req, device, progress) {
   const t0 = performance.now();
+  const model = JSON.parse(req).model || 'biomedclip';
+  eng.msl_use(model);
   const pix = eng.msl_slices(req);
   const n = eng.msl_n_images();
   let dev = 'cpu';
-  if (device !== 'cpu' && navigator.gpu) {
+  // BiomedCLIP (~17 GFLOP per slice) runs on the CPU threads; MedSigLIP (~1 TFLOP) on WebGPU when available
+  if (model === 'medsiglip' && device !== 'cpu' && navigator.gpu) {
     try {
       const emb = await msl_embed_gpu(pix, n, progress);
       eng.msl_set_embeddings(emb);

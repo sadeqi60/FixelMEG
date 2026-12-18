@@ -148,7 +148,7 @@
   <div class="fig" id="f-anat3d" style="grid-area:a3"></div><div class="fig" id="f-deep" style="grid-area:dp"></div>
   <div class="fig" id="f-ggseg-atlas" style="grid-area:gg"></div><div class="glass-card tablecard" style="grid-area:at"><div class="card-head"><h3>Atlas regions</h3><span class="note" id="atlas-note"></span></div><div id="atlas-table" class="scroll"></div></div>
   <div class="fig" id="f-msl" style="grid-area:ms"></div>
-  <div class="glass-card tablecard" style="grid-area:mst"><div class="card-head"><h3>MedSigLIP slices</h3><span class="note" id="msl-note">optional · research use</span></div><div id="msl-table" class="scroll"><p class="hint pad">Google's MedSigLIP (a 400M-parameter medical image encoder and a 400M-parameter text encoder) embeds slices of the T1 in Rust, on WebGPU when available. Each slice is scored for left–right asymmetry (slice vs its mirror image) and for how much it differs from its neighbours; with the text encoder, zero-shot prompts and free-text search rank the slices. Research use only, not a diagnosis.</p></div></div>
+  <div class="glass-card tablecard" style="grid-area:mst"><div class="card-head"><h3>Slice screen</h3><span class="note" id="msl-note">optional · research use</span></div><div id="msl-table" class="scroll"><p class="hint pad">A medical image–text model (Microsoft BiomedCLIP, no account needed, or Google MedSigLIP) embeds slices of the T1 in Rust. Each slice is scored for left–right asymmetry (slice vs its mirror image) and for how much it differs from its neighbours; with the text encoder, zero-shot prompts and free-text search rank the slices. Research use only, not a diagnosis.</p></div></div>
   <div class="fig" id="f-fs3d" style="grid-area:fs"></div>
   <div class="glass-card tablecard" style="grid-area:fst"><div class="card-head"><h3>FreeSurfer parcellation &amp; morphometry</h3><span class="note" id="fs-note">optional · read with neuroformats-rs</span></div><div id="fs-table" class="scroll"><p class="hint pad">Load FreeSurfer subject files (surf/lh.white, lh.curv, lh.thickness, label/lh.aparc.annot, *.label, *.mgh overlays) from the Data step or the controls panel. Region tables then list each parcel's colour, size and mean morphometry.</p></div></div>
   </div>
@@ -490,16 +490,17 @@
           </div>
           <div class="out" id="fs-out"></div>
           <p class="hint">Surfaces, curvature/thickness, MGH overlays, annotations and labels are parsed in Rust with <b>neuroformats-rs</b>, which also supplies the colours (annotation colour tables, viridis for values) and writes any 3D view as glTF, PLY or OBJ (figure export menu).</p>
-          <h4>MedSigLIP (Google) <span class="badge opt">optional</span></h4>
+          <h4>Medical image model <span class="badge opt">optional</span></h4>
           <div class="form col">
-            <label>weights from<select id="msl-src"><option value="hub" selected>Hugging Face Hub (your token)</option><option value="local">files on this computer</option></select></label>
+            <label>model<select id="msl-model"><option value="biomedclip" selected>BiomedCLIP · Microsoft, MIT, no account (0.8 GB, fast on CPU)</option><option value="medsiglip">MedSigLIP · Google, needs Hugging Face access (1.7–3.5 GB, WebGPU)</option></select></label>
+            <label class="msl-g">weights from<select id="msl-src"><option value="hub" selected>Hugging Face Hub (your token)</option><option value="local">files on this computer</option></select></label>
             <label class="msl-hub">Hugging Face token<input id="msl-token" type="password" autocomplete="off" placeholder="hf_…"></label>
             <label class="check msl-hub"><input id="msl-remember" type="checkbox"> remember the token in this browser</label>
             <label class="msl-local" style="display:none">MedSigLIP files<input id="msl-files" type="file" multiple accept=".safetensors,.json"></label>
-            <label class="check"><input id="msl-text" type="checkbox" checked> text encoder (zero-shot labels and search, +1.7 GB)</label>
+            <label class="check msl-g"><input id="msl-text" type="checkbox" checked> text encoder (zero-shot labels and search, +1.7 GB)</label>
           </div>
-          <label class="check"><input id="msl-agree" type="checkbox"> I accept the <a href="https://developers.google.com/health-ai-developer-foundations/terms" target="_blank" rel="noopener">Health AI Developer Foundations terms</a> (research use, not for diagnosis)</label>
-          <button id="msl-load" class="btn wide" data-tip="google/medsiglip-448 is gated: accept its terms on huggingface.co, then use a read token (sent only to huggingface.co). Weights stream into the engine one tensor at a time and stay in the browser cache.">Download and load MedSigLIP</button>
+          <label class="check msl-g"><input id="msl-agree" type="checkbox"> I accept the <a href="https://developers.google.com/health-ai-developer-foundations/terms" target="_blank" rel="noopener">Health AI Developer Foundations terms</a> (research use, not for diagnosis)</label>
+          <button id="msl-load" class="btn wide" data-tip="BiomedCLIP downloads from the Hugging Face Hub without an account. google/medsiglip-448 is gated: accept its terms on huggingface.co, then use a read token (sent only to huggingface.co). Weights stay in the browser cache.">Download and load model</button>
           <div class="progress"><div id="msl-bar"></div></div><div class="out" id="msl-out"></div>
           <div class="checks"><label class="check"><input data-msl-plane="axial" type="checkbox" checked> axial</label><label class="check"><input data-msl-plane="coronal" type="checkbox"> coronal</label><label class="check"><input data-msl-plane="sagittal" type="checkbox"> sagittal</label></div>
           <div class="form">
@@ -514,7 +515,7 @@
           <button id="msl-run" class="btn primary wide" disabled>Embed and screen slices</button><div class="out" id="msl-run-out"></div>
           <div class="form col"><label>search slices<span class="pair"><input id="msl-query" type="search" placeholder="e.g. enlarged ventricles"><button class="btn small" id="msl-search">search</button></span></label>
             <label>colour by<select id="msl-color"><option value="auto">auto (query, else flags)</option><option value="asymmetry">asymmetry z</option><option value="novelty">novelty z</option><option value="query">query match</option></select></label></div>
-          <p class="hint">MedSigLIP (Google Health AI Developer Foundations) was trained on de-identified medical images, including CT and MRI slices, with their reports. The Rust port matches Hugging Face transformers to 2e-7 (validation/val_medsiglip.py); weights are kept as f16 (cosine to f32 &gt; 0.99999). About 1 TFLOP per slice: a second or two on a recent GPU, 15–30 s on CPU threads. Not a medical device.</p>
+          <p class="hint"><b>BiomedCLIP</b> (Microsoft, MIT licence) was trained on 15 million figure–caption pairs from PubMed Central; the Rust port matches open_clip to 3e-7 on the real weights (validation/val_biomedclip.py) and takes about half a second per slice on CPU threads. <b>MedSigLIP</b> (Google Health AI Developer Foundations) was trained on medical images including CT and MRI slices; its port matches transformers to 2e-7 (validation/val_medsiglip.py), about 1 TFLOP per slice: a second or two on a recent GPU. Neither is a medical device.</p>
         </div>
         <!-- coreg -->
         <div class="ctl" data-view="coreg">

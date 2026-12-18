@@ -570,9 +570,13 @@ mod msl {
         pub tokenizer: Option<Tokenizer>,
         pub model: Option<Rc<Siglip>>,
         pub gpu: Option<Rc<(fxgpu::GpuContext, fxgpu::vit::VitGpu)>>,
+        /// BiomedCLIP (Microsoft, MIT, ungated)
+        pub bmc: Option<Rc<fxcore::fm::biomedclip::BiomedClip>>,
+        /// model used by msl_embed_cpu / msl_analyze: "biomedclip" or "medsiglip"
+        pub active: &'static str,
     }
     thread_local! {
-        pub static ST: RefCell<State> = const { RefCell::new(State { builder: None, tokenizer: None, model: None, gpu: None }) };
+        pub static ST: RefCell<State> = const { RefCell::new(State { builder: None, tokenizer: None, model: None, gpu: None, bmc: None, active: "biomedclip" }) };
     }
     pub fn begin(cfg: &str, tok: &str) -> Result<(), String> {
         let c = Config::from_json(cfg)?;
@@ -619,7 +623,35 @@ impl Engine {
             let out = serde_json::json!({"vision": m.vision.is_some(), "text": m.text.is_some() && has_tok, "params": b.n_params, "config": cfg});
             s.model = Some(std::rc::Rc::new(m));
             s.gpu = None;
+            s.active = "medsiglip";
             Ok(out.to_string())
+        })
+        .map_err(jerr)
+    }
+    /// Install BiomedCLIP from open_clip_pytorch_model.bin and tokenizer.json.
+    pub fn bmc_install(&mut self, bin: Vec<u8>, tokenizer: &str) -> Result<String, JsValue> {
+        let ws = fxcore::fm::st::Weights::from_torch(&bin).map_err(jerr)?;
+        drop(bin);
+        let n = ws.n_params();
+        let m = fxcore::fm::biomedclip::BiomedClip::from_weights(&ws, tokenizer).map_err(jerr)?;
+        drop(ws);
+        msl::ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.bmc = Some(std::rc::Rc::new(m));
+            s.active = "biomedclip";
+        });
+        Ok(serde_json::json!({"vision": true, "text": true, "params": n, "model": "biomedclip"}).to_string())
+    }
+    /// Choose the model for the next slice run ("biomedclip" or "medsiglip").
+    pub fn msl_use(&mut self, kind: &str) -> Result<(), JsValue> {
+        msl::ST.with(|s| {
+            let mut s = s.borrow_mut();
+            match kind {
+                "biomedclip" if s.bmc.is_some() => s.active = "biomedclip",
+                "medsiglip" if s.model.is_some() => s.active = "medsiglip",
+                _ => return Err(format!("{kind} is not loaded")),
+            }
+            Ok(())
         })
         .map_err(jerr)
     }
@@ -649,24 +681,45 @@ impl Engine {
     pub fn msl_thumbs(&self) -> Uint8Array {
         Uint8Array::from(&self.s.msl_thumbs()[..])
     }
-    /// Image embeddings on the CPU threads (f16 weights).
+    /// Image embeddings on the CPU threads (active model).
     pub fn msl_embed_cpu(&mut self, pix: &[f32], progress: Function) -> Result<String, JsValue> {
         let n = self.s.msl.n_img;
-        let m = msl::ST.with(|s| s.borrow().model.clone()).ok_or_else(|| jerr("load MedSigLIP first".into()))?;
-        let nl = m.cfg.vision.layers;
+        let (active, bmc, m) = msl::ST.with(|s| {
+            let s = s.borrow();
+            (s.active, s.bmc.clone(), s.model.clone())
+        });
+        let say = |i: usize, f: f64, dev: &str| {
+            let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(&format!("{dev} on CPU threads: image {} of {n}", i + 1)), &JsValue::from(f));
+        };
         let mut emb = Vec::new();
+        if active == "biomedclip" {
+            let b = bmc.ok_or_else(|| jerr("load BiomedCLIP first".into()))?;
+            let per = 3 * fxcore::fm::biomedclip::IMAGE * fxcore::fm::biomedclip::IMAGE;
+            if pix.len() != n * per {
+                return Err(jerr("slices were rendered for another model".into()));
+            }
+            let bs = 8;
+            let mut i0 = 0;
+            while i0 < n {
+                let nb = bs.min(n - i0);
+                say(i0, i0 as f64 / n as f64, "BiomedCLIP");
+                emb.extend(b.embed_images(&pix[i0 * per..(i0 + nb) * per], nb));
+                i0 += nb;
+            }
+            return self.s.msl_set_embeddings(emb).map(js).map_err(jerr);
+        }
+        let m = m.ok_or_else(|| jerr("load MedSigLIP first".into()))?;
+        let nl = m.cfg.vision.layers;
         let per = 3 * m.cfg.image_size * m.cfg.image_size;
+        if pix.len() != n * per {
+            return Err(jerr("slices were rendered for another model".into()));
+        }
         // a few images per pass keeps memory bounded
         let bs = 2;
         let mut i0 = 0;
         while i0 < n {
             let nb = bs.min(n - i0);
-            let e = m
-                .embed_images(&pix[i0 * per..(i0 + nb) * per], nb, &mut |l| {
-                    let f = (i0 * nl + l * nb) as f64 / (n * nl) as f64;
-                    let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(&format!("MedSigLIP on CPU threads: image {} of {n}", i0 + 1)), &JsValue::from(f));
-                })
-                .map_err(jerr)?;
+            let e = m.embed_images(&pix[i0 * per..(i0 + nb) * per], nb, &mut |l| say(i0, (i0 * nl + l * nb) as f64 / (n * nl) as f64, "MedSigLIP")).map_err(jerr)?;
             emb.extend(e);
             i0 += nb;
         }
@@ -679,19 +732,30 @@ impl Engine {
     /// and query with the text encoder when it is loaded.
     pub fn msl_analyze(&mut self, req: &str) -> Result<String, JsValue> {
         let mut r: fxcore::session_medsiglip::AnalyzeRequest = serde_json::from_str(req).map_err(|e| jerr(e.to_string()))?;
-        let m = msl::ST.with(|s| s.borrow().model.clone()).ok_or_else(|| jerr("load MedSigLIP first".into()))?;
-        let has_text = m.text.is_some() && m.tokenizer.is_some();
-        if !has_text {
-            r.prompts.clear();
-            r.query.clear();
-        }
+        let (active, bmc, m) = msl::ST.with(|s| {
+            let s = s.borrow();
+            (s.active, s.bmc.clone(), s.model.clone())
+        });
         let mut texts = r.prompts.clone();
         if !r.query.trim().is_empty() {
             texts.push(r.query.clone());
         }
-        let te = if texts.is_empty() { vec![] } else { m.embed_texts(&texts).map_err(jerr)? };
-        let mut v = fxcore::session_medsiglip::analyze(&self.s.msl, &r, &te, m.logit_scale, m.logit_bias).map_err(jerr)?;
+        let (te, scale, bias, has_text) = if active == "biomedclip" {
+            let b = bmc.ok_or_else(|| jerr("load BiomedCLIP first".into()))?;
+            (if texts.is_empty() { vec![] } else { b.embed_texts(&texts) }, b.logit_scale, None, true)
+        } else {
+            let m = m.ok_or_else(|| jerr("load MedSigLIP first".into()))?;
+            let has_text = m.text.is_some() && m.tokenizer.is_some();
+            if !has_text {
+                r.prompts.clear();
+                r.query.clear();
+                texts.clear();
+            }
+            (if texts.is_empty() { vec![] } else { m.embed_texts(&texts).map_err(jerr)? }, m.logit_scale, Some(m.logit_bias), has_text)
+        };
+        let mut v = fxcore::session_medsiglip::analyze(&self.s.msl, &r, &te, scale, bias).map_err(jerr)?;
         v["text_encoder"] = serde_json::json!(has_text);
+        v["model"] = serde_json::json!(active);
         self.s.msl.last = Some(v.clone());
         Ok(v.to_string())
     }

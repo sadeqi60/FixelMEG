@@ -1,7 +1,8 @@
-// MedSigLIP on the T1 MRI (MRI step): Google's medical image–text encoder
-// (google/medsiglip-448, Health AI Developer Foundations terms, gated on the
-// Hugging Face Hub) run in Rust: WebGPU for the image encoder when available,
-// CPU threads otherwise. Slices of the conformed T1 are embedded and scored
+// Medical image–text models on the T1 MRI (MRI step), run in Rust:
+// Microsoft BiomedCLIP (MIT, ungated, the default: no account or token; CPU
+// threads, ~0.5 s per slice) or Google MedSigLIP (google/medsiglip-448,
+// Health AI Developer Foundations terms, gated: the user's own Hugging Face
+// token or local files; WebGPU when available, CPU threads otherwise). Slices of the conformed T1 are embedded and scored
 // for left–right asymmetry and for how much each differs from its
 // neighbours; with the text encoder, zero-shot prompts and free-text search.
 // A research tool, not a diagnosis.
@@ -10,7 +11,7 @@ import { $, S, eng, toast, fmtMs, esc, job, busy, csvRows, table, kv, record } f
 import { Figure } from './fig.js';
 import { gotoVoxel } from './anat.js';
 
-const M = { loaded: null, r: null, thumbs: null, sel: -1 };
+const M = { loaded: null, models: {}, r: null, thumbs: null, sel: -1 };
 const TOKEN_KEY = 'fixelmeg-hf-token';
 export const DEFAULT_PROMPTS = [
   'a T1-weighted brain MRI with no abnormality',
@@ -34,6 +35,31 @@ function setupControls() {
     document.querySelectorAll('.msl-local').forEach(e => { e.style.display = local ? '' : 'none'; });
   };
   $('msl-src').onchange();
+  $('msl-model').onchange = () => {
+    const g = $('msl-model').value === 'medsiglip';
+    document.querySelectorAll('.msl-g').forEach(e => { e.style.display = g ? '' : 'none'; });
+    if (g) $('msl-src').onchange(); else document.querySelectorAll('.msl-hub, .msl-local').forEach(e => { e.style.display = 'none'; });
+    $('msl-run').disabled = !M.models[$('msl-model').value];
+  };
+  $('msl-model').onchange();
+}
+
+const BMC = { kind: 'biomedclip', repo: 'microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224', revision: '9f341de24bfb00180f1b847274256e9b65a3a32e', file: 'open_clip_pytorch_model.bin', config: 'tokenizer.json', size: 783705670 };
+
+export async function loadBiomedClip() {
+  const bar = $('msl-bar');
+  const r = await job('BiomedCLIP download and install', () => eng.json('bo_load', [JSON.stringify(BMC)], (m, f) => {
+    if (f >= 0) { bar.style.width = `${(100 * f).toFixed(1)}%`; $('msl-out').textContent = m; }
+  }));
+  M.models.biomedclip = r; M.loaded = r;
+  $('msl-out').innerHTML = kv('model', 'BiomedCLIP') + kv('parameters', `${(r.params / 1e6).toFixed(0)} M`) + kv('weights', `${(r.bytes / 1e9).toFixed(2)} GB${r.cached ? ' (cached)' : ''}`);
+  $('msl-run').disabled = false;
+  toast('BiomedCLIP loaded', 'ok');
+  return r;
+}
+
+export async function loadModel(opts = {}) {
+  return (opts.model || $('msl-model').value) === 'medsiglip' ? loadMedSiglip(opts) : loadBiomedClip();
 }
 
 export async function loadMedSiglip(opts = {}) {
@@ -54,8 +80,8 @@ export async function loadMedSiglip(opts = {}) {
   const r = await job('MedSigLIP download and install', () => eng.json('msl_load', [JSON.stringify(spec), files], (m, f) => {
     if (f >= 0) { bar.style.width = `${(100 * f).toFixed(1)}%`; $('msl-out').textContent = m; }
   }));
-  M.loaded = r;
-  $('msl-out').innerHTML = kv('source', esc(r.source)) + kv('encoders', [r.vision && 'image', r.text && 'text'].filter(Boolean).join(' + ')) +
+  M.loaded = r; M.models.medsiglip = r;
+  $('msl-out').innerHTML = kv('model', 'MedSigLIP') + kv('source', esc(r.source)) + kv('encoders', [r.vision && 'image', r.text && 'text'].filter(Boolean).join(' + ')) +
     kv('parameters', `${(r.params / 1e6).toFixed(0)} M`) + kv('weights', `${(r.bytes / 1e9).toFixed(2)} GB${r.cached ? ' (cached)' : ''}`);
   $('msl-run').disabled = false;
   toast(`MedSigLIP loaded (${[r.vision && 'image', r.text && 'text'].filter(Boolean).join(' + ')} encoder)`, 'ok');
@@ -63,20 +89,22 @@ export async function loadMedSiglip(opts = {}) {
 }
 
 function request() {
+  const model = $('msl-model').value;
   const planes = [...document.querySelectorAll('[data-msl-plane]:checked')].map(e => e.dataset.mslPlane);
   return {
     planes: planes.length ? planes : ['axial'], per_plane: +$('msl-n').value || 16, mirror: $('msl-mirror').checked,
-    brain_only: $('msl-brain').checked, coverage: +$('msl-cov').value || 0.7, size: 448,
+    brain_only: $('msl-brain').checked, coverage: +$('msl-cov').value || 0.7,
+    model, size: model === 'medsiglip' ? 448 : 224, norm: model === 'medsiglip' ? 'siglip' : 'clip',
     prompts: $('msl-prompts').value.split('\n').map(s => s.trim()).filter(Boolean), query: $('msl-query').value.trim(), z: +$('msl-z').value || 3,
   };
 }
 
 export async function runMedSiglip(opts = {}) {
   if (!S.hasMri) throw new Error('load a T1 MRI first (Data step)');
-  if (!M.loaded) throw new Error('load MedSigLIP first');
   const req = { ...request(), ...opts };
+  if (!M.models[req.model]) throw new Error(`load ${req.model === 'medsiglip' ? 'MedSigLIP' : 'BiomedCLIP'} first`);
   const bar = $('msl-bar');
-  const r = await job('MedSigLIP slices', () => eng.json('msl_run', [JSON.stringify(req), opts.device || $('msl-dev').value], (m, f) => {
+  const r = await job(`${req.model === 'medsiglip' ? 'MedSigLIP' : 'BiomedCLIP'} slices`, () => eng.json('msl_run', [JSON.stringify(req), opts.device || $('msl-dev').value], (m, f) => {
     if (f >= 0) { bar.style.width = `${(100 * f).toFixed(1)}%`; $('msl-run-out').textContent = m; }
     else if (f === -2) toast(m);
   }));
@@ -92,7 +120,7 @@ export async function runMedSiglip(opts = {}) {
 export async function searchMedSiglip(query) {
   if (!M.r) throw new Error('embed the slices first');
   const req = { ...request(), query: query ?? $('msl-query').value.trim() };
-  const r = await job('MedSigLIP search', () => eng.json('msl_analyze', [JSON.stringify(req)]));
+  const r = await job('Slice search', () => eng.json('msl_analyze', [JSON.stringify(req)]));
   r.device = M.r.device; r.n_images = M.r.n_images; r.embed_ms = M.r.embed_ms;
   show(r);
   return r;
@@ -150,9 +178,9 @@ function score(i) {
 }
 
 const fGrid = new Figure($('f-msl'), {
-  id: 'medsiglip', section: 'mri', title: 'MedSigLIP slice screen', zoom: null,
-  subtitle: 'T1 slices embedded by Google MedSigLIP · bar = asymmetry / novelty z or query match · red = flagged · click a slice to open it in the viewer · research use only',
-  empty: 'Load MedSigLIP and embed slices (MedSigLIP, left panel).',
+  id: 'medsiglip', section: 'mri', title: 'Medical-model slice screen', zoom: null,
+  subtitle: 'T1 slices embedded by BiomedCLIP or MedSigLIP · bar = asymmetry / novelty z or query match · red = flagged · click a slice to open it in the viewer · research use only',
+  empty: 'Load a medical image model and embed slices (Medical image model, left panel).',
   ready: () => !!M.r && !!M.thumbs,
   render(ctx, w, h, f, pal) {
     const r = M.r, n = r.slices.length, T = 96;
@@ -199,7 +227,7 @@ const fGrid = new Figure($('f-msl'), {
     return csvRows(['plane', 'index', 'ras_x', 'ras_y', 'ras_z', 'asymmetry', 'asymmetry_z', 'novelty', 'novelty_z', 'unusual', ...r.prompts.map(p => `p: ${p}`), ...(r.query ? [`p: ${r.query}`] : [])],
       r.slices.map((s, i) => [s.plane, s.index, ...s.ras.map(v => v.toFixed(1)), fmt(s.asymmetry, 5), fmt(s.asymmetry_z, 2), fmt(s.novelty, 5), fmt(s.novelty_z, 2), s.unusual ? 1 : 0, ...(r.probs[i] || []).map(v => v.toFixed(5)), ...(r.query ? [fmt(s.query_p, 5)] : [])]));
   },
-  json() { const r = M.r; return { model: 'google/medsiglip-448', device: r.device, z: r.z, prompts: r.prompts, mean_probs: r.mean_probs, query: r.query, slices: r.slices }; },
+  json() { const r = M.r; return { model: r.model === 'medsiglip' ? 'google/medsiglip-448' : BMC.repo, device: r.device, z: r.z, prompts: r.prompts, mean_probs: r.mean_probs, query: r.query, slices: r.slices }; },
 });
 
 window.addEventListener('fx-mri-loaded', () => { M.r = null; M.thumbs = null; fGrid.redraw(); $('msl-table').innerHTML = ''; });
@@ -207,7 +235,7 @@ window.addEventListener('fx-mri-loaded', () => { M.r = null; M.thumbs = null; fG
 function wire() {
   setupControls();
   const on = (id, f) => { const b = $(id); if (!b) return; b.onclick = async () => { busy(b, true); try { await f(); } catch (e) { toast(String(e.message || e), true); } finally { busy(b, false); } }; };
-  on('msl-load', () => loadMedSiglip());
+  on('msl-load', () => loadModel());
   on('msl-run', () => runMedSiglip());
   on('msl-search', () => searchMedSiglip());
   $('msl-query')?.addEventListener('keydown', e => { if (e.key === 'Enter' && M.r) $('msl-search').click(); });

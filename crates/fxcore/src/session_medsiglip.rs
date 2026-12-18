@@ -33,11 +33,13 @@ pub struct SliceRequest {
     /// fraction of the brain's extent along each axis to sample (centred)
     pub coverage: f64,
     pub size: usize,
+    /// pixel normalisation: "siglip" (to [-1, 1]) or "clip" (CLIP mean/std)
+    pub norm: String,
 }
 
 impl Default for SliceRequest {
     fn default() -> Self {
-        SliceRequest { planes: vec!["axial".into()], per_plane: 16, mirror: true, brain_only: false, coverage: 0.7, size: 448 }
+        SliceRequest { planes: vec!["axial".into()], per_plane: 16, mirror: true, brain_only: false, coverage: 0.7, size: 448, norm: "siglip".into() }
     }
 }
 
@@ -233,12 +235,17 @@ impl Session {
                     img[r * s + col] = (val / 255.0).clamp(0.0, 1.0);
                 }
             }
+            let clip = req.norm == "clip";
             let put = |pix: &mut [f32], k: usize, mirror: bool| {
                 for r in 0..s {
                     for col in 0..s {
-                        let v = img[r * s + if mirror { s - 1 - col } else { col }] * 2.0 - 1.0;
+                        let g = img[r * s + if mirror { s - 1 - col } else { col }];
                         for ch in 0..3 {
-                            pix[k * per + (ch * s + r) * s + col] = v;
+                            pix[k * per + (ch * s + r) * s + col] = if clip {
+                                (g - crate::fm::biomedclip::MEAN[ch]) / crate::fm::biomedclip::STD[ch]
+                            } else {
+                                g * 2.0 - 1.0
+                            };
                         }
                     }
                 }
@@ -304,9 +311,11 @@ fn robust_z(v: &[f64]) -> Vec<f64> {
 }
 
 /// Analyse the embedded slices. `text` = normalised embeddings of the prompts
-/// followed by the query (when non-empty), each `d` wide; `scale`/`bias` the
-/// model's logit scale (log) and bias.
-pub fn analyze(st: &MslState, req: &AnalyzeRequest, text: &[f32], scale: f32, bias: f32) -> Res<Value> {
+/// followed by the query (when non-empty), each `d` wide; `scale` the model's
+/// logit scale (log). With a `bias` (SigLIP) each prompt gets its own sigmoid
+/// probability; without (CLIP) the prompts compete in a softmax and the query
+/// score is its cosine rescaled to 0–1 across the slices.
+pub fn analyze(st: &MslState, req: &AnalyzeRequest, text: &[f32], scale: f32, bias: Option<f32>) -> Res<Value> {
     let (emb, d) = st.emb.as_ref().ok_or("embed the slices first")?;
     let d = *d;
     let n = st.slices.len();
@@ -317,7 +326,22 @@ pub fn analyze(st: &MslState, req: &AnalyzeRequest, text: &[f32], scale: f32, bi
         return Err("text embeddings do not match the prompts".into());
     }
     let t = |i: usize| &text[i * d..(i + 1) * d];
-    let sig = |c: f64| 1.0 / (1.0 + (-(c * (scale as f64).exp() + bias as f64)).exp());
+    let es = (scale as f64).exp();
+    let sig = |c: f64| 1.0 / (1.0 + (-(c * es + bias.unwrap_or(0.0) as f64)).exp());
+    let qcos: Vec<f64> = if has_q { (0..n).map(|i| cos(e(i), t(np))).collect() } else { vec![] };
+    let (qlo, qhi) = qcos.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &c| (a.min(c), b.max(c)));
+    let qscore = |c: f64| if bias.is_some() { sig(c) } else if qhi > qlo { (c - qlo) / (qhi - qlo) } else { 0.5 };
+    let prompt_probs = |i: usize| -> Vec<f64> {
+        let c: Vec<f64> = (0..np).map(|k| cos(e(i), t(k))).collect();
+        if bias.is_some() {
+            c.into_iter().map(sig).collect()
+        } else {
+            let m = c.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            let ex: Vec<f64> = c.iter().map(|v| ((v - m) * es).exp()).collect();
+            let z: f64 = ex.iter().sum();
+            ex.into_iter().map(|v| v / z).collect()
+        }
+    };
     // asymmetry
     let asym: Vec<Option<f64>> = st.slices.iter().enumerate().map(|(i, m)| m.mirror.map(|mi| 1.0 - cos(e(i), e(mi)))).collect();
     // neighbour novelty within each plane (slices are in order along the axis)
@@ -353,7 +377,7 @@ pub fn analyze(st: &MslState, req: &AnalyzeRequest, text: &[f32], scale: f32, bi
     let mut rows = Vec::with_capacity(n);
     let mut probs_all = Vec::with_capacity(n);
     for (i, m) in st.slices.iter().enumerate() {
-        let probs: Vec<f64> = (0..np).map(|k| sig(cos(e(i), t(k)))).collect();
+        let probs: Vec<f64> = prompt_probs(i);
         let top = probs.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).map(|(k, p)| (k, *p));
         let q = if has_q { Some(cos(e(i), t(np))) } else { None };
         let flag_nov = nov_z[i] >= req.z;
@@ -363,7 +387,7 @@ pub fn analyze(st: &MslState, req: &AnalyzeRequest, text: &[f32], scale: f32, bi
             "asymmetry": asym[i], "asymmetry_z": if asym_z[i].is_finite() { Some(asym_z[i]) } else { None },
             "novelty": if novelty[i].is_finite() { Some(novelty[i]) } else { None }, "novelty_z": nov_z[i],
             "top": top.map(|(k, p)| json!({"prompt": req.prompts[k], "p": p})),
-            "query_cos": q, "query_p": q.map(sig),
+            "query_cos": q, "query_p": q.map(qscore),
             "unusual": flag_nov || flag_asym,
         }));
         probs_all.push(probs);
@@ -382,5 +406,6 @@ pub fn analyze(st: &MslState, req: &AnalyzeRequest, text: &[f32], scale: f32, bi
     Ok(json!({
         "slices": rows, "prompts": req.prompts, "probs": probs_all, "mean_probs": mean_probs,
         "query": req.query, "ranking": ranking, "unusual": unusual, "z": req.z, "d": d,
+        "prob_kind": if bias.is_some() { "sigmoid" } else { "softmax" },
     }))
 }

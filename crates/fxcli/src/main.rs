@@ -268,6 +268,24 @@ fn main() {
             write_f32(&format!("{out}_txt.f32"), &txt);
             eprintln!("logit scale {} bias {}", m.logit_scale, m.logit_bias);
         }
+        "biomedclip" => {
+            // biomedclip <open_clip_pytorch_model.bin> <tokenizer.json> <pix.f32> <n_images> <texts.json> <out_prefix>
+            let m = fxcore::fm::biomedclip::BiomedClip::from_torch(&std::fs::read(&args[2]).unwrap(), &std::fs::read_to_string(&args[3]).unwrap()).unwrap();
+            let pix = read_f32(&args[4]);
+            let b: usize = args[5].parse().unwrap();
+            let texts: Vec<String> = serde_json::from_str(&std::fs::read_to_string(&args[6]).unwrap()).unwrap();
+            let out = &args[7];
+            let ids: Vec<Vec<u32>> = texts.iter().map(|s| m.tokenizer.encode(s, 256)).collect();
+            std::fs::write(format!("{out}_ids.json"), serde_json::to_string(&ids).unwrap()).unwrap();
+            let t0 = std::time::Instant::now();
+            let img = m.embed_images(&pix, b);
+            eprintln!("{b} images in {:.2} s", t0.elapsed().as_secs_f64());
+            let t0 = std::time::Instant::now();
+            let txt = m.embed_texts(&texts);
+            eprintln!("{} texts in {:.2} s", texts.len(), t0.elapsed().as_secs_f64());
+            write_f32(&format!("{out}_img.f32"), &img);
+            write_f32(&format!("{out}_txt.f32"), &txt);
+        }
         "siglipgpu" => {
             // siglipgpu <config.json> <model.safetensors> <pix.f32> <n_images> [batch]: WebGPU vs CPU image embeddings
             use fxcore::fm::siglip::{Precision, Siglip};
