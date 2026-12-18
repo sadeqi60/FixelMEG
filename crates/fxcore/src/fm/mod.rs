@@ -3,4 +3,6 @@
 pub mod ops;
 pub mod st;
 pub mod ubm;
+pub mod pt;
+pub mod brainomni;
 pub mod analysis;

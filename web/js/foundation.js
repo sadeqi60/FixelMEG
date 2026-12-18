@@ -15,10 +15,13 @@ export const MODELS = {
   'ubm-tiny': { repo: 'facebook/universal-brain-tiny', label: 'Universal Brain Model · Tiny (5.3M)', license: 'CC BY-NC 4.0' },
   'ubm-small': { repo: 'facebook/universal-brain-small', label: 'Universal Brain Model · Small (21M)', license: 'CC BY-NC 4.0' },
   'ubm-base': { repo: 'facebook/universal-brain-base', label: 'Universal Brain Model · Base (85M)', license: 'CC BY-NC 4.0' },
+  'bo-tiny': { kind: 'brainomni', repo: 'OpenTSLab/BrainOmni', file: 'tiny/BrainOmni.pt', config: 'tiny/model_cfg.json', label: 'BrainOmni · Tiny (11M)', license: 'MIT' },
+  'bo-base': { kind: 'brainomni', repo: 'OpenTSLab/BrainOmni', file: 'base/BrainOmni.pt', config: 'base/model_cfg.json', label: 'BrainOmni · Base (33M)', license: 'MIT' },
 };
+const TOKENIZER = { repo: 'OpenTSLab/BrainOmni', file: 'braintokenizer/BrainTokenizer.pt', config: 'braintokenizer/model_cfg.json', label: 'BrainOmni tokenizer (6.1M)' };
 const prefixes = (dev) => [`tokenizers.${dev}.`, 'encoder.', 'register_tokens'];
 
-const FM = { model: null, emb: null, res: null };
+const FM = { model: null, emb: null, res: null, rec: null, trace: null, tok: false };
 S.fm = FM;
 
 async function runBtn(id, fn) {
@@ -31,6 +34,16 @@ const progressTo = (el) => (msg, f) => { if (typeof f === 'number' && f >= 0) el
 export async function loadModel(req) {
   if (!S.info) throw new Error('load a MEG or EEG recording first');
   const m = MODELS[req.model]; if (!m) throw new Error('unknown model');
+  if (m.kind === 'brainomni') {
+    const spec = { id: req.model, repo: m.repo, file: m.file, config: m.config, role: 'omni' };
+    const r = await job(m.label, () => eng.json('bo_load', [JSON.stringify(spec)], progressTo($('fm-model-out'))));
+    FM.model = { ...r, key: req.model, label: m.label, license: m.license, device: 'meg+eeg' }; FM.emb = null; FM.res = null;
+    record('fm_model', { req });
+    $('fm-model-out').innerHTML = kv('model', esc(m.label)) + kv('reads', 'MEG and EEG together (16 latent sources)') + kv('encoder', `tokenizer + ${r.layers} transformer blocks × ${r.dim}, ${(r.params / 1e6).toFixed(2)}M parameters`) +
+      kv('weights', `${(r.bytes / 1e6).toFixed(1)} MB${r.cached ? ' (browser cache)' : ' (downloaded from Hugging Face)'}`) + kv('license', esc(m.license)) + kv('time', fmtMs(r.ms));
+    redraw();
+    return r;
+  }
   const device = req.device && req.device !== 'auto' ? req.device : await eng.call('fm_device', []);
   const spec = { id: req.model, repo: m.repo, revision: 'main', device, prefixes: prefixes(device) };
   const r = await job(`${m.label} (${device.toUpperCase()})`, () => eng.json('fm_load', [JSON.stringify(spec)], progressTo($('fm-model-out'))));
@@ -42,9 +55,18 @@ export async function loadModel(req) {
   return r;
 }
 $('fm-load').onclick = () => runBtn('fm-load', async () => {
-  if (!$('fm-agree').checked) throw new Error('Tick the licence box first: the Universal Brain Model weights are licensed CC BY-NC 4.0 (non-commercial use).');
+  if (MODELS[$('fm-model').value]?.kind !== 'brainomni' && !$('fm-agree').checked) throw new Error('Tick the licence box first: the Universal Brain Model weights are licensed CC BY-NC 4.0 (non-commercial use).');
   await loadModel({ model: $('fm-model').value, device: $('fm-dev').value });
 });
+
+function syncModel() {
+  const bo = MODELS[$('fm-model').value]?.kind === 'brainomni';
+  document.querySelectorAll('.fm-ubm').forEach(e => e.style.display = bo ? 'none' : '');
+  document.querySelectorAll('.fm-bo').forEach(e => e.style.display = bo ? '' : 'none');
+  $('fm-dev').disabled = bo;
+}
+$('fm-model').addEventListener('change', syncModel);
+syncModel();
 
 // ----------------------------------------------------------------- embed
 export async function embed(req) {
@@ -52,7 +74,7 @@ export async function embed(req) {
   const r = await job('foundation-model embeddings', () => eng.json('fm_embed', [JSON.stringify(req)], progressTo($('fm-emb-out'))));
   FM.emb = r; FM.embReq = req; FM.res = null;
   record('fm_embed', { req });
-  $('fm-emb-out').innerHTML = kv('windows', `${r.n_windows} × ${r.window_s} s (${esc(r.mode)})`) + kv('tokens per window', `${r.tokens_per_window} (${r.n_channels} channels${r.n_dropped ? `, ${r.n_dropped} without position dropped` : ''})`) +
+  $('fm-emb-out').innerHTML = kv('windows', `${r.n_windows} × ${r.window_s} s (${esc(r.mode)})`) + kv('tokens per window', r.model === 'brainomni' ? `${r.tokens_per_window} (${r.sources} sources from ${r.n_channels} channels${r.n_dropped ? `, ${r.n_dropped} bad left out` : ''})` : `${r.tokens_per_window} (${r.n_channels} channels${r.n_dropped ? `, ${r.n_dropped} without position dropped` : ''})`) +
     (r.conditions.length ? kv('conditions', r.conditions.map(esc).join(', ')) : '') + kv('time', `${fmtMs(r.ms)} (${fmtMs(r.ms_per_window)} per window)`);
   return analyze(areq());
 }
@@ -88,6 +110,56 @@ $('fm-bad').onclick = () => runBtn('fm-bad', async () => {
 });
 ['fm-map-kind', 'fm-color'].forEach(id => $(id).addEventListener('change', () => fMap.redraw()));
 document.querySelector('nav#steps button[data-view=fm]')?.addEventListener('click', () => redraw());
+
+// -------------------------------------------------------- reconstruction
+async function loadTokenizer() {
+  if (FM.tok) return;
+  const spec = { id: 'bo-tokenizer', repo: TOKENIZER.repo, file: TOKENIZER.file, config: TOKENIZER.config, role: 'tokenizer' };
+  await job(TOKENIZER.label, () => eng.json('bo_load', [JSON.stringify(spec)], progressTo($('fm-rec-out'))));
+  FM.tok = true;
+}
+const rreq = () => ({ tmin: +$('fm-rec-t0').value || 0, tmax: $('fm-rec-t1').value === '' ? null : +$('fm-rec-t1').value, folds: +$('fm-rec-folds').value || 4, z_chan: +$('fm-rec-zc').value || 3, z_seg: +$('fm-rec-zs').value || 3, seed: 0 });
+export async function recon(req) {
+  if (!S.info) throw new Error('load a MEG or EEG recording first');
+  await loadTokenizer();
+  const r = await job('BrainOmni reconstruction', () => eng.json('bo_recon', [JSON.stringify(req)], progressTo($('fm-rec-out'))));
+  FM.rec = r; FM.recReq = req;
+  record('fm_recon', { req });
+  const med = Object.entries(r.median_score).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(' · ');
+  $('fm-rec-out').innerHTML = kv('flagged channels', r.flagged.length ? r.flagged.map(esc).join(', ') : 'none') + kv('flagged segments', r.segments.length ? r.segments.map(([a, b]) => `${a.toFixed(0)}–${b.toFixed(0)} s`).join(', ') : 'none') +
+    kv('median score', med) + kv('analysed', `${r.seconds.toFixed(0)} s · ${r.n_ch} channels · ${r.folds} groups`) + kv('time', fmtMs(r.ms));
+  $('fm-rec-bads').disabled = !r.flagged.filter(n => !r.channels.find(c => c.name === n)?.bad).length;
+  $('fm-rec-segs').disabled = !r.segments.length;
+  const order = r.channels.map((c, i) => i).sort((a, b) => (r.channels[a].z ?? 0) - (r.channels[b].z ?? 0));
+  $('fm-rec-ch').innerHTML = order.map(i => { const c = r.channels[i]; return `<option value="${esc(c.name)}">${esc(c.name)}${c.flag ? ' · flagged' : ''}${c.bad ? ' · bad' : ''} (z ${(c.z ?? 0).toFixed(1)})</option>`; }).join('');
+  markDone('fm'); redraw();
+  return r;
+}
+$('fm-rec-run').onclick = () => runBtn('fm-rec-run', () => recon(rreq()));
+$('fm-rec-bads').onclick = () => runBtn('fm-rec-bads', async () => {
+  const bads = [...new Set([...(S.info.bads || []), ...FM.rec.flagged])];
+  await eng.call('set_bads', [JSON.stringify(bads)]);
+  S.info.bads = bads; bads.forEach(b => { const c = S.info.channels?.find(x => x.name === b); if (c) c.bad = true; });
+  record('set_bads', { bads });
+  toast(`${FM.rec.flagged.length} channels marked bad (${bads.length} in total)`, 'ok');
+  $('fm-rec-bads').disabled = true;
+});
+$('fm-rec-segs').onclick = () => runBtn('fm-rec-segs', async () => {
+  const segs = FM.rec?.segments || [];
+  const r = await eng.json('fm_annotate', [JSON.stringify(segs), 'BAD_fm_recon']);
+  record('fm_annotate', { segs, label: 'BAD_fm_recon' });
+  toast(`${r.added} BAD_fm_recon annotations added`, 'ok');
+});
+export async function trace(req) {
+  await loadTokenizer();
+  const r = await eng.json('bo_trace', [JSON.stringify(req)]);
+  FM.trace = r;
+  const m = (v) => v.reduce((a, b) => a + b, 0) / v.length;
+  $('fm-rec-tr-out').innerHTML = kv('channel', `${esc(r.channel)} (${r.type}${r.bad ? ', bad' : ''})`) + kv('r imputed', m(r.r_imputed).toFixed(3)) + kv('r denoised', m(r.r_denoised).toFixed(3)) + kv('time', fmtMs(r.ms));
+  fTr.redraw();
+  return r;
+}
+$('fm-rec-show').onclick = () => runBtn('fm-rec-show', () => trace({ channel: $('fm-rec-ch').value, t0: +$('fm-rec-tt').value || 0, dur: 10 }));
 
 const pct = (v) => `${(100 * v).toFixed(1)}%`;
 const fmtP = (p) => p < 1e-3 ? p.toExponential(1) : p.toFixed(3);
@@ -151,7 +223,7 @@ const fDec = new Figure($('f-fm-dec'), {
     const L = { x: 54 * k, y: 14 * k, w: w - 70 * k, h: h - 60 * k, xr: [0, 2], yr: [0, 1], yw: 36 * k };
     Object.assign(L, { X: v => L.x + L.w * v / 2, Y: v => L.y + L.h - L.h * v });
     P.axes(ctx, L, pal, { ylabel: 'accuracy', yfmt: v => `${Math.round(v * 100)}%`, xfmt: () => '' });
-    const groups = [['Universal Brain Model tokens', d.model, pal.acc], ['preprocessed signal', d.signal, pal.acc2]];
+    const groups = [[FM.res.model === 'brainomni' ? 'BrainOmni source tokens' : 'Universal Brain Model tokens', d.model, pal.acc], ['preprocessed signal', d.signal, pal.acc2]];
     groups.forEach(([name, g, c], i) => {
       const x0 = L.X(i + 0.25), x1 = L.X(i + 0.75);
       ctx.fillStyle = c; ctx.globalAlpha = 0.85; ctx.fillRect(x0, L.Y(g.acc), x1 - x0, L.Y(0) - L.Y(g.acc)); ctx.globalAlpha = 1;
@@ -259,9 +331,88 @@ const fCh = new Figure($('f-fm-ch'), {
   },
 });
 
+const TYPE_COL = (pal, t) => t === 'grad' ? pal.acc2 : t === 'mag' ? pal.acc : pal.series[2 % pal.series.length];
+const fRch = new Figure($('f-fm-rch'), {
+  id: 'fm-recon-channels', section: 'fm', title: 'Channel reconstruction score', subtitle: 'median correlation of each channel with its leave-out reconstruction, sorted per type', zoom: 'x',
+  empty: 'Run “Score channels and segments”.',
+  ready: () => !!FM.rec,
+  render(ctx, w, h, f, pal) {
+    const r = FM.rec, k = P.K(pal);
+    const order = r.channels.map((c, i) => i).sort((a, b) => (r.channels[a].type > r.channels[b].type) - (r.channels[a].type < r.channels[b].type) || (r.channels[a].score ?? 0) - (r.channels[b].score ?? 0));
+    const n = order.length, xr = f.view?.x || [-0.5, n - 0.5];
+    const ys = order.map(i => r.channels[i].score ?? 0), yr = range([...ys, 0, 1]);
+    const L = { x: 54 * k, y: 12 * k, w: w - 66 * k, h: h - 50 * k, xr, yr, yw: 36 * k };
+    Object.assign(L, { X: v => L.x + L.w * (v - xr[0]) / (xr[1] - xr[0]), Y: v => L.y + L.h - L.h * (v - yr[0]) / (yr[1] - yr[0]), iX: px => xr[0] + (px - L.x) / L.w * (xr[1] - xr[0]), full: { x: [-0.5, n - 0.5], y: yr } });
+    P.axes(ctx, L, pal, { ylabel: 'reconstruction r', xlabel: 'channels (sorted within type)', xfmt: () => '' });
+    ctx.save(); ctx.beginPath(); ctx.rect(L.x, L.y, L.w, L.h); ctx.clip();
+    const bw = Math.max(1, L.w / (xr[1] - xr[0]) * 0.8);
+    order.forEach((ci, j) => {
+      const c = r.channels[ci], x = L.X(j);
+      ctx.fillStyle = c.flag ? pal.bad : TYPE_COL(pal, c.type); ctx.globalAlpha = c.bad ? 0.45 : 0.9;
+      const y0 = L.Y(0), y1 = L.Y(c.score ?? 0); ctx.fillRect(x - bw / 2, Math.min(y0, y1), bw, Math.abs(y1 - y0));
+    });
+    ctx.globalAlpha = 1; ctx.restore();
+    ctx.font = `${10.5 * k}px ${pal.font}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    const types = [...new Set(r.channels.map(c => c.type))];
+    [...types.map(t => [t, TYPE_COL(pal, t)]), ['flagged', pal.bad]].forEach(([t, c], i) => { ctx.fillStyle = c; ctx.fillRect(L.x + 8 * k, L.y + (8 + 14 * i) * k - 4 * k, 8 * k, 8 * k); ctx.fillStyle = pal.fg; ctx.fillText(t, L.x + 20 * k, L.y + (8 + 14 * i) * k); });
+    L.order = order;
+    return L;
+  },
+  hover(px, py, f) {
+    const L = f.L, r = FM.rec; if (!L?.order) return null;
+    const j = Math.round(L.iX(px)); if (j < 0 || j >= L.order.length) return null;
+    const c = r.channels[L.order[j]];
+    return { html: `<b>${esc(c.name)}</b> (${c.type}${c.bad ? ', bad' : ''})<br>r ${(c.score ?? NaN).toFixed(3)} · z ${(c.z ?? NaN).toFixed(2)}${c.flag ? ' · <b>flagged</b>' : ''}`, text: c.name, anchor: { space: 'px', x: px, y: py } };
+  },
+  csv() { const r = FM.rec; if (!r) return null; return csvRows(['channel', 'type', 'bad', 'score', 'z', 'flagged'], r.channels.map(c => [c.name, c.type, c.bad ? 1 : 0, c.score, c.z, c.flag ? 1 : 0])); },
+});
+
+const fRseg = new Figure($('f-fm-rseg'), {
+  id: 'fm-recon-segments', section: 'fm', title: 'Artifact segments', subtitle: 'robust z of how far the worst-predicted tenth of channels drop below their own typical score (2 s windows)', zoom: 'x',
+  empty: 'Run “Score channels and segments”.',
+  ready: () => !!FM.rec,
+  render(ctx, w, h, f, pal) {
+    const r = FM.rec, wd = r.windows, xs = wd.t0.map(t => t + wd.len / 2), th = -(FM.recReq?.z_seg ?? 3);
+    const L = P.lines(ctx, w, h, pal, { xs, ys: [wd.z.map(v => v ?? 0), xs.map(() => th)], colors: [pal.acc2, pal.bad], dash: [null, [5, 4]], lws: [1.8, 1.2], legend: ['window z', 'threshold'], view: f.view, xlabel: 'time (s)', ylabel: 'robust z' });
+    ctx.save(); ctx.fillStyle = pal.bad; ctx.globalAlpha = 0.14;
+    for (const [a, b] of r.segments) { const x0 = Math.max(L.x, L.X(a)), x1 = Math.min(L.x + L.w, L.X(b)); if (x1 > x0) ctx.fillRect(x0, L.y, x1 - x0, L.h); }
+    ctx.restore();
+    return L;
+  },
+  csv() { const r = FM.rec; if (!r) return null; return csvRows(['window_start_s', 'score', 'z'], r.windows.t0.map((t, i) => [t, r.windows.score[i], r.windows.z[i]])); },
+});
+
+const fRmat = new Figure($('f-fm-rmat'), {
+  id: 'fm-recon-matrix', section: 'fm', title: 'Reconstruction over time', subtitle: 'leave-out reconstruction r per channel and 2 s window', zoom: 'xy',
+  empty: 'Run “Score channels and segments”.',
+  ready: () => !!FM.rec,
+  render(ctx, w, h, f, pal) {
+    const r = FM.rec, nw = r.n_win, nc = r.n_ch, xs = r.windows.t0.map(t => t + r.windows.len / 2), ys = Array.from({ length: nc }, (_, i) => i);
+    const Z = xs.map((_, wi) => ys.map(c => r.matrix[c * nw + wi]));
+    return P.heatmap(ctx, w, h, pal, { xs, ys, Z, lo: -0.2, hi: 1, cmap: 'viridis', view: f.view, xlabel: 'time (s)', ylabel: 'channel', unit: 'reconstruction r', yfmt: v => r.channels[Math.round(v)]?.name ?? '' });
+  },
+  hover(px, py, f) {
+    const L = f.L, r = FM.rec; if (!L?.iX) return null;
+    const t = L.iX(px), c = Math.round(L.iY(py)); if (c < 0 || c >= r.n_ch) return null;
+    const wi = r.windows.t0.findIndex(t0 => t >= t0 && t < t0 + r.windows.len); if (wi < 0) return null;
+    return { html: `<b>${esc(r.channels[c].name)}</b> at ${r.windows.t0[wi].toFixed(0)}–${(r.windows.t0[wi] + r.windows.len).toFixed(0)} s<br>r ${r.matrix[c * r.n_win + wi].toFixed(3)}`, text: '', anchor: { space: 'px', x: px, y: py } };
+  },
+});
+
+const fTr = new Figure($('f-fm-rtr'), {
+  id: 'fm-recon-trace', section: 'fm', title: 'Imputed and denoised signal', subtitle: 'the channel (z-scored per 2 s window), predicted from the other channels (imputed) and passed through the codebook (denoised)', zoom: 'x',
+  empty: 'Pick a channel and “Show imputed and denoised signal”.',
+  ready: () => !!FM.trace,
+  render(ctx, w, h, f, pal) {
+    const r = FM.trace, n = r.signal.length, xs = Array.from({ length: n }, (_, i) => r.t0 + i / r.sfreq);
+    return P.lines(ctx, w, h, pal, { xs, ys: [r.signal, r.imputed, r.denoised], colors: [pal.dim, pal.acc, pal.acc2], lws: [1.2, 1.5, 1.2], legend: [`${r.channel} (signal)`, 'imputed (leave-out)', 'denoised'], view: f.view, xlabel: 'time (s)', ylabel: 'z' });
+  },
+  csv() { const r = FM.trace; if (!r) return null; return csvRows(['t_s', 'signal_z', 'imputed', 'denoised'], r.signal.map((v, i) => [r.t0 + i / r.sfreq, v, r.imputed[i], r.denoised[i]])); },
+});
+
 function renderTable() {
   const rows = [], m = FM.model, e = FM.emb, r = FM.res;
-  if (m) rows.push(['model', esc(m.label)], ['device', esc(m.device.toUpperCase())], ['licence', `${esc(m.license)} (non-commercial)`]);
+  if (m) rows.push(['model', esc(m.label)], ['device', esc(m.device.toUpperCase())], ['licence', m.license === 'MIT' ? 'MIT' : `${esc(m.license)} (non-commercial)`]);
   if (e) rows.push(['windows', `${e.n_windows} × ${e.window_s} s · ${esc(e.mode)}`], ['encoding time', `${fmtMs(e.ms)} (${fmtMs(e.ms_per_window)} / window)`]);
   if (r?.decode) rows.push(['accuracy, model tokens', `${pct(r.decode.model.acc)} ± ${pct(r.decode.model.sd)}`], ['accuracy, signal', `${pct(r.decode.signal.acc)} ± ${pct(r.decode.signal.sd)}`], ['chance', pct(r.decode.chance)]);
   if (r?.fewshot?.k?.length) { const i = r.fewshot.k.length - 1; rows.push([`few-shot, k = ${r.fewshot.k[i]}`, `model ${pct(r.fewshot.model[i][0])} · signal ${pct(r.fewshot.signal[i][0])}`]); }
@@ -269,13 +420,18 @@ function renderTable() {
   if (r?.outliers) rows.push(['unusual segments', r.outliers.segments.map(([a, b]) => `${a.toFixed(1)}–${b.toFixed(1)} s`).join(', ') || 'none']);
   if (r?.states) rows.push(['embedding states', r.states.occupancy.map((o, i) => `${i + 1}: ${pct(o)}`).join(' · ')]);
   if (r?.channels) rows.push(['channel geometry ↔ signal', `ρ = ${r.channels.rho.toFixed(3)} (p = ${fmtP(r.channels.p)})`]);
-  $('fm-table').innerHTML = rows.length ? table(['', ''], rows) : '';
-  $('fm-note').textContent = m ? `${m.label} · ${m.device.toUpperCase()}` : '';
+  const q = FM.rec;
+  if (q) rows.push(['reconstruction-flagged channels', q.flagged.map(esc).join(', ') || 'none'], ['reconstruction-flagged segments', q.segments.map(([a, b]) => `${a.toFixed(0)}–${b.toFixed(0)} s`).join(', ') || 'none'],
+    ['median reconstruction r', Object.entries(q.median_score).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(' · ')]);
+  $('fdn-table').innerHTML = rows.length ? table(['', ''], rows) : '';
+  $('fdn-note').textContent = m ? `${m.label} · ${m.device.toUpperCase()}` : '';
 }
 
-function redraw() { [fMap, fDec, fFew, fRsa, fOut, fSim, fCh].forEach(f => f.redraw()); renderTable(); }
-export const figs = { fMap, fDec, fFew, fRsa, fOut, fSim, fCh };
+function redraw() { [fMap, fDec, fFew, fRsa, fOut, fSim, fCh, fRch, fRseg, fRmat, fTr].forEach(f => f.redraw()); renderTable(); }
+export const figs = { fMap, fDec, fFew, fRsa, fOut, fSim, fCh, fRch, fRseg, fRmat, fTr };
 export function results() {
-  const m = FM.model, r = FM.res; if (!m) return null;
-  return { model: m.label, device: m.device, decode: r?.decode && { model: r.decode.model.acc, signal: r.decode.signal.acc, chance: r.decode.chance }, rsa_rho: r?.rsa?.rho, segments: r?.outliers?.segments };
+  const m = FM.model, r = FM.res; if (!m && !FM.rec) return null;
+  if (!m) return { recon: { flagged: FM.rec.flagged, segments: FM.rec.segments, median: FM.rec.median_score } };
+  return { model: m.label, device: m.device, decode: r?.decode && { model: r.decode.model.acc, signal: r.decode.signal.acc, chance: r.decode.chance }, rsa_rho: r?.rsa?.rho, segments: r?.outliers?.segments,
+    recon: FM.rec && { flagged: FM.rec.flagged, segments: FM.rec.segments, median: FM.rec.median_score } };
 }

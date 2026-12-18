@@ -38,6 +38,8 @@ pub struct FmItem {
 }
 
 pub struct FmResult {
+    /// "ubm" or "brainomni"
+    pub kind: String,
     pub mode: String,
     pub dev: Device,
     pub win: f64,
@@ -52,9 +54,16 @@ pub struct FmResult {
 #[derive(Default)]
 pub struct FmState {
     pub model_id: String,
+    /// model used for embeddings: "ubm" or "brainomni"
+    pub active: String,
     pub model: Option<Ubm>,
     pub pre: Option<FmPre>,
     pub res: Option<FmResult>,
+    /// BrainOmni encoder (embeddings) and BrainTokenizer (reconstruction)
+    pub omni: Option<crate::fm::brainomni::BrainOmni>,
+    pub omni_id: String,
+    pub tok: Option<crate::fm::brainomni::Tokenizer>,
+    pub bo_pre: Option<crate::session_bo::BoPre>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -131,6 +140,7 @@ impl Session {
         let out = json!({"model": model_id, "device": device, "dim": m.dim, "heads": m.heads, "layers": cfg["brain_model_config"]["encoder"]["depth"], "params": m.n_params, "ms": now_ms() - t0});
         self.fm.model = Some(m);
         self.fm.model_id = format!("{model_id}:{device}");
+        self.fm.active = "ubm".into();
         self.fm.res = None;
         Ok(out)
     }
@@ -178,6 +188,9 @@ impl Session {
 
     /// Embed sliding windows of the recording or the epochs.
     pub fn fm_embed(&mut self, req: &FmEmbedRequest, progress: &dyn Fn(&str, f64)) -> Res<Value> {
+        if self.fm.active == "brainomni" {
+            return self.bo_embed(req, progress);
+        }
         let t0 = now_ms();
         let dev = self.fm.model.as_ref().ok_or("load a foundation model first")?.dev;
         let want = self.fm_device()?;
@@ -268,7 +281,7 @@ impl Session {
         let ch_names: Vec<String> = pre.picks.iter().map(|&c| info.chs[c].name.clone()).collect();
         let dropped = pre.feats.iter().filter(|f| f.is_none()).count();
         let n_items = items.len();
-        self.fm.res = Some(FmResult { mode: mode.into(), dev, win: win_s, items, conds: conds.clone(), n_ch: nc, n_t, dim: d, ch_names });
+        self.fm.res = Some(FmResult { kind: "ubm".into(), mode: mode.into(), dev, win: win_s, items, conds: conds.clone(), n_ch: nc, n_t, dim: d, ch_names });
         let ms = now_ms() - t0;
         Ok(json!({"mode": mode, "device": dev.name(), "n_windows": n_items, "window_s": win_s, "n_channels": nc, "n_dropped": dropped, "tokens_per_window": nc * n_t, "dim": d, "conditions": conds, "ms": ms, "ms_per_window": ms / n_items as f64}))
     }
@@ -280,7 +293,7 @@ impl Session {
         let want = |k: &str| req.only.is_empty() || req.only.iter().any(|o| o == k);
         let pooled: Vec<Vec<f64>> = rows64(&r.items.iter().map(|i| i.pooled.clone()).collect::<Vec<_>>());
         let times: Vec<f64> = r.items.iter().map(|i| i.t0).collect();
-        let mut out = json!({"mode": r.mode, "device": r.dev.name(), "n": r.items.len(), "times": times, "window_s": r.win, "conditions": r.conds, "dim": r.dim});
+        let mut out = json!({"model": r.kind, "mode": r.mode, "device": r.dev.name(), "n": r.items.len(), "times": times, "window_s": r.win, "conditions": r.conds, "dim": r.dim});
         let labels: Vec<Option<usize>> = r.items.iter().map(|i| i.cond).collect();
         out["labels"] = json!(labels);
         // ---- 2-D maps
@@ -342,7 +355,7 @@ impl Session {
             }
         }
         // ---- channel embedding geometry vs signal correlation (sensor RSA)
-        if want("channels") {
+        if want("channels") && r.kind == "ubm" {
             let nc = r.n_ch;
             let d = r.dim;
             let mut che = vec![vec![0.0f64; d]; nc];

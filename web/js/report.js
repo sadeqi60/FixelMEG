@@ -10,7 +10,7 @@ import { domTables, sectionFigures } from './exporter.js';
 
 const ORDER = ['data', 'pre', 'evoked', 'mri', 'coreg', 'source', 'conn', 'hmm', 'sleep', 'ana', 'fmri', 'mm', 'fm'];
 const TITLES = { data: 'Recording and data quality', pre: 'Preprocessing', evoked: 'Epochs and evoked responses', mri: 'Anatomy, segmentation and atlases', coreg: 'MEG–MRI coregistration', source: 'Source imaging', conn: 'Functional connectivity', hmm: 'Brain-state dynamics (HMM)', sleep: 'Sleep architecture, spindles and slow waves', ana: 'Time-frequency, cluster statistics, decoding and group analysis', fmri: 'Functional MRI', mm: 'Multimodal MEG + fMRI', fm: 'Brain foundation models' };
-const EQS = { data: ['welch'], pre: ['fir', 'ica'], evoked: ['evoked'], mri: ['meshnet'], coreg: ['icp'], source: ['mne', 'dspm', 'lcmv', 'dics', 'eegbem'], conn: ['wpli', 'coh', 'aec', 'graph'], hmm: ['hmm'], sleep: ['spindle'], ana: ['morlet', 'cluster', 'decoding'], fmri: ['glm', 'fclean'], mm: ['fmriprior', 'mantel'], fm: ['ridgegcv'] };
+const EQS = { data: ['welch'], pre: ['fir', 'ica'], evoked: ['evoked'], mri: ['meshnet'], coreg: ['icp'], source: ['mne', 'dspm', 'lcmv', 'dics', 'eegbem'], conn: ['wpli', 'coh', 'aec', 'graph'], hmm: ['hmm'], sleep: ['spindle'], ana: ['morlet', 'cluster', 'decoding'], fmri: ['glm', 'fclean'], mm: ['fmriprior', 'mantel'], fm: ['ridgegcv', 'borecon'] };
 
 let worker = null, seq = 0, lastPdf = null;
 const pending = new Map();

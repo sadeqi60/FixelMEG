@@ -1,0 +1,47 @@
+{
+ "preprocess_rel_max": 1.2888427488603002e-07,
+ "positions_max_abs": 1.7881393432617188e-07,
+ "types_equal": true,
+ "tokenizer_sensor_embedding_rel": 1.49907259583415e-06,
+ "tokenizer_codes_agree": 1.0,
+ "tokenizer_tokens_rel": 0.0,
+ "tokenizer_reconstruction_rel": 2.002693008762435e-06,
+ "tokenizer_masked_reconstruction_rel": 2.161504880859866e-06,
+ "omni_tiny_blocks_max_abs": 4.76837158203125e-07,
+ "omni_tiny_end_to_end_max_abs": 0.029519781470298767,
+ "omni_tiny_end_to_end_median_abs": 0.00028383824974298477,
+ "omni_base_blocks_max_abs": 5.364418029785156e-07,
+ "omni_base_end_to_end_max_abs": 0.02774815261363983,
+ "omni_base_end_to_end_median_abs": 0.00022864341735839844,
+ "detect_clean_flagged_channels": [
+  "MEG 2443",
+  "EEG 060"
+ ],
+ "detect_clean_lowest_meg": [
+  "MEG 2443",
+  "MEG 2511",
+  "MEG 0813"
+ ],
+ "detect_clean_segments": [],
+ "detect_artifacts_flagged_channels": [
+  "MEG 0813",
+  "MEG 2443",
+  "MEG 2511",
+  "EEG 060"
+ ],
+ "detect_artifacts_lowest_meg": [
+  "MEG 2443",
+  "MEG 2511",
+  "MEG 0813"
+ ],
+ "detect_artifacts_segments": [
+  [
+   12.0,
+   14.0
+  ],
+  [
+   30.0,
+   32.0
+  ]
+ ]
+}

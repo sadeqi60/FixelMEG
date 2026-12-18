@@ -154,6 +154,44 @@ async function fmLoad(spec, progress) {
   return JSON.stringify(r);
 }
 
+// BrainOmni checkpoints are torch .pt files (a zip of raw storages): fetched
+// whole, cached, and parsed in Rust (no pickle code runs).
+async function boLoad(spec, progress) {
+  const o = JSON.parse(spec);
+  const base = `https://huggingface.co/${o.repo}/resolve/${o.revision || 'main'}`;
+  const url = `${base}/${o.file}`, curl = `${base}/${o.config}`;
+  const cache = (self.caches && await caches.open('fixelmeg-models-v1').catch(() => null)) || null;
+  let cfg = null, buf = null, cached = false;
+  if (cache) {
+    const [h, c] = await Promise.all([cache.match(url), cache.match(curl)]);
+    if (h && c) { buf = new Uint8Array(await h.arrayBuffer()); cfg = await c.text(); cached = true; }
+  }
+  if (!buf) {
+    progress('reading the model configuration', 0);
+    const cr = await fetch(curl);
+    if (!cr.ok) throw new Error(`model configuration not found (${cr.status})`);
+    cfg = await cr.text();
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`download failed (${r.status}) for ${url}`);
+    const total = Number(r.headers.get('content-length')) || o.size || 0;
+    const parts = []; let got = 0;
+    const rd = r.body.getReader();
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      parts.push(value); got += value.length;
+      progress(`downloading weights ${(got / 1e6).toFixed(1)}${total ? ' / ' + (total / 1e6).toFixed(1) : ''} MB`, total ? got / total : 0);
+    }
+    buf = new Uint8Array(got); let off = 0;
+    for (const p of parts) { buf.set(p, off); off += p.length; }
+    if (cache) { try { await cache.put(url, new Response(buf)); await cache.put(curl, new Response(cfg)); } catch (e) { } }
+  }
+  progress('building the model', 1);
+  const r = JSON.parse(eng.bo_install(o.id, o.role, cfg, buf));
+  r.cached = cached; r.bytes = buf.length;
+  return JSON.stringify(r);
+}
+
 onmessage = async (e) => {
   const { id, method, args } = e.data;
   await ready;
@@ -165,6 +203,8 @@ onmessage = async (e) => {
     else if (method === 'hmm_fit') result = await hmmFit(args[0], args[1], progress);
     else if (method === 'fm_load') result = await fmLoad(args[0], progress);
     else if (method === 'fm_embed') result = eng.fm_embed(args[0], progress);
+    else if (method === 'bo_load') result = await boLoad(args[0], progress);
+    else if (method === 'bo_recon') result = eng.bo_recon(args[0], progress);
     else if (method === 'build_anatomy') result = eng.build_anatomy(args[0], progress);
     else if (method === 'restore_labels') result = await restoreLabels(args[0], args[1]);
     else if (method === 'dicom_add_many') { for (const [name, buf] of args[0]) eng.dicom_add(name, buf); result = eng.dicom_series(); }
