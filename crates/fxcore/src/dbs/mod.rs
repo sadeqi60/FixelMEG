@@ -12,6 +12,7 @@ pub mod api;
 pub mod ants_syn;
 pub mod elastix;
 pub mod fireants;
+pub mod leads;
 pub mod orientation;
 pub mod rigid_affine;
 pub mod volume;

@@ -777,6 +777,33 @@ fn main() {
             let mapped: Vec<[f64; 3]> = pts.iter().map(|p| t.map_point(*p)).collect();
             println!("{}", serde_json::json!({"secs": secs, "matrix": t.matrix.to_vec(), "before": t.metric_before, "after": t.metric_after, "max_disp": t.max_disp_mm, "mapped": mapped}));
         }
+        "dbsleads" => {
+            // fxcli dbsleads PRE_T1,PRE_BRAIN TEMPLATE POST IS_CT MODEL [ORIENT_METHOD] -> JSON leads (pre-op mm) + orientation
+            let mut ss = session::Session::new();
+            let pre: Vec<&str> = args[2].split(',').collect();
+            ss.dbs_load_preop(&std::fs::read(pre[0]).unwrap()).unwrap();
+            if pre.len() > 1 { ss.dbs_load_preop_brain(&std::fs::read(pre[1]).unwrap()).unwrap(); }
+            ss.dbs_install_template(&std::fs::read(&args[3]).unwrap()).unwrap();
+            ss.dbs_load_postop(&std::fs::read(&args[4]).unwrap(), args[5] == "1").unwrap();
+            let t0 = std::time::Instant::now();
+            ss.dbs_normalize("ants_syn", 48).unwrap();
+            ss.dbs_coregister("rigid", 40, false).unwrap();
+            let det = ss.dbs_detect_leads(&args[6], None).unwrap();
+            let mut orient = serde_json::Map::new();
+            if args.len() > 7 {
+                for l in det["leads"].as_array().unwrap() {
+                    let side = l["side"].as_str().unwrap().to_string();
+                    let mut o = ss.dbs_orientation(&side, &args[7]).unwrap();
+                    o.as_object_mut().unwrap().remove("slice");
+                    o.as_object_mut().unwrap().remove("polar");
+                    orient.insert(side, o);
+                }
+            }
+            if let Ok(f) = std::env::var("FX_DBS_CLOUD") {
+                write_f32(&f, &ss.dbs.cloud.iter().flat_map(|p| p.to_vec()).collect::<Vec<f32>>());
+            }
+            println!("{}", serde_json::json!({"secs": t0.elapsed().as_secs_f64(), "detect": det, "orient": orient, "leads": ss.dbs_leads().unwrap()}));
+        }
         "dbscoreg" => {
             // fxcli dbscoreg POST PRE IS_CT METHOD GRID POINTS.json -> JSON: pre-op points mapped to post-op mm
             use fxcore::dbs::api;

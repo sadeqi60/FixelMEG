@@ -380,3 +380,22 @@ from 0.12 to 0.02 mm. FixeLead's CerebNet / uniGradICON / ACAPULCO modes were st
 ~1 mm of error on the pseudo-CT, so co-registration should stay rigid by default.
 
 In the browser (WASM, single-threaded engine code): normalisation linear 0.2 s, ants_syn 1.3 s; CT co-registration 1.1 s.
+
+**Electrode reconstruction and orientation** (`validation/val_dbs_leads.py`, results in `val_dbs_leads.json`). Two
+directional leads (FixeLead's artefact model: shaft bloom and an asymmetric marker 10.75 mm from the tip) are drawn
+into the pseudo-CT, moved rigidly onto a 0.5×0.5×1 mm grid and reconstructed end to end (normalise, co-register,
+detect, orient). 8 cases, 16 leads, none missed:
+
+| | tip | axis | segment-A rotation (mean / median / max) |
+|---|---|---|---|
+| DiODe v3 (default) | 0.58 mm (max 0.79) | 0.18° | 2.0° / 2.0° / 4.7° |
+| template NCC | | | 1.6° / 0.7° / 6.0° |
+| DiODe v2 | | | 2.1° / 2.1° / 5.4° |
+| centre of mass | | | 8.4° / 8.0° / 19.8° |
+
+About 0.6 mm of the tip error is the simulated artefact itself, which starts 0.6 mm beyond the physical tip.
+End to end takes 1.9 s natively. Changes from FixeLead found here: the tip is placed at the half-maximum of the
+intensity profile along the axis (the 4th-percentile end sat 2 mm inside the lead); the axis is re-fitted with unit
+weights on the inliers (the single RANSAC line and the bright marker tilted it by up to 8°); and the CT is
+co-registered to the T1 **with** skull (co-registering it to the skull-stripped T1 left up to 2.8 mm error).
+The session therefore keeps both: the full T1 for co-registration, the brainchop-stripped copy for normalisation.
