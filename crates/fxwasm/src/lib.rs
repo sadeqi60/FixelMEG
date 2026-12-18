@@ -78,6 +78,19 @@ impl Engine {
             let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
         }).map(js).map_err(jerr)
     }
+    pub fn bo_install(&mut self, model_id: &str, role: &str, config: &str, weights: &[u8]) -> Result<String, JsValue> {
+        self.s.bo_install(model_id, role, config, weights).map(js).map_err(jerr)
+    }
+    pub fn bo_recon(&mut self, json: &str, progress: Function) -> Result<String, JsValue> {
+        let r: fxcore::session_bo::BoReconRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.bo_recon(&r, &|s: &str, f: f64| {
+            let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
+        }).map(js).map_err(jerr)
+    }
+    pub fn bo_trace(&mut self, json: &str) -> Result<String, JsValue> {
+        let r: fxcore::session_bo::BoTraceRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.bo_trace(&r).map(js).map_err(jerr)
+    }
     pub fn fm_analyze(&mut self, json: &str) -> Result<String, JsValue> {
         let r: fxcore::session_fm::FmAnalyzeRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.fm_analyze(&r).map(js).map_err(jerr)

@@ -152,6 +152,81 @@ fn main() {
             write_f32(&format!("{}_tok.f32", args[9]), &tok);
             write_f32(&format!("{}_reg.f32", args[9]), &reg);
         }
+        "bo" => {
+            // bo <tok|omni> <model.pt> <cfg.json> <x.f32> <pos.f32> <types.f32> <n_ch> <len> <out_prefix> [keep.f32]
+            use fxcore::fm::{brainomni as bo, st::Weights};
+            let cfg: Value = serde_json::from_slice(&std::fs::read(&args[4]).unwrap()).unwrap();
+            let t0 = std::time::Instant::now();
+            let ws = Weights::from_torch(&std::fs::read(&args[3]).unwrap()).unwrap();
+            eprintln!("loaded {} tensors in {:.2} s", ws.t.len(), t0.elapsed().as_secs_f64());
+            let rd = |p: &str| -> Vec<f32> { std::fs::read(p).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect() };
+            let (x, pos) = (rd(&args[5]), rd(&args[6]));
+            let types: Vec<usize> = rd(&args[7]).iter().map(|&v| v as usize).collect();
+            let (nc, len): (usize, usize) = (args[8].parse().unwrap(), args[9].parse().unwrap());
+            let out = &args[10];
+            let t0 = std::time::Instant::now();
+            if args[2] == "tok" {
+                let tk = bo::Tokenizer::new(&cfg, &ws, true).unwrap();
+                let semb = tk.sensor_embed(&pos, &types);
+                let (xu, nw) = bo::unfold(&x, nc, len, 0.0);
+                let keep: Vec<usize> = if args.len() > 11 { rd(&args[11]).iter().map(|&v| v as usize).collect() } else { (0..nc).collect() };
+                let t = tk.encode(&xu, nc, nw, &semb, &keep);
+                let rec = tk.decode(&t.feat, t.n_tok, &semb, nc);
+                eprintln!("tokenizer: {nc} ch x {nw} windows encoded+decoded in {:.2} s", t0.elapsed().as_secs_f64());
+                write_f32(&format!("{out}_semb.f32"), &semb);
+                write_f32(&format!("{out}_feat.f32"), &t.feat);
+                write_f32(&format!("{out}_idx.f32"), &t.idx.iter().map(|&v| v as f32).collect::<Vec<_>>());
+                write_f32(&format!("{out}_rec.f32"), &rec);
+            } else {
+                let m = bo::BrainOmni::new(&cfg, &ws).unwrap();
+                let semb = m.tok.sensor_embed(&pos, &types);
+                let (h, w) = m.encode(&x, nc, len, &semb);
+                eprintln!("brainomni: {nc} ch, {w} tokens x {} sources in {:.2} s ({} params)", m.tok.n_neuro, t0.elapsed().as_secs_f64(), m.n_params);
+                write_f32(&format!("{out}_enc.f32"), &h);
+            }
+        }
+        "bopre" => {
+            // bopre <file.fif> <out_prefix>: BrainOmni preprocessing (MEG+EEG, bads kept) + sensor features
+            use fxcore::fm::brainomni as bo;
+            let buf = std::fs::read(&args[2]).unwrap();
+            let raw = fif::RawFif::open(&buf).unwrap();
+            let data = raw.read_all(0, raw.n_times);
+            let info = &raw.info;
+            let picks: Vec<usize> = info.chs.iter().enumerate().filter(|(_, c)| c.is_meg() || c.type_str() == "eeg").map(|(i, _)| i).collect();
+            let nt = raw.n_times;
+            let mut sel = Vec::with_capacity(picks.len() * nt);
+            for &c in &picks { sel.extend_from_slice(&data[c * nt..(c + 1) * nt]); }
+            let t0 = std::time::Instant::now();
+            let (x, n2) = bo::preprocess(&sel, picks.len(), nt, info.sfreq);
+            eprintln!("preprocessed {} ch -> {} samples in {:.2} s", picks.len(), n2, t0.elapsed().as_secs_f64());
+            let sens: Vec<bo::Sensor> = picks.iter().map(|&c| { let ch = &info.chs[c]; let mut loc = [0f64; 12]; for i in 0..12 { loc[i] = ch.loc[i] as f64; } bo::Sensor { loc, kind: if ch.type_str() == "eeg" { bo::SENSOR_EEG } else if ch.is_grad() { bo::SENSOR_GRAD } else { bo::SENSOR_MAG } } }).collect();
+            let pos = bo::sensor_features(&sens);
+            write_f32(&format!("{}_x.f32", args[3]), &x);
+            write_f32(&format!("{}_pos.f32", args[3]), &pos);
+            write_f32(&format!("{}_types.f32", args[3]), &sens.iter().map(|s| s.kind as f32).collect::<Vec<_>>());
+            println!("{}", serde_json::json!({"n_ch": picks.len(), "n_times": n2}));
+        }
+        "borec" => {
+            // borec <file.fif> <tokenizer.pt> <cfg.json> [keep_bads 0|1] [out.json]: leave-out reconstruction scores
+            let mut ses = session::Session::new();
+            ses.load_fif(&std::fs::read(&args[2]).unwrap()).unwrap();
+            if args.get(5).map(|s| s.as_str()) != Some("1") { ses.set_bads(vec![]).unwrap(); }
+            let r = ses.bo_install("brainomni-tokenizer", "tokenizer", &std::fs::read_to_string(&args[4]).unwrap(), &std::fs::read(&args[3]).unwrap()).unwrap();
+            eprintln!("install {r}");
+            let req: fxcore::session_bo::BoReconRequest = serde_json::from_value(serde_json::json!({})).unwrap();
+            let t0 = std::time::Instant::now();
+            let o = ses.bo_recon(&req, &|_s: &str, _f: f64| {}).unwrap();
+            eprintln!("recon {:.1} s for {} s of data", t0.elapsed().as_secs_f64(), o["seconds"]);
+            let mut ch: Vec<&Value> = o["channels"].as_array().unwrap().iter().collect();
+            ch.sort_by(|a, b| a["z"].as_f64().unwrap_or(0.0).partial_cmp(&b["z"].as_f64().unwrap_or(0.0)).unwrap());
+            for c in ch.iter().take(8) { eprintln!("{} {} score {:.3} z {:.2}", c["name"], c["type"], c["score"].as_f64().unwrap_or(f64::NAN), c["z"].as_f64().unwrap_or(f64::NAN)); }
+            eprintln!("flagged {} median {} segments {}", o["flagged"], o["median_score"], o["segments"]);
+            let tr = ses.bo_trace(&serde_json::from_value(serde_json::json!({"channel": "MEG 2443", "t0": 20.0, "dur": 10.0})).unwrap()).unwrap();
+            eprintln!("trace MEG 2443: r_imputed {} r_denoised {} ({} ms)", tr["r_imputed"], tr["r_denoised"], tr["ms"]);
+            let tr = ses.bo_trace(&serde_json::from_value(serde_json::json!({"channel": "MEG 0113", "t0": 20.0, "dur": 10.0})).unwrap()).unwrap();
+            eprintln!("trace MEG 0113: r_imputed {} r_denoised {}", tr["r_imputed"], tr["r_denoised"]);
+            if let Some(p) = args.get(6) { std::fs::write(p, o.to_string()).unwrap(); }
+        }
         "ubmpre" => {
             // ubmpre <file.fif> <meg|eeg> <out_prefix>: reference preprocessing + channel features
             use fxcore::fm::ubm;

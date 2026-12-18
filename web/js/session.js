@@ -165,7 +165,8 @@ async function restore(ses, req, got) {
           case 'fm_model': await FMOD.loadModel(p.req); break;
           case 'fm_embed': if (S.fm?.model) await FMOD.embed(p.req); break;
           case 'fm_analyze': if (S.fm?.emb) await FMOD.analyze(p.req); break;
-          case 'fm_annotate': if (S.fm?.res) await eng.json('fm_annotate', [JSON.stringify(p.segs), 'BAD_fm_unusual']); break;
+          case 'fm_annotate': await eng.json('fm_annotate', [JSON.stringify(p.segs), p.label || 'BAD_fm_unusual']); break;
+          case 'fm_recon': await FMOD.recon(p.req); break;
           case 'tfr': if (haveMeg && S.conds.length) await AN.runTfr(p.req); break;
           case 'cluster': if (haveMeg && S.conds.length) await AN.runCluster(p.req); break;
           case 'decode': if (haveMeg && S.conds.length) await AN.runDecode(p.req); break;

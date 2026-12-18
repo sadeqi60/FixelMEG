@@ -51,7 +51,7 @@ recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 | Spectra | Welch PSD of sensors (several channel types, selections, mean ± SD), of atlas regions (label time courses incl. PCA-flip for volume labels), band power per region (δ θ α β γ, relative, α peak above the 1/f trend), source band-power maps from the band-limited sensor cross-spectrum, PSD of any clicked source |
 | Connectivity | Coherence, imaginary coherence, PLV, PLI, wPLI, debiased wPLI², AEC, orthogonalized AEC, correlation, PDC, DTF, conditional Granger causality, sliding-window dynamics |
 | Graph theory | Strength, Onnela clustering, betweenness, global/local efficiency, characteristic path length, Louvain modularity |
-| Foundation models | Meta's **Universal Brain Model** (UBM, xtiny/tiny/small/base) for MEG and EEG, run in Rust: only the tensors of one device are streamed from the Hugging Face Hub with HTTP range requests and cached in the browser (tiny MEG ≈ 22 MB). Reference preprocessing (50/60 Hz notch, 0.1–75 Hz FIR, 200 Hz, robust scaling), MNI sensor positions. Analyses on the embeddings: t-SNE/PCA maps, unusual segments (robust z of distance to the median window, can be marked BAD), embedding states (k-means) with transitions, window similarity, channel-embedding geometry vs signal correlation (Mantel), and for epochs ridge decoding (model tokens vs signal), few-shot curves and RSA |
+| Foundation models | Meta's **Universal Brain Model** (UBM, xtiny/tiny/small/base) for MEG and EEG, run in Rust: only the tensors of one device are streamed from the Hugging Face Hub with HTTP range requests and cached in the browser (tiny MEG ≈ 22 MB). Reference preprocessing (50/60 Hz notch, 0.1–75 Hz FIR, 200 Hz, robust scaling), MNI sensor positions. Analyses on the embeddings: t-SNE/PCA maps, unusual segments (robust z of distance to the median window, can be marked BAD), embedding states (k-means) with transitions, window similarity, channel-embedding geometry vs signal correlation (Mantel), and for epochs ridge decoding (model tokens vs signal), few-shot curves and RSA. **BrainOmni** (OpenTSLab, MIT; tiny/base) reads MEG and EEG together through 16 latent sources: its embeddings feed the same analyses, and its tokenizer's leave-out reconstruction scores every channel and 2 s window (bad-channel and artifact detection, markable as bad/BAD), imputes bad channels and gives a denoised copy |
 
 ## Validation (see `validation/`)
 
@@ -69,6 +69,7 @@ recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 | MNI registration (sample subject) | 96 label centroids vs MNI152 | RMS 1.6 mm, leave-one-out 2.7 mm |
 | Universal Brain Model (MEG, EEG) | `universal_brain` 0.1.1 PyTorch encoder and neuralset processor | tokens 7.5e-6 (MEG) and 3.0e-6 (EEG) relative; preprocessing ≤ 1.9e-6; positions exact |
 | Embedding decoding, PCA, RSA | scikit-learn `RidgeClassifierCV`, `PCA`; NumPy | identical folds and alphas; 3e-16; 5e-15 |
+| BrainOmni tokenizer and encoder (MEG + EEG) | official OpenTSLab/BrainOmni code (PyTorch) | reconstruction 2e-6 relative, identical codebook indices; transformer 5e-7 |
 
 ## Build and run
 
@@ -111,3 +112,4 @@ MIAL thalamic nuclei (CC BY-SA 4.0), MASSP (CC BY 4.0), Diedrichsen cerebellar l
 Buckner cerebellar networks (research use; check the original terms before redistribution).
 Universal Brain Model weights (facebook/universal-brain-*): CC BY-NC 4.0, non-commercial use only. They are not
 redistributed: the browser downloads them from the Hugging Face Hub after the user accepts the licence.
+BrainOmni weights (OpenTSLab/BrainOmni): MIT, downloaded from the Hugging Face Hub on demand.

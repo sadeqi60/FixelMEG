@@ -281,7 +281,7 @@
 <!-- ========================================================== FOUNDATION -->
 <section id="view-fm" class="view" data-title="Foundation models">
   <div class="sec-head">
-    <div><div class="kicker">Step 13</div><h1>Brain foundation models</h1><p class="lede">Meta’s Universal Brain Model, one pretrained encoder for MEG and EEG, run in Rust in your browser: embeddings of windows or epochs, 2-D maps, decoding and few-shot curves, representational similarity, unusual segments and embedding states.</p></div>
+    <div><div class="kicker">Step 13</div><h1>Brain foundation models</h1><p class="lede">Pretrained brain foundation models run in Rust in your browser — Meta’s Universal Brain Model and BrainOmni: embeddings of windows or epochs, 2-D maps, decoding and few-shot curves, representational similarity, unusual segments and embedding states, and reconstruction-based bad-channel and artifact detection, imputation and denoising.</p></div>
     <div class="sec-tools" data-section="fm"></div>
   </div>
   <div class="dash">
@@ -292,7 +292,11 @@
   <div class="fig" id="f-fm-out" style="grid-area:ou"></div>
   <div class="fig" id="f-fm-sim" style="grid-area:si"></div>
   <div class="fig" id="f-fm-ch" style="grid-area:ch"></div>
-  <div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Summary</h3><span class="note" id="fm-note"></span></div><div id="fm-table" class="scroll"></div></div>
+  <div class="fig" id="f-fm-rch" style="grid-area:rc"></div>
+  <div class="fig" id="f-fm-rseg" style="grid-area:rs2"></div>
+  <div class="fig" id="f-fm-rmat" style="grid-area:rm"></div>
+  <div class="fig" id="f-fm-rtr" style="grid-area:rt"></div>
+  <div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Summary</h3><span class="note" id="fdn-note"></span></div><div id="fdn-table" class="scroll"></div></div>
   </div>
 </section>
 
@@ -659,12 +663,13 @@
         <div class="ctl" data-view="fm">
           <h4>Model</h4>
           <div class="form">
-            <label>model<select id="fm-model"><option value="ubm-xtiny">UBM XTiny · 1.6M</option><option value="ubm-tiny" selected>UBM Tiny · 5.3M</option><option value="ubm-small">UBM Small · 21M</option><option value="ubm-base">UBM Base · 85M</option></select></label>
+            <label>model<select id="fm-model"><option value="ubm-xtiny">UBM XTiny · 1.6M</option><option value="ubm-tiny" selected>UBM Tiny · 5.3M</option><option value="ubm-small">UBM Small · 21M</option><option value="ubm-base">UBM Base · 85M</option><option value="bo-tiny">BrainOmni Tiny · 11M (MEG + EEG)</option><option value="bo-base">BrainOmni Base · 33M (MEG + EEG)</option></select></label>
             <label>device<select id="fm-dev"><option value="auto">auto (MEG when present)</option><option value="meg">MEG</option><option value="eeg">EEG</option></select></label>
           </div>
-          <label class="check"><input id="fm-agree" type="checkbox"> I use these weights for non-commercial research (<a href="https://huggingface.co/facebook/universal-brain-tiny" target="_blank" rel="noopener">CC BY-NC 4.0</a>)</label>
+          <label class="check fm-ubm"><input id="fm-agree" type="checkbox"> I use these weights for non-commercial research (<a href="https://huggingface.co/facebook/universal-brain-tiny" target="_blank" rel="noopener">CC BY-NC 4.0</a>)</label>
           <button id="fm-load" class="btn primary wide">Download and load model</button><div class="out" id="fm-model-out"></div>
-          <p class="hint">Only the tensors of one device are fetched from the Hugging Face Hub (Tiny MEG ≈ 22 MB) and kept in the browser cache. The encoder runs in Rust/WebAssembly and reproduces the reference PyTorch model to 1e-5 (validation/val_ubm.py).</p>
+          <p class="hint fm-ubm">Only the tensors of one device are fetched from the Hugging Face Hub (Tiny MEG ≈ 22 MB) and kept in the browser cache. The encoder runs in Rust/WebAssembly and reproduces the reference PyTorch model to 1e-5 (validation/val_ubm.py).</p>
+          <p class="hint fm-bo" style="display:none">BrainOmni (OpenTSLab, NeurIPS 2025, MIT) reads MEG and EEG together: each channel is tokenized and mapped onto 16 latent sources; embeddings are the sources' tokens after 11 transformer blocks. Weights (Tiny 49 MB, Base 147 MB) come from the Hugging Face Hub and stay in the browser cache; the Rust port matches the reference code (validation/val_brainomni.py).</p>
           <h4>Embed</h4>
           <div class="form">
             <label>windows<select id="fm-mode"><option value="continuous">continuous (sliding windows)</option><option value="epochs">epochs (after each event)</option></select></label>
@@ -687,6 +692,23 @@
           <button id="fm-analyze" class="btn wide">Re-run analyses</button><div class="out" id="fm-an-out"></div>
           <button id="fm-bad" class="btn ghost wide" disabled>Mark unusual segments as BAD</button>
           <div class="formula" data-formula="ridgegcv"></div>
+          <h4>Reconstruction: bad channels, artifacts, imputation</h4>
+          <p class="hint">BrainOmni's tokenizer (MIT, 24 MB) rebuilds each channel from the others: channels are hidden from the encoder in random groups and the decoder predicts them from the rest of the array. A channel the array cannot predict is likely broken; a 2 s window where many channels drop is an artifact. Bad channels are never shown to the encoder, so their reconstruction is an imputation.</p>
+          <div class="form">
+            <label>from (s)<input id="fm-rec-t0" type="number" value="0" step="10" min="0"></label>
+            <label>to (s, empty = end)<input id="fm-rec-t1" type="number" step="10" min="0"></label>
+            <label>channel groups<input id="fm-rec-folds" type="number" value="4" step="1" min="2" max="10"></label>
+            <label>channel z<input id="fm-rec-zc" type="number" value="3" step="0.5" min="1"></label>
+            <label>segment z<input id="fm-rec-zs" type="number" value="3" step="0.5" min="1"></label>
+          </div>
+          <button id="fm-rec-run" class="btn primary wide">Score channels and segments</button><div class="out" id="fm-rec-out"></div>
+          <div class="row wrap"><button id="fm-rec-bads" class="btn ghost" disabled>Mark flagged channels bad</button><button id="fm-rec-segs" class="btn ghost" disabled>Mark flagged segments BAD</button></div>
+          <div class="form">
+            <label>channel<select id="fm-rec-ch"></select></label>
+            <label>start (s)<input id="fm-rec-tt" type="number" value="0" step="2" min="0"></label>
+          </div>
+          <button id="fm-rec-show" class="btn wide">Show imputed and denoised signal</button><div class="out" id="fm-rec-tr-out"></div>
+          <div class="formula" data-formula="borecon"></div>
         </div>
         <!-- source -->
         <div class="ctl" data-view="source">

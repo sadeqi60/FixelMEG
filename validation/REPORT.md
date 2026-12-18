@@ -203,3 +203,34 @@ epoch. Browser (headless Chromium, 4 threads): model download 3 s (22 MB), 7.9 s
 On a recording with an injected 2 s movement artifact, the unusual-segment detector flags it (z ≈ 11); muscle bursts in
 40 channels score z ≈ 1.5–2. Embedding distances did not identify the known bad channel (MEG 2443), so channel-level
 artifact detection is left to a reconstruction model.
+
+## 12. BrainOmni (MEG + EEG foundation model)
+
+`val_brainomni.py` (results in `val_brainomni.json`; `fxcli bopre`, `bo`, `borec`) against the official
+OpenTSLab/BrainOmni code (PyTorch) and checkpoints (Hugging Face `OpenTSLab/BrainOmni`, MIT), on the MNE sample
+recording tiled to 60 s. The checkpoints are torch `.pt` files, read in Rust (`fm/pt.rs`: zip + a minimal pickle reader
+that never runs code).
+
+| Component | Reference | Result |
+|---|---|---|
+| Preprocessing: notch 50/60 Hz, resample 256 Hz, 0.1–96 Hz FIR | MNE as in BrainOmni `factory/utils.py` | relative error 1.3e-7 |
+| Sensor features (position + orientation, per-modality normalisation), sensor types | `extract_pos_sensor_type`, `normalize_pos` | 1.8e-7, identical |
+| BrainTokenizer: SEANet + LSTM encoder, backward-solution attention onto 16 sources, 4-level residual VQ | `BrainTokenizer.tokenize` | identical codebook indices; tokens exact |
+| Reconstruction (forward solution + SEANet decoder), all channels / a quarter hidden from the encoder | `BrainTokenizer.visualize` / encoder on a channel subset | 2.0e-6 / 2.2e-6 relative |
+| BrainOmni tiny / base transformer (11 spatial-temporal blocks, RoPE) on the same source tokens | `BrainOmni.encode` | 4.8e-7 / 5.4e-7 max abs |
+
+End to end, one of 896 source tokens takes a different codebook entry (a near-tie with the bf16 weights inside
+`BrainOmni.pt`), which moves the embeddings by a median 2–3e-4 (max 0.03). Two quirks of the reference: its attention
+applies dropout (p = 0.1) even in eval mode, so the comparison sets it to 0 (the deterministic model); and the released
+checkpoints store the RoPE table as real values (the imaginary part was lost in a bf16 cast), which the reference loads
+as-is and the Rust port reproduces.
+
+Detection (bad-channel list cleared, 4 channel groups, |z| > 3): on the clean recording the leave-out reconstruction
+flags MEG 2443 (the channel MNE's sample data lists as bad; lowest MEG score) and EEG 060, and no segment; with an
+injected 2 s movement-like drift on all MEG channels and 1 s of muscle-like noise on 40 channels, both windows are
+flagged (z −12 and −4.8; other windows within ±2.1). The listed-bad EEG 053 is not flagged.
+
+Speed (browser, 4 threads): tokenizer download 24 MB, BrainOmni Tiny 49 MB; 60 s of 366-channel MEG + EEG scored in
+39 s; one channel's imputed and denoised trace (10 s) in 3 s; BrainOmni Tiny embeddings 0.64 s per 1 s epoch and 3.4 s
+per 8 s window. Decoding the 4 sample conditions from BrainOmni source tokens (16 × 256 per epoch): 60% vs 72% from the
+signal (chance 25%).
