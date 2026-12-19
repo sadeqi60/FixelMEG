@@ -420,3 +420,24 @@ ganglia. SynthMorph is offered as an optional method: slightly more accurate tha
 demand on the DBS page. Contacts are labelled in Rust (`dbs/meshatlas.rs`): inside tests by ray parity on triangles
 bucketed by their y–z extent (99.7 % of FOCUS's own interior sample points test inside, 37 k tests in 65 ms), exact
 point-to-triangle distance for the nearest structure, and spherical-VTA overlap from inside tests on an r/6 grid.
+
+**Registration QC** (`crates/fxcore/src/dbs/qc.rs`, `session_dbs_qc.rs`, `validation/val_dbs_qc.py`, results in
+`val_dbs_qc.json`). Both images of each registration are resampled onto one 1 mm world grid (pre-op space for the
+co-registration, MNI for the normalisation) and compared there: Studholme NMI and correlation (whole brain and the
+subcortical box), thin-edge agreement (exact EDT, unit-tested against brute force), the Jacobian determinant of the
+MNI → native map, the warp magnitude, the residual shift (the translation per axis that would still raise NMI, ±4 mm,
+parabolic peak) and, when the patient has a segmentation (brainchop labels or a loaded aseg), the Dice overlap of the
+patient's deep structures carried into MNI with TemplateFlow's aseg of the template. Case: the sample subject and a
+pseudo-CT moved by a random rigid motion (as for the electrodes); SyN + rigid CT co-registration, QC in 5.8 s natively.
+
+| | value |
+|---|---|
+| co-registration NMI (header alignment → result) | 1.008 → 1.101, residual shift 0.01 mm, status pass |
+| normalisation: subcortical NCC / brain Dice / folding | 0.913 / 0.902 / 0 % |
+| normalisation: Dice of 17 deep structures (mean) | 0.732 (val_dbs.py's independent evaluation of the same SyN: 0.725) |
+| Dice recomputed in numpy from the exported label grids | identical (max difference 0) |
+| residual shift after composing a known 1.5–3 mm translation into a transform (8 cases) | recovered within 0.29 mm on average (max 0.72 mm) |
+
+Every perturbation leaves "pass" (1.5 mm → check, 2–3 mm → check or fail). Edge distances between a CT and a T1 (or a
+template and another brain) mark different boundaries, so they are shown but not graded; the grades use the residual
+shift, the NMI gain over the header alignment, subcortical correlation, folding and Dice.

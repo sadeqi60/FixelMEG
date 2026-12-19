@@ -36,6 +36,65 @@ pub struct DbsState {
     pub mesh_atlases: std::collections::HashMap<String, crate::dbs::meshatlas::MeshAtlas>,
     /// SynthMorph network (web/dbs/models/synthmorph_fp16.onnx), installed on demand
     pub synthmorph: Option<crate::dbs::synthmorph::SynthMorph>,
+    /// method that produced `norm` / `coreg`
+    pub norm_method: String,
+    pub coreg_method: String,
+    /// every normalisation / co-registration run since the inputs changed (method -> transform), so a
+    /// comparison of engines can switch between them without re-running
+    pub norm_cache: std::collections::HashMap<String, Transform>,
+    pub coreg_cache: std::collections::HashMap<String, Transform>,
+    /// manual local refinement of the normalisation (FixeLead's "Mini-WarpDrive")
+    pub refine: Option<Refine>,
+    /// 1 mm MNI152NLin2009cAsym brain and its aseg (QC only)
+    pub qc_template: Option<Volume>,
+    pub qc_aseg: Option<crate::nifti::Volume>,
+    /// the patient's segmentation as aseg codes (session T1 + brainchop labels), conformed grid
+    pub preop_aseg: Option<(Vec<u8>, [f64; 16], [usize; 3])>,
+    /// resampled QC volumes of the last dbs_qc call (name -> u8 grid)
+    pub qc_vols: std::collections::HashMap<String, Vec<u8>>,
+}
+
+/// Gaussian displacement added in MNI space before the normalisation: native(x) = norm(x - d g(x)),
+/// g(x) = exp(-|x - c|^2 / 2 sigma^2), so patient anatomy moves by +d around c.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Refine {
+    pub c: [f64; 3],
+    pub d: [f64; 3],
+    pub sigma: f64,
+}
+
+impl Refine {
+    pub fn g(&self, p: [f64; 3]) -> f64 {
+        let r2 = (p[0] - self.c[0]).powi(2) + (p[1] - self.c[1]).powi(2) + (p[2] - self.c[2]).powi(2);
+        (-r2 / (2.0 * self.sigma.max(2.0).powi(2))).exp()
+    }
+}
+
+impl DbsState {
+    /// MNI mm -> pre-op mm (normalisation and the manual refinement).
+    pub fn mni_to_pre(&self, p: [f64; 3]) -> Option<[f64; 3]> {
+        let n = self.norm.as_ref()?;
+        let q = match &self.refine {
+            Some(r) => { let w = r.g(p); [p[0] - r.d[0] * w, p[1] - r.d[1] * w, p[2] - r.d[2] * w] }
+            None => p,
+        };
+        Some(n.map_point(q))
+    }
+    /// pre-op mm -> MNI mm (fixed-point inverse of mni_to_pre).
+    pub fn pre_to_mni(&self, p: [f64; 3]) -> Option<[f64; 3]> {
+        let q = invert_point(self.norm.as_ref()?, p);
+        Some(match &self.refine {
+            Some(r) => {
+                let mut m = q;
+                for _ in 0..40 {
+                    let w = r.g(m);
+                    m = [q[0] + r.d[0] * w, q[1] + r.d[1] * w, q[2] + r.d[2] * w];
+                }
+                m
+            }
+            None => q,
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -62,7 +121,7 @@ fn summary(t: &Transform, ms: f64, method: &str) -> Value {
 }
 
 /// Inverse of x -> T(x) by fixed-point iteration on the warp (affine part inverted exactly).
-fn invert_point(t: &Transform, y: [f64; 3]) -> [f64; 3] {
+pub(crate) fn invert_point(t: &Transform, y: [f64; 3]) -> [f64; 3] {
     let inv = mat4_invert(&t.matrix);
     let target = transform_pt(&inv, y[0], y[1], y[2]); // = x + warp(x)
     let mut x = target;
@@ -104,8 +163,12 @@ impl Session {
         let v = Volume::from_raw_auto_stats([d, d, d], [1.0, 1.0, 1.0], a, full, MemoryOrder::F);
         let mut out = vol_info(&v);
         out["skull_stripped"] = json!(brain.is_some());
+        let codes: Vec<u8> = self.seg_names.iter().map(|n| crate::dbs::qc::aseg_code(n)).collect();
+        let aseg = self.labels.as_ref().filter(|_| codes.iter().any(|&c| c > 0)).map(|l| (l.iter().map(|&x| codes.get(x as usize).copied().unwrap_or(0)).collect::<Vec<u8>>(), a, [d, d, d]));
+        out["has_segmentation"] = json!(aseg.is_some());
         self.dbs.preop = Some(v);
         self.dbs.preop_brain = brain;
+        self.dbs.preop_aseg = aseg;
         self.reset_dbs_results();
         Ok(out)
     }
@@ -113,6 +176,10 @@ impl Session {
     fn reset_dbs_results(&mut self) {
         self.dbs.norm = None;
         self.dbs.coreg = None;
+        self.dbs.norm_cache.clear();
+        self.dbs.coreg_cache.clear();
+        self.dbs.refine = None;
+        self.dbs.qc_vols.clear();
         self.dbs.leads.clear();
         self.dbs.cloud.clear();
     }
@@ -123,6 +190,7 @@ impl Session {
         let out = vol_info(&v);
         self.dbs.preop = Some(v);
         self.dbs.preop_brain = None;
+        self.dbs.preop_aseg = None;
         self.reset_dbs_results();
         Ok(out)
     }
@@ -133,6 +201,7 @@ impl Session {
         let out = vol_info(&v);
         self.dbs.preop_brain = Some(v);
         self.dbs.norm = None;
+        self.dbs.norm_cache.clear();
         Ok(out)
     }
 
@@ -146,6 +215,7 @@ impl Session {
         self.dbs.postop = Some(v);
         self.dbs.postop_is_ct = is_ct;
         self.dbs.coreg = None;
+        self.dbs.coreg_cache.clear();
         self.dbs.leads.clear();
         self.dbs.cloud.clear();
         Ok(out)
@@ -166,7 +236,9 @@ impl Session {
         };
         let mut out = summary(&t, now_ms() - t0, method);
         out["skull_stripped"] = json!(stripped);
+        self.dbs.norm_cache.insert(method.to_string(), t.clone());
         self.dbs.norm = Some(t);
+        self.dbs.norm_method = method.to_string();
         Ok(out)
     }
 
@@ -178,7 +250,9 @@ impl Session {
         let t0 = now_ms();
         let t = api::coregister(post, pre, self.dbs.postop_is_ct, brain_shift, m, grid);
         let out = summary(&t, now_ms() - t0, method);
+        self.dbs.coreg_cache.insert(method.to_string(), t.clone());
         self.dbs.coreg = Some(t);
+        self.dbs.coreg_method = method.to_string();
         self.dbs.leads.clear();
         self.dbs.cloud.clear();
         Ok(out)
@@ -187,11 +261,11 @@ impl Session {
     /// Map points between spaces. from/to: "mni" | "preop" | "postop".
     pub fn dbs_map_points(&self, pts: &[[f64; 3]], from: &str, to: &str) -> Res<Value> {
         let st = &self.dbs;
-        let need_norm = || st.norm.as_ref().ok_or_else(|| "run normalisation first".to_string());
+        let need_norm = || st.norm.as_ref().map(|_| ()).ok_or_else(|| "run normalisation first".to_string());
         let need_coreg = || st.coreg.as_ref().ok_or_else(|| "run co-registration first".to_string());
         let to_pre = |p: [f64; 3]| -> Res<[f64; 3]> {
             Ok(match from {
-                "mni" => need_norm()?.map_point(p),
+                "mni" => { need_norm()?; st.mni_to_pre(p).unwrap() }
                 "preop" => p,
                 "postop" => invert_point(need_coreg()?, p),
                 _ => return Err(format!("unknown space {from}")),
@@ -199,7 +273,7 @@ impl Session {
         };
         let from_pre = |p: [f64; 3]| -> Res<[f64; 3]> {
             Ok(match to {
-                "mni" => invert_point(need_norm()?, p),
+                "mni" => { need_norm()?; st.pre_to_mni(p).unwrap() }
                 "preop" => p,
                 "postop" => need_coreg()?.map_point(p),
                 _ => return Err(format!("unknown space {to}")),
@@ -231,17 +305,18 @@ impl Session {
         let t0 = now_ms();
         let m = LeadModel::by_name(model).ok_or_else(|| format!("unknown lead model {model}"))?;
         let st = &self.dbs;
-        let norm = st.norm.as_ref().ok_or("run normalisation first")?;
+        st.norm.as_ref().ok_or("run normalisation first")?;
         let coreg = st.coreg.as_ref().ok_or("run co-registration first")?;
         let post = st.postop.as_ref().ok_or("no post-op image")?;
         let is_ct = st.postop_is_ct;
+        let n2p = |p: [f64; 3]| st.mni_to_pre(p).unwrap();
         let thr = threshold.unwrap_or(if is_ct { 2000.0 } else { 0.25 });
         // Scan box: FixeLead's MNI ROI (subcortex + posterior fossa) carried into pre-op space.
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for &x in &[-32.0, 32.0] {
             for &y in &[-74.0, 18.0] {
                 for &z in &[-48.0, 26.0] {
-                    let q = norm.map_point([x, y, z]);
+                    let q = n2p([x, y, z]);
                     for k in 0..3 {
                         lo[k] = lo[k].min(q[k]);
                         hi[k] = hi[k].max(q[k]);
@@ -249,9 +324,9 @@ impl Session {
                 }
             }
         }
-        let core = norm.map_point([0.0, -25.0, -15.0]);
+        let core = n2p([0.0, -25.0, -15.0]);
         let side = |p: [f64; 3]| -> i8 {
-            let x = invert_point(norm, p)[0];
+            let x = st.pre_to_mni(p).unwrap()[0];
             if x < -2.0 { -1 } else if x > 2.0 { 1 } else { 0 }
         };
         let (l, r, cloud) = leads::detect(post, &coreg.matrix, lo, hi, 0.8, is_ct, thr, core, &side);
@@ -293,6 +368,11 @@ impl Session {
 
     /// Directional orientation from the CT marker artefact. method: diode_v3 | template_ncc | diode_v2 | com.
     pub fn dbs_orientation(&mut self, side: &str, method: &str) -> Res<Value> {
+        self.dbs_orientation_marker(side, method, 0.0)
+    }
+
+    /// As dbs_orientation, with the marker's distance from the tip overridden (mm; 0 = the lead model's).
+    pub fn dbs_orientation_marker(&mut self, side: &str, method: &str, marker_mm: f64) -> Res<Value> {
         let t0 = now_ms();
         if !self.dbs.postop_is_ct {
             return Err("orientation needs a post-op CT".into());
@@ -305,7 +385,8 @@ impl Session {
         }
         let (ring, arc) = leads::dir_to_ring_arc(l.fit.dir);
         let meth = match method { "diode_v3" => "diode_v3_rust", "template_ncc" => "template_ncc_rust", "diode_v2" => "diode_v2", _ => "com" };
-        let r = estimate_lead_orientation_ct_rust(ct, &coreg, l.fit.tip, ring, arc, l.model.marker_mm, meth, None, None);
+        let mk = if marker_mm > 0.0 { marker_mm } else { l.model.marker_mm };
+        let r = estimate_lead_orientation_ct_rust(ct, &coreg, l.fit.tip, ring, arc, mk, meth, None, None);
         let o = json!({
             "method": method, "angle_deg": r.angle_deg, "com_angle_deg": r.com_angle_deg, "diode_angle_deg": r.diode_angle_deg,
             "alt_angle_deg": r.alt_angle_deg, "polar_angle_deg": r.polar_angle_deg, "polar_quality": r.polar_quality,
@@ -321,9 +402,8 @@ impl Session {
     /// Leads with contacts in pre-op, post-op and MNI space.
     pub fn dbs_leads(&self) -> Res<Value> {
         let st = &self.dbs;
-        let norm = st.norm.as_ref();
         let coreg = st.coreg.as_ref();
-        let to_mni = |p: [f64; 3]| norm.map(|n| invert_point(n, p));
+        let to_mni = |p: [f64; 3]| st.pre_to_mni(p);
         let to_post = |p: [f64; 3]| coreg.map(|c| c.map_point(p));
         let mut out = Vec::new();
         for l in &st.leads {
@@ -363,10 +443,10 @@ impl Session {
 
     /// Artefact voxels of the last detection as flat MNI coordinates (for the 3D view).
     pub fn dbs_artifact_mni(&self) -> Res<Vec<f32>> {
-        let norm = self.dbs.norm.as_ref().ok_or("run normalisation first")?;
+        self.dbs.norm.as_ref().ok_or("run normalisation first")?;
         let step = (self.dbs.cloud.len() / 20000).max(1);
         Ok(self.dbs.cloud.iter().step_by(step).flat_map(|p| {
-            let q = invert_point(norm, [p[0] as f64, p[1] as f64, p[2] as f64]);
+            let q = self.dbs.pre_to_mni([p[0] as f64, p[1] as f64, p[2] as f64]).unwrap();
             [q[0] as f32, q[1] as f32, q[2] as f32]
         }).collect())
     }

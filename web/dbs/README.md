@@ -10,7 +10,15 @@ University make no representations about the suitability of this software for an
 without express or implied warranty. The authors are not responsible for any data loss, equipment damage, property
 loss, or injury to subjects or patients resulting from the use or misuse of this software package.
 
-Reference: Fonov et al., NeuroImage 54(1) 2011; Fonov et al., NeuroImage 47 S102 2009.
+`mni152nlin2009casym_brain_1mm_u8.nii.gz`: the same template at 1 mm (`res-01_desc-brain_T1w`), cropped to the brain
+and stored as uint8 (99.8th percentile = 255). Reference image of the normalisation QC.
+
+`mni152nlin2009casym_aseg_deep_1mm.nii.gz`: TemplateFlow's FreeSurfer aseg of the template (`res-01_seg-aseg_dseg`),
+deep structures only (thalamus, caudate, putamen, pallidum, hippocampus, amygdala, accumbens, ventral DC, brain stem),
+cropped. The normalisation QC compares it with the patient's own segmentation carried into MNI (Dice).
+
+Reference: Fonov et al., NeuroImage 54(1) 2011; Fonov et al., NeuroImage 47 S102 2009; Ciric et al., Nature Methods
+19 2022 (TemplateFlow).
 
 # DBS atlas library and SynthMorph (copied from FixeLead)
 
@@ -24,3 +32,6 @@ in its catalog entry.
 `models/synthmorph_fp16.onnx`: the SynthMorph registration network (Hoffmann et al., IEEE TMI 41(3) 2022; Hoffmann
 et al., Imaging Neuroscience 2024) in fp16, as shipped by FixeLead. SynthMorph is distributed by the FreeSurfer /
 VoxelMorph authors; check their terms before redistributing the weights.
+
+`mni_brain_shell.{json,bin}`: glass brain surface of the DBS view, the marching-cubes surface (2 mm step, Taubin
+smoothed) of TemplateFlow's `tpl-MNI152NLin2009cAsym_res-01_desc-brain_mask`; float32 vertices and normals, uint32 faces.
