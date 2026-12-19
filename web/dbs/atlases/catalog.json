@@ -1,0 +1,697 @@
+{
+  "atlases": [
+    {
+      "slug": "focus_2026",
+      "name": "FOCUS 100 \u03bcm Atlas (Friedrich 2027) [Default]",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 164,
+      "nTracts": 154,
+      "sizeKB": 20213.5,
+      "defaultLoaded": true
+    },
+    {
+      "slug": "suit_lobules",
+      "name": "SUIT Cerebellar Lobules (Diedrichsen 2009)",
+      "category": "Cerebellum & Ataxia",
+      "nStructures": 28,
+      "nTracts": 0,
+      "sizeKB": 1079.0,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "nettekoven_2024",
+      "name": "Nettekoven 2024 Functional Cerebellum (32)",
+      "category": "Cerebellum & Ataxia",
+      "nStructures": 32,
+      "nTracts": 0,
+      "sizeKB": 1605.8,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "mdtb_10",
+      "name": "MDTB 10-Region Task Cerebellum (King 2019)",
+      "category": "Cerebellum & Ataxia",
+      "nStructures": 10,
+      "nTracts": 0,
+      "sizeKB": 1554.0,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "buckner_7",
+      "name": "Buckner 7-Network Cerebellum (2011)",
+      "category": "Cerebellum & Ataxia",
+      "nStructures": 7,
+      "nTracts": 0,
+      "sizeKB": 1246.1,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "ahead_atlas_alkemade_2020",
+      "name": "AHEAD Atlas (Alkemade 2020)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 20,
+      "nTracts": 0,
+      "sizeKB": 1043.8,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "aicha_nuclei_joliot_2015",
+      "name": "AICHA_nuclei (Joliot 2015)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 40,
+      "nTracts": 0,
+      "sizeKB": 2680.3,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "atag_linear_keuken_2014",
+      "name": "ATAG_Linear (Keuken 2014)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 12,
+      "nTracts": 0,
+      "sizeKB": 889.4,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "atag_nonlinear_keuken_2014",
+      "name": "ATAG_Nonlinear (Keuken 2014)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 12,
+      "nTracts": 0,
+      "sizeKB": 858.6,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "atag_stn_forstmann_2012_keuken_2013",
+      "name": "ATAG_STN (Forstmann 2012 & Keuken 2013)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 10,
+      "nTracts": 0,
+      "sizeKB": 371.2,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "allen_brain_atlas_ding_2020",
+      "name": "Allen Brain Atlas (Ding 2020)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 282,
+      "nTracts": 0,
+      "sizeKB": 20139.0,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "alzheimer_response_network_rios_2022",
+      "name": "Alzheimer Response Network (Rios 2022)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 8,
+      "nTracts": 0,
+      "sizeKB": 150.2,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "atlas_of_the_basal_ganglia_and_thalamus_he_2020",
+      "name": "Atlas of the Basal Ganglia and Thalamus (He 2020)",
+      "category": "Thalamus",
+      "nStructures": 42,
+      "nTracts": 0,
+      "sizeKB": 3017.1,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "atlas_of_the_human_hypothalamus_neudorfer_german",
+      "name": "Atlas of the Human Hypothalamus (Neudorfer & Germann 2020)",
+      "category": "Thalamus",
+      "nStructures": 50,
+      "nTracts": 0,
+      "sizeKB": 2812.7,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "bghat_prodoehl_2008",
+      "name": "BGHAT (Prodoehl 2008)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 10,
+      "nTracts": 0,
+      "sizeKB": 639.0,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "brainstem_connectome_meola_2016",
+      "name": "Brainstem Connectome (Meola 2016)",
+      "category": "Brainstem & Arousal",
+      "nStructures": 0,
+      "nTracts": 14,
+      "sizeKB": 74.3,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "brainstem_connectome_atlas_tang_2017_imported_fr",
+      "name": "Brainstem Connectome Atlas (Tang 2017) - imported from 6th-gen-nlin MNI152",
+      "category": "Brainstem & Arousal",
+      "nStructures": 23,
+      "nTracts": 0,
+      "sizeKB": 810.4,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "cit168_reinf_learn_pauli_2017_imported_from_cit1",
+      "name": "CIT168_Reinf_Learn (Pauli 2017) - imported from CIT168",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 16,
+      "nTracts": 0,
+      "sizeKB": 721.4,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "cerebellar_functional_networks_buckner_2011",
+      "name": "Cerebellar Functional Networks (Buckner 2011)",
+      "category": "Cerebellum & Ataxia",
+      "nStructures": 24,
+      "nTracts": 0,
+      "sizeKB": 2533.4,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "cluster_headache_atlas_nowacki_2020",
+      "name": "Cluster Headache Atlas (Nowacki 2020)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 6,
+      "nTracts": 0,
+      "sizeKB": 383.6,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "cobralab_merged_atlas_chakravarty_2013",
+      "name": "CoBrALab Merged Atlas (Chakravarty 2013)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 26,
+      "nTracts": 0,
+      "sizeKB": 1494.3,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "cognitive_decline_network_atlas_reich_2022",
+      "name": "Cognitive Decline Network Atlas (Reich 2022)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 3,
+      "nTracts": 0,
+      "sizeKB": 246.5,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "cortical_functional_networks_yeo_2011",
+      "name": "Cortical Functional Networks (Yeo 2011)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 24,
+      "nTracts": 0,
+      "sizeKB": 7664.6,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "dbs_tractography_atlas_middlebrooks_2020",
+      "name": "DBS Tractography Atlas (Middlebrooks 2020)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 26,
+      "nTracts": 24,
+      "sizeKB": 1576.9,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "dbs_targets_horn_2017",
+      "name": "DBS targets (Horn 2017)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 18,
+      "nTracts": 0,
+      "sizeKB": 1073.9,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "distal_ewert_2017",
+      "name": "DISTAL (Ewert 2017)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 205,
+      "nTracts": 0,
+      "sizeKB": 19163.8,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "distal_medium_ewert_2017",
+      "name": "DISTAL Medium (Ewert 2017)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 38,
+      "nTracts": 0,
+      "sizeKB": 2445.4,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "distal_minimal_ewert_2017",
+      "name": "DISTAL Minimal (Ewert 2017)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 30,
+      "nTracts": 0,
+      "sizeKB": 1642.7,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "distal_nano_ewert_2017",
+      "name": "DISTAL Nano (Ewert 2017)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 8,
+      "nTracts": 0,
+      "sizeKB": 609.3,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "dystonia_response_tract_atlas_horn_2022",
+      "name": "Dystonia Response Tract Atlas (Horn 2022)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 12,
+      "nTracts": 0,
+      "sizeKB": 765.6,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "electrophysiological_atlas_of_gpi_activity_neuma",
+      "name": "Electrophysiological Atlas of GPi Activity (Neumann 2017)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 30,
+      "nTracts": 0,
+      "sizeKB": 1194.1,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "electrophysiological_atlas_of_stn_activity_horn_",
+      "name": "Electrophysiological Atlas of STN Activity (Horn 2017)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 3,
+      "nTracts": 0,
+      "sizeKB": 165.5,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "essential_tremor_hypointensity_neudorfer_2022",
+      "name": "Essential Tremor Hypointensity (Neudorfer 2022)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 16,
+      "nTracts": 2,
+      "sizeKB": 1092.5,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "essential_tremor_lesion_network_atlas_joutsa_201",
+      "name": "Essential Tremor Lesion Network Atlas (Joutsa 2018)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 3,
+      "nTracts": 0,
+      "sizeKB": 244.9,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "essential_tremor_probabilistic_mapping_nowacki_2",
+      "name": "Essential Tremor Probabilistic Mapping (Nowacki 2022)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 14,
+      "nTracts": 2,
+      "sizeKB": 1033.9,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "fus_for_et_atlas_chua_2025",
+      "name": "FUS for ET Atlas (Chua 2025)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 14,
+      "nTracts": 0,
+      "sizeKB": 537.2,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "fornix_fmrib_fa_template_brown_2017",
+      "name": "Fornix FMRIB FA Template (Brown 2017)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 1,
+      "nTracts": 0,
+      "sizeKB": 88.7,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "functional_connectivity_atlas_7_networks_yeo_201",
+      "name": "Functional Connectivity Atlas 7 Networks (Yeo 2011)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 28,
+      "nTracts": 0,
+      "sizeKB": 5336.9,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "harvard_aan_atlas_edlow_2012",
+      "name": "Harvard AAN Atlas (Edlow 2012)",
+      "category": "Brainstem & Arousal",
+      "nStructures": 9,
+      "nTracts": 0,
+      "sizeKB": 434.9,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "harvard_aan_atlas_v2_edlow_2023",
+      "name": "Harvard AAN Atlas V2 (Edlow 2023)",
+      "category": "Brainstem & Arousal",
+      "nStructures": 16,
+      "nTracts": 0,
+      "sizeKB": 692.0,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "human_dysfunctome_atlas_hollunder_2024",
+      "name": "Human Dysfunctome Atlas (Hollunder 2024)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 10,
+      "nTracts": 0,
+      "sizeKB": 517.6,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "human_motor_thalamus_ilinsky_2017",
+      "name": "Human Motor Thalamus (Ilinsky 2017)",
+      "category": "Thalamus",
+      "nStructures": 84,
+      "nTracts": 0,
+      "sizeKB": 6485.2,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "hybrapd_atlas_yu_2021",
+      "name": "HybraPD Atlas (Yu 2021)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 34,
+      "nTracts": 0,
+      "sizeKB": 2003.6,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "hyperdirect_pathway_atlas_treu_2020",
+      "name": "Hyperdirect Pathway Atlas (Treu 2020)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 8,
+      "nTracts": 0,
+      "sizeKB": 609.3,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "levinson_bari_limbic_brainstem_atlas_levinson_20",
+      "name": "Levinson-Bari Limbic Brainstem Atlas (Levinson 2022)",
+      "category": "Brainstem & Arousal",
+      "nStructures": 5,
+      "nTracts": 0,
+      "sizeKB": 283.6,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "mni_pd25_histology_xiao_2017_imported_from_pd25_",
+      "name": "MNI PD25 histology (Xiao 2017) - imported from PD25_MNI",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 89,
+      "nTracts": 0,
+      "sizeKB": 4134.6,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "mni_pd25_subcortical_xiao_2017",
+      "name": "MNI PD25 subcortical (Xiao 2017)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 22,
+      "nTracts": 0,
+      "sizeKB": 1332.4,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "melbourne_subcortex_atlas_tian_2020",
+      "name": "Melbourne Subcortex Atlas (Tian 2020)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 92,
+      "nTracts": 0,
+      "sizeKB": 6242.9,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "morel_atlas_jakab_2008",
+      "name": "Morel Atlas (Jakab 2008)",
+      "category": "Thalamus",
+      "nStructures": 76,
+      "nTracts": 0,
+      "sizeKB": 3932.9,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "nigral_organization_atlas_zhang_2017",
+      "name": "Nigral organization atlas (Zhang 2017)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 6,
+      "nTracts": 0,
+      "sizeKB": 407.9,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "nucleus_accumbens_subregion_atlas_cartmell_2019",
+      "name": "Nucleus Accumbens Subregion Atlas (Cartmell 2019)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 4,
+      "nTracts": 0,
+      "sizeKB": 230.7,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "ocd_response_tract_atlas_li_2020",
+      "name": "OCD Response Tract Atlas (Li 2020)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 30,
+      "nTracts": 0,
+      "sizeKB": 1697.3,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "oxford_thalamic_connectivity_atlas_behrens_2003",
+      "name": "Oxford Thalamic Connectivity Atlas (Behrens 2003)",
+      "category": "Thalamus",
+      "nStructures": 7,
+      "nTracts": 0,
+      "sizeKB": 398.2,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "pd_depression_network_irmen_2020",
+      "name": "PD Depression Network (Irmen 2020)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 8,
+      "nTracts": 0,
+      "sizeKB": 609.3,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "ppn_snijders_2016",
+      "name": "PPN (Snijders 2016)",
+      "category": "Brainstem & Arousal",
+      "nStructures": 2,
+      "nTracts": 0,
+      "sizeKB": 39.5,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "ppn_atlas_alho_2017",
+      "name": "PPN_Atlas (Alho 2017)",
+      "category": "Brainstem & Arousal",
+      "nStructures": 2,
+      "nTracts": 0,
+      "sizeKB": 126.3,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "pallidal_dyskinesia_atlas_tsuboi_2020",
+      "name": "Pallidal Dyskinesia Atlas (Tsuboi 2020)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 12,
+      "nTracts": 0,
+      "sizeKB": 770.2,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "pallidal_parcellation_atlas_data_driven_moreira_",
+      "name": "Pallidal Parcellation Atlas - Data Driven (Moreira da Silva 2016)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 6,
+      "nTracts": 0,
+      "sizeKB": 196.8,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "pallidal_parcellation_atlas_hypothesis_driven_mo",
+      "name": "Pallidal Parcellation Atlas - Hypothesis Driven (Moreira da Silva 2016)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 10,
+      "nTracts": 0,
+      "sizeKB": 622.1,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "probabilistic_thalamus_atlas_iglesias_2018",
+      "name": "Probabilistic Thalamus Atlas (Iglesias 2018)",
+      "category": "Thalamus",
+      "nStructures": 50,
+      "nTracts": 0,
+      "sizeKB": 2791.7,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "stn_sweetspots_dembek_2019",
+      "name": "STN Sweetspots (Dembek 2019)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 12,
+      "nTracts": 0,
+      "sizeKB": 931.6,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "stn_subdivisions_accolla_2014",
+      "name": "STN-Subdivisions (Accolla 2014)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 3,
+      "nTracts": 0,
+      "sizeKB": 253.0,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "striatal_functional_networks_choi_2012",
+      "name": "Striatal Functional Networks (Choi 2012)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 19,
+      "nTracts": 0,
+      "sizeKB": 799.1,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "subcortical_default_mode_network_functional_atla",
+      "name": "Subcortical Default Mode Network Functional Atlas (Li 2021)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 2,
+      "nTracts": 0,
+      "sizeKB": 8793.5,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "subcortical_white_matter_pathways_avecillas_2019",
+      "name": "Subcortical White Matter Pathways (Avecillas 2019)",
+      "category": "Cortex, Limbic & Tracts",
+      "nStructures": 10,
+      "nTracts": 12,
+      "sizeKB": 624.8,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "thomas_atlas_saranathan_2021",
+      "name": "THOMAS Atlas (Saranathan 2021)",
+      "category": "Thalamus",
+      "nStructures": 30,
+      "nTracts": 0,
+      "sizeKB": 1410.7,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "tor_psm_elias_2020",
+      "name": "TOR-PSM (Elias 2020)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 32,
+      "nTracts": 0,
+      "sizeKB": 1527.9,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "tor_signpd_boutet_2021",
+      "name": "TOR-signPD (Boutet 2021)",
+      "category": "Sweetspots & Networks",
+      "nStructures": 24,
+      "nTracts": 0,
+      "sizeKB": 1321.3,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "twh_thalamotomy_sweetspot_boutet_2018",
+      "name": "TWH Thalamotomy Sweetspot (Boutet 2018)",
+      "category": "Thalamus",
+      "nStructures": 5,
+      "nTracts": 0,
+      "sizeKB": 303.0,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "thalamic_connectivity_atlas_horn_2016",
+      "name": "Thalamic Connectivity Atlas (Horn 2016)",
+      "category": "Thalamus",
+      "nStructures": 7,
+      "nTracts": 0,
+      "sizeKB": 511.1,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "thalamic_dbs_connectivity_atlas_akram_2018",
+      "name": "Thalamic DBS Connectivity atlas (Akram 2018)",
+      "category": "Thalamus",
+      "nStructures": 8,
+      "nTracts": 0,
+      "sizeKB": 533.2,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "thalamic_functional_atlas_kumar_2017",
+      "name": "Thalamic Functional Atlas (Kumar 2017)",
+      "category": "Thalamus",
+      "nStructures": 30,
+      "nTracts": 0,
+      "sizeKB": 1661.5,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "thalamic_functional_networks_yeo_2010",
+      "name": "Thalamic Functional Networks (Yeo 2010)",
+      "category": "Thalamus",
+      "nStructures": 21,
+      "nTracts": 0,
+      "sizeKB": 1066.0,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "ultra_high_field_atlas_for_dbs_planning_wang_201",
+      "name": "Ultra-high field atlas for DBS planning (Wang 2016)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 10,
+      "nTracts": 0,
+      "sizeKB": 571.3,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "vim_view_atlas",
+      "name": "VIM View Atlas",
+      "category": "Thalamus",
+      "nStructures": 14,
+      "nTracts": 4,
+      "sizeKB": 883.0,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "zhang_thalamic_atlas_zhang_2008",
+      "name": "Zhang Thalamic Atlas (Zhang 2008)",
+      "category": "Thalamus",
+      "nStructures": 5,
+      "nTracts": 0,
+      "sizeKB": 330.1,
+      "defaultLoaded": false
+    },
+    {
+      "slug": "zona_incerta_atlas_lau_2020",
+      "name": "Zona Incerta Atlas (Lau 2020)",
+      "category": "Subcortex & Basal Ganglia",
+      "nStructures": 22,
+      "nTracts": 0,
+      "sizeKB": 1159.8,
+      "defaultLoaded": false
+    }
+  ]
+}

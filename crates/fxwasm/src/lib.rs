@@ -376,6 +376,15 @@ impl Engine {
     pub fn dbs_atlas_meshes(&self, name: &str, values: &[u32]) -> Result<String, JsValue> {
         self.s.dbs_atlas_meshes(name, values).map(js).map_err(jerr)
     }
+    pub fn dbs_install_synthmorph(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.dbs_install_synthmorph(buf).map(js).map_err(jerr)
+    }
+    pub fn dbs_install_mesh_atlas(&mut self, slug: &str, meta: &str, bin: &[u8]) -> Result<String, JsValue> {
+        self.s.dbs_install_mesh_atlas(slug, meta, bin).map(js).map_err(jerr)
+    }
+    pub fn dbs_mesh_regions(&self, slug: &str, near_mm: f64, vta_mm: f64) -> Result<String, JsValue> {
+        self.s.dbs_mesh_regions(slug, near_mm, vta_mm).map(js).map_err(jerr)
+    }
     pub fn dbs_contact_regions(&self, name: &str) -> Result<String, JsValue> {
         self.s.dbs_contact_regions(name).map(js).map_err(jerr)
     }

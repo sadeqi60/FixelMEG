@@ -102,6 +102,13 @@ pub fn normalize(mri: &Volume, mni: &Volume, method: Method, grid_n: usize) -> T
     }
 }
 
+/// Pre-op MRI -> MNI152 with a 12-DOF affine followed by SynthMorph on an n^3, 2 mm grid.
+pub fn normalize_synthmorph(mri: &Volume, mni: &Volume, sm: &super::synthmorph::SynthMorph, n: usize) -> Transform {
+    let aff = normalize_affine_12dof(mri, mni);
+    let r = sm.register(mri, mni, &aff.matrix, n);
+    Transform { matrix: aff.matrix, warp: Some(r.warp), metric_before: aff.nmi_before, metric_after: aff.nmi_after, max_disp_mm: r.max_disp_mm, mean_disp_mm: r.mean_disp_mm }
+}
+
 /// Post-op CT/MRI -> pre-op MRI. Returns the pre-op -> post-op transform.
 pub fn coregister(post: &Volume, pre: &Volume, is_ct: bool, brain_shift: bool, method: Method, grid_n: usize) -> Transform {
     let rigid = coregister_rigid_6dof(post, pre, brain_shift, is_ct);

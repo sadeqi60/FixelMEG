@@ -399,3 +399,24 @@ intensity profile along the axis (the 4th-percentile end sat 2 mm inside the lea
 weights on the inliers (the single RANSAC line and the bright marker tilted it by up to 8°); and the CT is
 co-registered to the T1 **with** skull (co-registering it to the skull-stripped T1 left up to 2.8 mm error).
 The session therefore keeps both: the full T1 for co-registration, the brainchop-stripped copy for normalisation.
+
+**SynthMorph** (`crates/fxcore/src/dbs/synthmorph.rs`, `validation/val_synthmorph.py`, results in
+`val_synthmorph.json`). The fp16 SynthMorph U-Net that FixeLead ships (`web/dbs/models/synthmorph_fp16.onnx`, 51 MB)
+runs in Rust (3-D convolutions on tiles of output voxels, so memory stays bounded). Network output vs onnxruntime on a
+(2, 32³) input: max abs difference 2.4e-6 (values up to 2.2), relative RMS 6.5e-7. On the aseg benchmark above:
+
+| method | time (native) | mean Dice | centroid error mean |
+|---|---|---|---|
+| fixelMEG ants_syn | 1.0 s | 0.725 | 1.74 mm |
+| SynthMorph 48³, FixeLead grid (centre 0, −44, −22) | 29 s | 0.696 | 1.92 mm |
+| SynthMorph 64³, FixeLead grid | 84 s | 0.720 | 1.78 mm |
+| SynthMorph 48³, grid centred on the basal ganglia (0, −18, 2) | 29 s | **0.732** | **1.66 mm** |
+
+FixeLead's 96 mm grid sits on the cerebellum and misses most of the striatum, so fixelMEG centres it on the basal
+ganglia. SynthMorph is offered as an optional method: slightly more accurate than SyN here, but about 30 times slower
+(~80 s in the browser including the model download, vs 1.3 s for SyN).
+
+**Atlas library.** FixeLead's 77 MNI152 surface-mesh atlases (`web/dbs/atlases`, FOCUS 100 µm by default) load on
+demand on the DBS page. Contacts are labelled in Rust (`dbs/meshatlas.rs`): inside tests by ray parity on triangles
+bucketed by their y–z extent (99.7 % of FOCUS's own interior sample points test inside, 37 k tests in 65 ms), exact
+point-to-triangle distance for the nearest structure, and spherical-VTA overlap from inside tests on an r/6 grid.

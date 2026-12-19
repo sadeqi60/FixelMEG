@@ -13,8 +13,10 @@ pub mod ants_syn;
 pub mod elastix;
 pub mod fireants;
 pub mod leads;
+pub mod meshatlas;
 pub mod orientation;
 pub mod rigid_affine;
+pub mod synthmorph;
 pub mod volume;
 
 #[cfg(test)]
