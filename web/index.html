@@ -751,7 +751,7 @@
           <label class="btn small">Load post-op CT / MRI<input type="file" id="in-dbs-post" hidden accept=".nii,.gz,.mgz"></label>
           <div class="out" id="dbs-post-out"></div>
           <h4>Registration</h4>
-          <div class="form"><label>normalisation<select id="dbs-norm-m"><option value="ants_syn">SyN (default)</option><option value="fireants">FireANTs-style</option><option value="elastix">B-spline (Elastix-style)</option><option value="linear">affine only</option></select></label></div>
+          <div class="form"><label>normalisation<select id="dbs-norm-m"><option value="ants_syn">SyN (default)</option><option value="fireants">FireANTs-style</option><option value="elastix">B-spline (Elastix-style)</option><option value="synthmorph">SynthMorph (deep learning, ~1 min, 51 MB model)</option><option value="linear">affine only</option></select></label></div>
           <div class="row"><button id="dbs-norm" class="btn primary small">Normalise to MNI</button><button id="dbs-coreg" class="btn primary small">Co-register post-op</button></div>
           <div class="out" id="dbs-reg-out"></div>
           <h4>Electrodes</h4>
@@ -764,7 +764,11 @@
           <div class="row"><button id="dbs-or-left" class="btn small">Orient left</button><button id="dbs-or-right" class="btn small">Orient right</button></div>
           <div class="out" id="dbs-lead-out"></div>
           <h4>Atlas</h4>
-          <div class="form"><label>structures<select id="dbs-atlas"><option value="massp">MASSP (STN, GPi, GPe, SN, RN, thalamus)</option><option value="thalamic_nuclei">thalamic nuclei (MIAL)</option></select></label></div>
+          <div class="form"><label data-tip="77 MNI152 atlases from the FixeLead library (FOCUS 100 µm by default) plus the voxel atlases of the MRI step. Each is downloaded only when chosen.">atlas<select id="dbs-atlas"><optgroup label="Voxel atlases"><option value="massp">MASSP (STN, GPi, GPe, SN, RN, thalamus)</option><option value="thalamic_nuclei">thalamic nuclei (MIAL)</option></optgroup></select></label>
+            <label data-tip="Radius of a spherical volume of tissue activated around each contact; its overlap with every structure is listed in the table. 0 turns it off.">VTA radius (mm)<input id="dbs-vta" type="number" value="2" min="0" max="6" step="0.5"></label></div>
+          <label class="check"><input id="dbs-all" type="checkbox"> show every structure of the atlas (otherwise targets and structures near the contacts)</label>
+          <label class="check"><input id="dbs-tracts" type="checkbox" checked> show the atlas tracts that pass the contacts</label>
+          <div class="out" id="dbs-atlas-out"></div>
           <label class="check"><input id="dbs-show-art" type="checkbox" checked> show the artefact voxels</label>
         </div>
         <div class="ctl" data-view="fm">

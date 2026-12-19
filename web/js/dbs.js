@@ -7,7 +7,7 @@ import { Figure } from './fig.js';
 import { fig3d } from './anat.js';
 import { meshFrom } from './brain3d.js';
 
-const D = { pre: null, post: null, isCt: true, norm: null, coreg: null, leads: [], orient: {}, regions: null, atlasName: '', models: [], tplReady: false, atlases: {} };
+const D = { pre: null, post: null, isCt: true, norm: null, coreg: null, leads: [], orient: {}, regions: null, atlasName: '', models: [], tplReady: false, atlases: {}, lib: {}, smReady: false };
 S.dbs = D;
 const SIDE_COL = { left: 0x4f7bff, right: 0xfa4616 };
 // structures drawn per atlas (values from web/atlases/index.json)
@@ -36,6 +36,65 @@ async function ensureAtlas(id) {
   return D.atlases[id];
 }
 const labelName = (id, v) => D.atlases[id]?.meta.labels.find(l => l.value === v)?.name || '';
+
+// ---------------------------------------------------------------- atlas library (FixeLead, web/dbs/atlases)
+// 77 MNI152 atlases as surface meshes (+ tracts for some); each downloads only when picked.
+let catalog = null;
+const sizeLbl = (kb) => kb > 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`;
+async function loadCatalog() {
+  if (catalog) return catalog;
+  catalog = (await (await fetch('dbs/atlases/catalog.json')).json()).atlases;
+  const sel = $('dbs-atlas'), voxel = sel.innerHTML;
+  const cats = [...new Set(catalog.map(a => a.category))];
+  sel.innerHTML = cats.map(c => `<optgroup label="${esc(c)}">` + catalog.filter(a => a.category === c).map(a =>
+    `<option value="lib:${esc(a.slug)}">${esc(a.name.replace(' [Default]', ''))} · ${sizeLbl(a.sizeKB)}</option>`).join('') + '</optgroup>').join('') + voxel;
+  sel.value = 'lib:' + (catalog.find(a => a.defaultLoaded)?.slug || catalog[0].slug);
+  return catalog;
+}
+async function ensureLib(slug) {
+  if (D.lib[slug]) return D.lib[slug];
+  await loadCatalog();
+  const meta = catalog.find(a => a.slug === slug);
+  if (!meta) throw new Error(`unknown atlas ${slug}`);
+  const t0 = performance.now(), base = 'dbs/atlases/' + slug, L = { meta, structs: [], tracts: [] };
+  if (meta.nStructures > 0) {
+    const [txt, bin] = await Promise.all([fetch(base + '.json').then(r => { if (!r.ok) throw new Error(`atlas ${slug}: HTTP ${r.status}`); return r.text(); }), getBytes(base + '.bin')]);
+    await eng.json('dbs_install_mesh_atlas', [slug, txt, bin]);
+    L.structs = JSON.parse(txt).structures.map(s => ({ ...s,
+      pos: new Float32Array(bin.buffer, s.vOff, s.nVerts * 3), nrm: new Float32Array(bin.buffer, s.nOff, s.nVerts * 3), idx: new Uint32Array(bin.buffer, s.fOff, s.nFaces * 3) }));
+  }
+  if (meta.nTracts > 0) {
+    const [tj, tb] = await Promise.all([fetch(base + '_tracts.json').then(r => r.json()), getBytes(base + '_tracts.bin')]);
+    L.tracts = (tj.tracts || []).map(t => ({ ...t, xyz: new Float32Array(tb.buffer, t.offset, t.nLines * t.nPts * 3) }));
+  }
+  L.ms = performance.now() - t0;
+  D.lib[slug] = L;
+  return L;
+}
+const isLib = (id) => id.startsWith('lib:');
+const libStruct = (slug, sid) => D.lib[slug]?.structs.find(s => s.id === sid);
+const libName = (slug, sid) => { const s = libStruct(slug, sid); return s ? `${s.name}${s.hemi === 'lh' ? ' L' : s.hemi === 'rh' ? ' R' : ''}` : sid; };
+async function ensureSel() {
+  const id = $('dbs-atlas').value;
+  if (!isLib(id)) return ensureAtlas(id);
+  const L = await ensureLib(id.slice(4));
+  $('dbs-atlas-out').innerHTML = kv('atlas', esc(L.meta.name.replace(' [Default]', ''))) + kv('contents', `${L.structs.length} structures${L.tracts.length ? ` · ${L.tracts.length} tracts` : ''} · ${sizeLbl(L.meta.sizeKB)} · ${fmtMs(L.ms)}`);
+  return L;
+}
+// one-line description of where a contact sits
+function regionText(id, reg) {
+  if (!reg) return '';
+  if (isLib(id)) {
+    const slug = id.slice(4);
+    if (reg.inside.length) return reg.inside.map(s => libName(slug, s)).join(' / ');
+    return reg.nearest ? `near ${libName(slug, reg.nearest.id)} (${reg.nearest.dist_mm.toFixed(1)} mm)` : 'outside';
+  }
+  return reg.value ? labelName(id, reg.value) : reg.nearest ? `near ${labelName(id, reg.nearest)} (${reg.dist_mm.toFixed(1)} mm)` : 'outside';
+}
+function vtaText(id, reg) {
+  if (!reg?.vta?.length || !isLib(id)) return '';
+  return reg.vta.slice().sort((a, b) => b.mm3 - a.mm3).slice(0, 3).map(v => `${libName(id.slice(4), v.id)} ${v.mm3.toFixed(1)} mm³`).join('; ');
+}
 
 // ---------------------------------------------------------------- inputs
 function resetResults() { D.norm = null; D.coreg = null; D.leads = []; D.orient = {}; D.regions = null; redraw(); }
@@ -66,6 +125,11 @@ async function loadPost(file) {
 async function normalise() {
   await ensureTemplate();
   const m = $('dbs-norm-m').value;
+  if (m === 'synthmorph' && !D.smReady) {
+    const buf = await job('SynthMorph model (51 MB)', () => getBytes('dbs/models/synthmorph_fp16.onnx'));
+    await eng.json('dbs_install_synthmorph', [buf], null, [buf.buffer]);
+    D.smReady = true;
+  }
   const r = await job('DBS normalisation', () => eng.json('dbs_normalize', [m, 48]));
   D.norm = r; D.normStripped = r.skull_stripped;
   regOut();
@@ -104,6 +168,12 @@ async function refreshLeads() { D.leads = (await eng.json('dbs_leads', [])).lead
 async function labelContacts() {
   if (!D.leads.length || !D.norm) { D.regions = null; return; }
   const id = $('dbs-atlas').value;
+  if (isLib(id)) {
+    const L = await ensureSel();
+    D.atlasName = L.meta.name.replace(' [Default]', '');
+    D.regions = L.structs.length ? (await eng.json('dbs_mesh_regions', [id.slice(4), 2, Math.max(0, +$('dbs-vta').value || 0)])).contacts : null;
+    return;
+  }
   await ensureAtlas(id);
   D.atlasName = D.atlases[id].meta.name;
   D.regions = (await eng.json('dbs_contact_regions', [id])).contacts;
@@ -124,7 +194,7 @@ function sphere(p, r, color) {
 }
 const f3d = fig3d($('f-dbs-3d'), {
   id: 'dbs-3d', section: 'dbs', title: 'Electrodes in MNI space', subtitle: 'atlas structures, reconstructed leads and contacts',
-  ready: () => !!(D.leads.length || Object.keys(D.atlases).length),
+  ready: () => !!(D.leads.length || Object.keys(D.atlases).length || Object.keys(D.lib).length),
   empty: '<p>Normalise the pre-op T1, co-register the post-op image and detect the electrodes.</p>',
   hover(px, py, fig) {
     const hit = fig.scene.pick(px, py); if (!hit) return null;
@@ -137,7 +207,8 @@ function draw3d() {
   const sc = f3d.scene; if (!sc) return;
   const id = $('dbs-atlas').value, at = D.atlases[id];
   const g = new THREE.Group();
-  if (at) for (const m of at.meshes) {
+  if (isLib(id)) drawLib(g, id.slice(4));
+  else if (at) for (const m of at.meshes) {
     const l = at.meta.labels.find(x => x.value === m.value); const col = l ? new THREE.Color(l.color[0] / 255, l.color[1] / 255, l.color[2] / 255) : new THREE.Color(0.7, 0.7, 0.7);
     const mesh = meshFrom(new Float32Array(m.pos), null, new Uint32Array(m.idx), { color: col.getHex(), opacity: /thalamus|caudate|putamen/.test(l?.name || '') ? 0.28 : 0.7, side: THREE.DoubleSide });
     mesh.userData.label = l?.name || String(m.value); g.add(mesh);
@@ -152,7 +223,7 @@ function draw3d() {
     for (const c of l.contacts) {
       if (!c.mni) continue;
       const reg = D.regions?.find(r => r.side === l.side && r.contact === c.name);
-      const lbl = `${l.side} contact ${c.name}${reg ? ' · ' + (reg.value ? labelName(id, reg.value) : reg.nearest ? 'near ' + labelName(id, reg.nearest) + ` (${reg.dist_mm.toFixed(1)} mm)` : 'outside') : ''}`;
+      const lbl = `${l.side} contact ${c.name}${reg ? ' · ' + regionText(id, reg) : ''}`;
       const ring = model && model.levels[c.level] === 'r';
       let o;
       if (ring) {
@@ -169,6 +240,58 @@ function draw3d() {
   sc.set('leads', L);
   if (!f3d._framed) { sc.camera.position.set(-110, 90, 60); sc.controls.target.set(0, -14, -4); sc.controls.update(); f3d._framed = true; }
   sc.dirty = true;
+}
+
+// library atlas: targets (the atlas' default set) and structures near the contacts, or everything
+function drawLib(g, slug) {
+  const L = D.lib[slug]; if (!L) return;
+  const near = new Set();
+  for (const r of D.regions || []) { r.inside?.forEach(i => near.add(i)); r.near?.forEach(i => near.add(i)); if (r.nearest) near.add(r.nearest.id); }
+  const anyDefault = L.structs.some(s => s.defaultVisible);
+  const all = $('dbs-all').checked || (!near.size && !anyDefault);
+  for (const s of L.structs) {
+    if (!(all || near.has(s.id) || s.defaultVisible)) continue;
+    const big = s.volumeMm3 > 3000;
+    const mesh = meshFrom(s.pos, s.nrm, s.idx, { color: new THREE.Color(s.color || '#b0b0b0').getHex(), opacity: big ? 0.2 : near.has(s.id) ? 0.8 : 0.5, side: THREE.DoubleSide, shininess: 60 });
+    mesh.userData.label = `${libName(slug, s.id)}${s.zone ? ' · ' + s.zone : ''}`; g.add(mesh);
+  }
+  // streamlines passing within the VTA radius (+1 mm) of a contact; all of them with "show every structure"
+  const showAllT = $('dbs-all').checked;
+  for (const { t, lines } of $('dbs-tracts').checked ? activeTracts(L, showAllT) : []) {
+    const n = t.nPts, segs = new Float32Array(lines.length * (n - 1) * 6);
+    let o = 0;
+    for (const i of lines) for (let j = 0; j < n - 1; j++) {
+      const a = (i * n + j) * 3;
+      for (let k = 0; k < 6; k++) segs[o++] = t.xyz[a + k];
+    }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(segs, 3));
+    const ls = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: new THREE.Color(t.color || '#88ccff'), transparent: true, opacity: 0.55 }));
+    ls.userData.label = `${t.name}${t.group ? ' · ' + t.group : ''}`; g.add(ls);
+  }
+}
+
+function contactsMni() { return D.leads.flatMap(l => l.contacts.filter(c => c.mni).map(c => c.mni)); }
+function activeTracts(L, all) {
+  const cs = contactsMni(), r = Math.max(0, +$('dbs-vta').value || 0) + 1, r2 = r * r, out = [];
+  for (const t of L.tracts) {
+    const n = t.nPts, lines = [];
+    for (let i = 0; i < t.nLines; i++) {
+      let hit = all;
+      for (let j = 0; j < n && !hit; j++) {
+        const a = (i * n + j) * 3, x = t.xyz[a], y = t.xyz[a + 1], z = t.xyz[a + 2];
+        for (const c of cs) if ((x - c[0]) ** 2 + (y - c[1]) ** 2 + (z - c[2]) ** 2 <= r2) { hit = true; break; }
+      }
+      if (hit) lines.push(i);
+    }
+    if (lines.length) out.push({ t, lines });
+  }
+  return out;
+}
+function tractSummary() {
+  const id = $('dbs-atlas').value, L = isLib(id) && D.lib[id.slice(4)];
+  if (!L?.tracts.length || !D.leads.length) return '';
+  const act = activeTracts(L, false);
+  return act.length ? act.sort((a, b) => b.lines.length / b.t.nLines - a.lines.length / a.t.nLines).slice(0, 6).map(({ t, lines }) => `${esc(t.name)} (${Math.round(100 * lines.length / t.nLines)}%)`).join(', ') : 'none';
 }
 
 // ---------------------------------------------------------------- orientation figure
@@ -208,16 +331,17 @@ function contactRows() {
   const id = $('dbs-atlas').value, rows = [];
   for (const l of D.leads) for (const c of l.contacts) {
     const reg = D.regions?.find(r => r.side === l.side && r.contact === c.name);
-    const where = !reg ? '' : reg.value ? labelName(id, reg.value) : reg.nearest ? `near ${labelName(id, reg.nearest)} (${reg.dist_mm.toFixed(1)} mm)` : 'outside';
-    rows.push([l.side, c.name, ...(c.mni || [NaN, NaN, NaN]).map(v => v.toFixed(1)), ...c.preop.map(v => v.toFixed(1)), where]);
+    rows.push([l.side, c.name, ...(c.mni || [NaN, NaN, NaN]).map(v => v.toFixed(1)), ...c.preop.map(v => v.toFixed(1)), regionText(id, reg), vtaText(id, reg)]);
   }
   return rows;
 }
-const HEAD = ['side', 'contact', 'MNI x', 'MNI y', 'MNI z', 'pre-op x', 'pre-op y', 'pre-op z', 'atlas region'];
+const HEAD = ['side', 'contact', 'MNI x', 'MNI y', 'MNI z', 'pre-op x', 'pre-op y', 'pre-op z', 'atlas region', 'VTA overlap'];
 function contactsCsv() { return D.leads.length ? csvRows(HEAD, contactRows()) : null; }
 function renderTable() {
   $('dbs-table').innerHTML = D.leads.length ? table(HEAD, contactRows().map(r => r.map(esc)), { num: [2, 3, 4, 5, 6, 7] }) : '<p class="note">No electrodes yet.</p>';
   $('dbs-note').textContent = D.leads.length ? `${D.leads[0].model}${D.atlasName ? ' · ' + D.atlasName : ''}` : '';
+  const ts = tractSummary();
+  if (ts) $('dbs-table').insertAdjacentHTML('beforeend', `<p class="note">Tracts within the VTA radius + 1 mm of a contact (share of streamlines): ${ts}</p>`);
 }
 
 function redraw() { draw3d(); f3d.redraw(); fOr.redraw(); renderTable(); }
@@ -233,14 +357,16 @@ $('dbs-coreg').onclick = () => runBtn('dbs-coreg', coregister);
 $('dbs-detect').onclick = () => runBtn('dbs-detect', detect);
 $('dbs-or-left').onclick = () => runBtn('dbs-or-left', () => orient('left'));
 $('dbs-or-right').onclick = () => runBtn('dbs-or-right', () => orient('right'));
-$('dbs-atlas').onchange = () => runBtn('dbs-detect', async () => { await ensureAtlas($('dbs-atlas').value); await labelContacts(); redraw(); });
+$('dbs-atlas').onchange = () => runBtn('dbs-detect', async () => { $('dbs-atlas-out').innerHTML = isLib($('dbs-atlas').value) ? kv('atlas', 'loading…') : ''; await ensureSel(); await labelContacts(); redraw(); });
+$('dbs-vta').onchange = () => runBtn('dbs-detect', async () => { await labelContacts(); redraw(); });
+$('dbs-all').onchange = $('dbs-tracts').onchange = () => redraw();
 $('dbs-show-art').onchange = async () => { if ($('dbs-show-art').checked && D.leads.length && !D.art) D.art = await eng.call('dbs_artifact_mni', []); redraw(); };
 eng.ready.then(async () => {
   D.models = JSON.parse(await eng.call('dbs_lead_models', []));
   $('dbs-model').innerHTML = D.models.map(m => `<option>${esc(m.name)}</option>`).join('');
 });
 // atlas structures show as soon as the page is opened
-document.querySelector('nav#steps button[data-view=dbs]')?.addEventListener('click', () => { ensureAtlas($('dbs-atlas').value).then(redraw).catch(() => { }); });
+document.querySelector('nav#steps button[data-view=dbs]')?.addEventListener('click', () => { loadCatalog().then(ensureSel).then(redraw).catch((e) => console.warn('DBS atlas', e)); });
 
-export const API = { useSessionT1, loadPre, loadPost, normalise, coregister, detect, orient, D };
+export const API = { useSessionT1, loadPre, loadPost, normalise, coregister, detect, orient, loadCatalog, ensureSel, D };
 window.DBS = API;

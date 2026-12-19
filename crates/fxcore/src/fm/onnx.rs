@@ -181,12 +181,42 @@ fn parse_tensor(b: &[u8]) -> Result<(String, T), String> {
             };
             T { shape, f: iv.iter().map(|&v| v as f32).collect(), i: Some(iv) }
         }
+        10 => {
+            let r = raw.ok_or_else(|| format!("onnx: float16 tensor {name} without raw data"))?;
+            T { shape, f: r.chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect(), i: None }
+        }
         d => return Err(format!("onnx: tensor {name} has unsupported data type {d}")),
     };
     if t.f.len() != n {
         return Err(format!("onnx: tensor {name}: {} values for shape {:?}", t.f.len(), t.shape));
     }
     Ok((name, t))
+}
+
+/// IEEE 754 half -> single precision.
+pub fn f16_to_f32(h: u16) -> f32 {
+    let sign = ((h >> 15) as u32) << 31;
+    let exp = ((h >> 10) & 0x1f) as u32;
+    let man = (h & 0x3ff) as u32;
+    let bits = if exp == 0 {
+        if man == 0 {
+            sign
+        } else {
+            // subnormal: renormalise
+            let mut e = 113u32;
+            let mut m = man;
+            while m & 0x400 == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            sign | (e << 23) | ((m & 0x3ff) << 13)
+        }
+    } else if exp == 31 {
+        sign | 0x7f80_0000 | (man << 13)
+    } else {
+        sign | ((exp + 112) << 23) | (man << 13)
+    };
+    f32::from_bits(bits)
 }
 
 fn parse_attr(b: &[u8]) -> Result<(String, Attr), String> {
@@ -327,6 +357,11 @@ impl Model {
     /// Whether some node of the graph produces `name`.
     pub fn produces(&self, name: &str) -> bool {
         self.producer.contains_key(name)
+    }
+
+    /// An initialiser (weight) by name.
+    pub fn initializer(&self, name: &str) -> Option<&T> {
+        self.inits.get(name)
     }
 
     pub fn n_params(&self) -> usize {

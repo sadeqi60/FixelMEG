@@ -32,6 +32,10 @@ pub struct DbsState {
     pub cloud: Vec<[f32; 3]>,
     /// MNI label atlases installed for the DBS view (name -> volume)
     pub atlases: std::collections::HashMap<String, crate::nifti::Volume>,
+    /// surface-mesh atlases of the DBS atlas library (slug -> structures)
+    pub mesh_atlases: std::collections::HashMap<String, crate::dbs::meshatlas::MeshAtlas>,
+    /// SynthMorph network (web/dbs/models/synthmorph_fp16.onnx), installed on demand
+    pub synthmorph: Option<crate::dbs::synthmorph::SynthMorph>,
 }
 
 #[derive(Clone, Debug)]
@@ -149,12 +153,17 @@ impl Session {
 
     /// Pre-op MRI -> MNI. method: linear | ants_syn | fireants | elastix; grid: warp grid size (24-64).
     pub fn dbs_normalize(&mut self, method: &str, grid: usize) -> Res<Value> {
-        let m = Method::parse(method).ok_or_else(|| format!("unknown method {method}"))?;
         let stripped = self.dbs.preop_brain.is_some();
         let pre = self.dbs.preop_brain.as_ref().or(self.dbs.preop.as_ref()).ok_or("no pre-op MRI")?;
         let tpl = self.dbs.template.as_ref().ok_or("MNI template not installed")?;
         let t0 = now_ms();
-        let t = api::normalize(pre, tpl, m, grid);
+        let t = if method == "synthmorph" {
+            let sm = self.dbs.synthmorph.as_ref().ok_or("SynthMorph model not installed")?;
+            api::normalize_synthmorph(pre, tpl, sm, grid)
+        } else {
+            let m = Method::parse(method).ok_or_else(|| format!("unknown method {method}"))?;
+            api::normalize(pre, tpl, m, grid)
+        };
         let mut out = summary(&t, now_ms() - t0, method);
         out["skull_stripped"] = json!(stripped);
         self.dbs.norm = Some(t);
@@ -528,5 +537,72 @@ mod tests {
             let e = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
             assert!(e < 0.05, "round trip error {e}");
         }
+    }
+}
+
+impl Session {
+    /// Install the SynthMorph network from its fp16 ONNX export.
+    pub fn dbs_install_synthmorph(&mut self, buf: &[u8]) -> Res<Value> {
+        let sm = crate::dbs::synthmorph::SynthMorph::from_onnx(buf)?;
+        self.dbs.synthmorph = Some(sm);
+        Ok(json!({"ok": true}))
+    }
+
+    /// Install one atlas of the DBS library (FixeLead mesh format: structure json + binary pack).
+    pub fn dbs_install_mesh_atlas(&mut self, slug: &str, meta: &str, bin: &[u8]) -> Res<Value> {
+        let a = crate::dbs::meshatlas::MeshAtlas::parse(meta, bin)?;
+        let n = a.structures.len();
+        self.dbs.mesh_atlases.insert(slug.to_string(), a);
+        Ok(json!({"slug": slug, "n_structures": n}))
+    }
+
+    /// Contacts against a mesh atlas: structures containing each contact, the nearest surface within
+    /// 5 mm when outside all of them, structures within `near_mm`, and the overlap of a spherical VTA of
+    /// radius `vta_mm` (0 = skip) with each structure.
+    pub fn dbs_mesh_regions(&self, slug: &str, near_mm: f64, vta_mm: f64) -> Res<Value> {
+        use rayon::prelude::*;
+        let a = self.dbs.mesh_atlases.get(slug).ok_or_else(|| format!("atlas {slug} not installed"))?;
+        let leads = self.dbs_leads()?;
+        let mut jobs = Vec::new();
+        for l in leads["leads"].as_array().unwrap() {
+            for c in l["contacts"].as_array().unwrap() {
+                let Some(m) = c["mni"].as_array() else { continue };
+                jobs.push((l["side"].clone(), c["name"].clone(), [m[0].as_f64().unwrap(), m[1].as_f64().unwrap(), m[2].as_f64().unwrap()]));
+            }
+        }
+        let far = near_mm.max(5.0);
+        let out: Vec<Value> = jobs
+            .par_iter()
+            .map(|(side, name, p)| {
+                let mut inside = Vec::new();
+                let mut near = Vec::new();
+                let mut vta = Vec::new();
+                let mut nearest: Option<(f64, usize)> = None;
+                for (i, s) in a.structures.iter().enumerate() {
+                    let ins = s.contains(*p);
+                    if ins {
+                        inside.push(json!(s.id));
+                    }
+                    if let Some(d) = s.surface_dist(*p, far) {
+                        let d = if ins { 0.0 } else { d };
+                        if d <= near_mm {
+                            near.push(json!(s.id));
+                        }
+                        if !ins && nearest.map_or(true, |(bd, _)| d < bd) {
+                            nearest = Some((d, i));
+                        }
+                    }
+                    if vta_mm > 0.0 {
+                        let mm3 = s.sphere_overlap(*p, vta_mm);
+                        if mm3 > 0.0 {
+                            vta.push(json!({"id": s.id, "mm3": mm3, "pct": 100.0 * mm3 / s.volume_mm3.max(1e-9)}));
+                        }
+                    }
+                }
+                let nearest = if inside.is_empty() { nearest.filter(|(d, _)| *d <= 5.0).map(|(d, i)| json!({"id": a.structures[i].id, "dist_mm": d})) } else { None };
+                json!({"side": side, "contact": name, "inside": inside, "nearest": nearest, "near": near, "vta": vta})
+            })
+            .collect();
+        Ok(json!({"atlas": slug, "contacts": out}))
     }
 }

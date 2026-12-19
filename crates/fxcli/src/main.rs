@@ -768,14 +768,30 @@ fn main() {
             use fxcore::dbs::api;
             let mri = api::from_nifti(&nifti::read_volume(&std::fs::read(&args[2]).unwrap()).unwrap());
             let mni = api::from_nifti(&nifti::read_volume(&std::fs::read(&args[3]).unwrap()).unwrap());
-            let m = api::Method::parse(&args[4]).expect("method");
             let n: usize = args[5].parse().unwrap();
             let pts = v3s(&serde_json::from_slice::<Value>(&std::fs::read(&args[6]).unwrap()).unwrap());
             let t0 = std::time::Instant::now();
-            let t = api::normalize(&mri, &mni, m, n);
+            let t = if args[4] == "synthmorph" {
+                // model path in FX_SYNTHMORPH (default web/dbs/models/synthmorph_fp16.onnx)
+                let p = std::env::var("FX_SYNTHMORPH").unwrap_or("web/dbs/models/synthmorph_fp16.onnx".into());
+                let sm = fxcore::dbs::synthmorph::SynthMorph::from_onnx(&std::fs::read(p).unwrap()).unwrap();
+                api::normalize_synthmorph(&mri, &mni, &sm, n)
+            } else {
+                api::normalize(&mri, &mni, api::Method::parse(&args[4]).expect("method"), n)
+            };
             let secs = t0.elapsed().as_secs_f64();
             let mapped: Vec<[f64; 3]> = pts.iter().map(|p| t.map_point(*p)).collect();
             println!("{}", serde_json::json!({"secs": secs, "matrix": t.matrix.to_vec(), "before": t.metric_before, "after": t.metric_after, "max_disp": t.max_disp_mm, "mapped": mapped}));
+        }
+        "synthmorph" => {
+            // fxcli synthmorph MODEL.onnx IN.f32 N OUT.f32 : raw network forward pass (2,N,N,N) -> (3,N,N,N)
+            let sm = fxcore::dbs::synthmorph::SynthMorph::from_onnx(&std::fs::read(&args[2]).unwrap()).unwrap();
+            let x: Vec<f32> = std::fs::read(&args[3]).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+            let n: usize = args[4].parse().unwrap();
+            let t0 = std::time::Instant::now();
+            let y = sm.forward(&x, n);
+            eprintln!("forward {:.1} s", t0.elapsed().as_secs_f64());
+            write_f32(&args[5], &y);
         }
         "dbsleads" => {
             // fxcli dbsleads PRE_T1,PRE_BRAIN TEMPLATE POST IS_CT MODEL [ORIENT_METHOD] -> JSON leads (pre-op mm) + orientation
