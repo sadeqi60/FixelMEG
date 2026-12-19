@@ -14,6 +14,7 @@ pub mod elastix;
 pub mod fireants;
 pub mod leads;
 pub mod meshatlas;
+pub mod qc;
 pub mod orientation;
 pub mod rigid_affine;
 pub mod synthmorph;

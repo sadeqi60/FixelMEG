@@ -820,6 +820,37 @@ fn main() {
             }
             println!("{}", serde_json::json!({"secs": t0.elapsed().as_secs_f64(), "detect": det, "orient": orient, "leads": ss.dbs_leads().unwrap()}));
         }
+        "dbsqc" => {
+            // fxcli dbsqc PRE_T1,PRE_BRAIN[,ASEG] TEMPLATE_2MM QC_TPL QC_ASEG POST IS_CT NORM_METHOD [norm|coreg:tx,ty,tz ...]
+            // -> JSON QC of co-registration and normalisation; FX_QC_DUMP=dir writes the 1 mm grids (u8) for cross-checks
+            let mut ss = session::Session::new();
+            let pre: Vec<&str> = args[2].split(',').collect();
+            ss.dbs_load_preop(&std::fs::read(pre[0]).unwrap()).unwrap();
+            if pre.len() > 1 { ss.dbs_load_preop_brain(&std::fs::read(pre[1]).unwrap()).unwrap(); }
+            if pre.len() > 2 { ss.dbs_load_preop_aseg(&std::fs::read(pre[2]).unwrap()).unwrap(); }
+            ss.dbs_install_template(&std::fs::read(&args[3]).unwrap()).unwrap();
+            ss.dbs_install_qc_template(&std::fs::read(&args[4]).unwrap()).unwrap();
+            ss.dbs_install_qc_aseg(&std::fs::read(&args[5]).unwrap()).unwrap();
+            ss.dbs_load_postop(&std::fs::read(&args[6]).unwrap(), args[7] == "1").unwrap();
+            let t0 = std::time::Instant::now();
+            ss.dbs_normalize(&args[8], 48).unwrap();
+            ss.dbs_coregister("rigid", 40, false).unwrap();
+            let reg_secs = t0.elapsed().as_secs_f64();
+            for p in &args[9..] {
+                let (d, v) = p.split_once(':').unwrap();
+                let t: Vec<f64> = v.split(',').map(|x| x.parse().unwrap()).collect();
+                ss.dbs_perturb(d, [t[0], t[1], t[2]]).unwrap();
+            }
+            let t1 = std::time::Instant::now();
+            let c = ss.dbs_qc("coreg", "", true).unwrap();
+            let dump = std::env::var("FX_QC_DUMP").ok();
+            if let Some(d) = &dump { for k in ["ref", "mov"] { std::fs::write(format!("{d}/coreg_{k}.u8"), ss.dbs_qc_volume(k).unwrap()).unwrap(); } }
+            let n = ss.dbs_qc("norm", "mri", true).unwrap();
+            if let Some(d) = &dump { for k in ["ref", "mov", "warp", "ref_lab", "mov_lab"] { if let Ok(v) = ss.dbs_qc_volume(k) { std::fs::write(format!("{d}/norm_{k}.u8"), v).unwrap(); } } }
+            let qc_secs = t1.elapsed().as_secs_f64();
+            let mut strip = |mut v: Value| { for k in ["residual", "residual_subcortex"] { if let Some(o) = v.get_mut(k).and_then(|x| x.as_object_mut()) { o.remove("profiles"); } } v };
+            println!("{}", serde_json::json!({"reg_secs": reg_secs, "qc_secs": qc_secs, "coreg": strip(c), "norm": strip(n)}));
+        }
         "dbscoreg" => {
             // fxcli dbscoreg POST PRE IS_CT METHOD GRID POINTS.json -> JSON: pre-op points mapped to post-op mm
             use fxcore::dbs::api;

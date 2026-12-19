@@ -85,7 +85,7 @@ impl MeshAtlas {
 }
 
 impl Structure {
-    fn near_box(&self, p: [f64; 3], r: f64) -> bool {
+    pub fn near_box(&self, p: [f64; 3], r: f64) -> bool {
         (0..3).all(|k| p[k] >= self.lo[k] - r && p[k] <= self.hi[k] + r)
     }
 

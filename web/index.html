@@ -59,9 +59,10 @@
   <button data-view="ana"><i>10</i><span>Analyses</span></button>
   <button data-view="fmri"><i>11</i><span>fMRI</span></button>
   <button data-view="mm"><i>12</i><span>Multimodal</span></button>
-  <button data-view="dbs" class="rail-explore"><i>⊕</i><span>DBS</span></button>
   <button data-view="fm"><i>13</i><span>Foundation</span></button>
   <button data-view="report"><i>14</i><span>Report</span></button>
+  <div class="rail-sep" aria-hidden="true"><span>Clinical</span></div>
+  <button data-view="dbs" class="rail-dbs" title="DBS Studio: electrode localisation, registration QC, orientation, stimulation"><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 3.5 10 14" /><circle cx="9.2" cy="15.6" r="3.6"/><circle cx="9.2" cy="15.6" r="1.2" class="core"/></svg></i><span>DBS</span></button>
   <div class="spacer"></div>
   <div id="joblog" title="Recent jobs"></div>
 </nav>
@@ -298,15 +299,18 @@
 </section>
 
 <!-- ================================================================= DBS -->
-<section id="view-dbs" class="view" data-title="DBS electrodes">
+<section id="view-dbs" class="view" data-title="DBS Studio">
   <div class="sec-head">
-    <div><div class="kicker">DBS</div><h1>DBS electrode localisation</h1><p class="lede">Post-op CT or MRI to the pre-op T1, the T1 to MNI152, automatic electrode reconstruction, directional lead orientation and the contacts in subcortical atlases (ported from FixeLead, in Rust). Research use only, not for clinical decisions.</p></div>
+    <div><div class="kicker">Clinical · DBS</div><h1>DBS Studio</h1><p class="lede">Post-op CT or MRI to the pre-op T1, the T1 to MNI152 with registration quality control, automatic or manual electrode reconstruction, directional orientation, stimulation volumes and the pathways they reach, on a glass brain with 77 atlases. Every step runs in Rust in this tab. Research use only, not for clinical decisions.</p></div>
     <div class="sec-tools" data-section="dbs"></div>
   </div>
+  <div class="dbs-flow" id="dbs-flow"></div>
   <div class="dash">
   <div class="fig" id="f-dbs-3d" style="grid-area:d3"></div>
+  <div class="glass-card dbs-qc-card" id="dbs-qc-card" style="grid-area:qc"></div>
   <div class="fig" id="f-dbs-orient" style="grid-area:or"></div>
   <div class="glass-card tablecard" style="grid-area:tab"><div class="card-head"><h3>Contacts</h3><span class="note" id="dbs-note"></span></div><div id="dbs-table" class="scroll"></div></div>
+  <div class="glass-card tablecard" style="grid-area:vta"><div class="card-head"><h3>Stimulation</h3><span class="note" id="dbs-vta-note"></span></div><div id="dbs-vta-table" class="scroll"></div></div>
   </div>
 </section>
 
@@ -742,34 +746,97 @@
           <div class="formula" data-formula="mantel"></div>
         </div>
         <div class="ctl" data-view="dbs">
-          <h4>Pre-op MRI</h4>
-          <button id="dbs-use-t1" class="btn wide" title="Use the T1 loaded on the MRI page; run segmentation there first so normalisation gets a skull-stripped brain">Use the session T1</button>
-          <div class="row"><label class="btn ghost small">Pre-op T1<input type="file" id="in-dbs-pre" hidden accept=".nii,.gz,.mgz"></label><label class="btn ghost small">Skull-stripped T1<input type="file" id="in-dbs-brain" hidden accept=".nii,.gz,.mgz"></label></div>
-          <div class="out" id="dbs-pre-out"></div>
-          <h4>Post-op image</h4>
-          <div class="form"><label>modality<select id="dbs-mod"><option value="auto">auto</option><option value="ct">CT</option><option value="mri">MRI</option></select></label></div>
-          <label class="btn small">Load post-op CT / MRI<input type="file" id="in-dbs-post" hidden accept=".nii,.gz,.mgz"></label>
-          <div class="out" id="dbs-post-out"></div>
-          <h4>Registration</h4>
-          <div class="form"><label>normalisation<select id="dbs-norm-m"><option value="ants_syn">SyN (default)</option><option value="fireants">FireANTs-style</option><option value="elastix">B-spline (Elastix-style)</option><option value="synthmorph">SynthMorph (deep learning, ~1 min, 51 MB model)</option><option value="linear">affine only</option></select></label></div>
-          <div class="row"><button id="dbs-norm" class="btn primary small">Normalise to MNI</button><button id="dbs-coreg" class="btn primary small">Co-register post-op</button></div>
-          <div class="out" id="dbs-reg-out"></div>
-          <h4>Electrodes</h4>
-          <div class="form">
-            <label>lead model<select id="dbs-model"></select></label>
-            <label>threshold (HU for CT, darkness 0–1 for MRI; 0 = default)<input id="dbs-thr" type="number" value="0" step="100"></label>
+          <div class="dbs-tabs" id="dbs-tabs"><button data-t="pat" class="on">Patient</button><button data-t="lead">Leads</button><button data-t="ori">Orient</button><button data-t="stim">Stim</button><button data-t="atl">Atlas</button></div>
+          <div class="dbs-tab on" data-t="pat">
+            <h4>Pre-op MRI</h4>
+            <button id="dbs-use-t1" class="btn wide" title="Use the T1 loaded on the MRI page; run segmentation there first so normalisation gets a skull-stripped brain and QC can compare structures">Use the session T1</button>
+            <div class="row"><label class="btn ghost small">Pre-op T1<input type="file" id="in-dbs-pre" hidden accept=".nii,.gz,.mgz"></label><label class="btn ghost small">Skull-stripped T1<input type="file" id="in-dbs-brain" hidden accept=".nii,.gz,.mgz"></label><label class="btn ghost small" data-tip="Optional FreeSurfer-style aseg of the pre-op T1 (aseg.mgz or similar). Normalisation QC then reports the Dice overlap of each deep structure with the template.">Patient aseg<input type="file" id="in-dbs-aseg" hidden accept=".nii,.gz,.mgz"></label></div>
+            <div class="out" id="dbs-pre-out"></div>
+            <h4>Post-op image</h4>
+            <div class="form"><label>modality<select id="dbs-mod"><option value="auto">auto (CT if in Hounsfield units)</option><option value="ct">CT (bright metal)</option><option value="mri">MRI (dark susceptibility void)</option></select></label></div>
+            <label class="btn small">Load post-op CT / MRI<input type="file" id="in-dbs-post" hidden accept=".nii,.gz,.mgz"></label>
+            <div class="out" id="dbs-post-out"></div>
+            <h4>Co-registration <small>post-op → pre-op</small></h4>
+            <div class="form">
+              <label>engine<select id="dbs-coreg-m"><option value="rigid">6-DOF rigid NMI (recommended)</option><option value="ants_syn">rigid + SyN refinement</option><option value="fireants">rigid + FireANTs-style refinement</option><option value="elastix">rigid + B-spline refinement</option></select></label>
+              <label class="check" data-tip="An extra rigid pass on the subcortex after the whole-head alignment, for brain shift (pneumocephalus) between the scans."><input id="dbs-bshift" type="checkbox"> subcortical brain-shift pass</label>
+            </div>
+            <h4>Normalisation <small>pre-op → MNI152</small></h4>
+            <div class="form">
+              <label>engine<select id="dbs-norm-m"><option value="ants_syn">SyN (default, ~1 s)</option><option value="fireants">FireANTs-style</option><option value="elastix">B-spline (Elastix-style)</option><option value="synthmorph">SynthMorph (deep learning, ~1 min, 51 MB model)</option><option value="linear">12-DOF affine only</option></select></label>
+              <label data-tip="Control grid of the non-linear refinement (2 mm spacing): larger grids cover more of the brain and take longer.">warp grid<select id="dbs-grid"><option value="40">40³ (fast)</option><option value="48" selected>48³</option><option value="64">64³ (whole brain)</option></select></label>
+            </div>
+            <div class="row"><button id="dbs-coreg" class="btn primary small">Co-register</button><button id="dbs-norm" class="btn primary small">Normalise</button></div>
+            <button id="dbs-run-all" class="btn cta wide" title="Co-registration, normalisation, electrode detection, orientation of directional leads, contact labelling and both QC reports">Run the full pipeline</button>
+            <button id="dbs-compare" class="btn ghost wide" title="Run every co-registration and normalisation engine and rank them by the QC measures">Compare all engines</button>
+            <div class="out" id="dbs-reg-out"></div>
+            <div id="dbs-compare-out"></div>
+            <h4>Registration QC</h4>
+            <div class="row"><button id="dbs-qc-coreg" class="btn small qc-btn">Co-registration QC</button><button id="dbs-qc-norm" class="btn small qc-btn">Normalisation QC</button></div>
+            <h4>Local refinement <small>Mini-WarpDrive</small></h4>
+            <p class="hint">Nudge the normalisation around a point (Gaussian falloff) when the QC shows a local misfit near the target. Contacts, atlas labels and QC follow.</p>
+            <div class="sliders" id="dbs-refine">
+              <label><span>Δx</span><input type="range" id="dbs-rf-dx" min="-5" max="5" step="0.1" value="0"><b>0.0 mm</b></label>
+              <label><span>Δy</span><input type="range" id="dbs-rf-dy" min="-5" max="5" step="0.1" value="0"><b>0.0 mm</b></label>
+              <label><span>Δz</span><input type="range" id="dbs-rf-dz" min="-5" max="5" step="0.1" value="0"><b>0.0 mm</b></label>
+              <label><span>σ</span><input type="range" id="dbs-rf-sig" min="6" max="30" step="1" value="14"><b>14 mm</b></label>
+            </div>
+            <div class="row"><span class="note" id="dbs-rf-c">centre: MNI 0, −13, −6</span><button id="dbs-rf-here" class="btn ghost small" title="Centre the refinement on the selected contact or structure">Centre on selection</button><button id="dbs-rf-reset" class="btn ghost small">Reset</button></div>
+            <h4>DBS session</h4>
+            <div class="row"><button id="dbs-save" class="btn ghost small" title="Transforms, leads, orientation, stimulation, atlases and view as JSON (images are not included)">Save DBS session</button><label class="btn ghost small">Load DBS session<input type="file" id="in-dbs-session" hidden accept=".json,application/json"></label></div>
           </div>
-          <button id="dbs-detect" class="btn primary wide">Detect electrodes</button>
-          <div class="form"><label>orientation method<select id="dbs-orm"><option value="diode_v3">DiODe v3</option><option value="template_ncc">marker template (NCC)</option><option value="diode_v2">DiODe v2</option><option value="com">centre of mass</option></select></label></div>
-          <div class="row"><button id="dbs-or-left" class="btn small">Orient left</button><button id="dbs-or-right" class="btn small">Orient right</button></div>
-          <div class="out" id="dbs-lead-out"></div>
-          <h4>Atlas</h4>
-          <div class="form"><label data-tip="77 MNI152 atlases from the FixeLead library (FOCUS 100 µm by default) plus the voxel atlases of the MRI step. Each is downloaded only when chosen.">atlas<select id="dbs-atlas"><optgroup label="Voxel atlases"><option value="massp">MASSP (STN, GPi, GPe, SN, RN, thalamus)</option><option value="thalamic_nuclei">thalamic nuclei (MIAL)</option></optgroup></select></label>
-            <label data-tip="Radius of a spherical volume of tissue activated around each contact; its overlap with every structure is listed in the table. 0 turns it off.">VTA radius (mm)<input id="dbs-vta" type="number" value="2" min="0" max="6" step="0.5"></label></div>
-          <label class="check"><input id="dbs-all" type="checkbox"> show every structure of the atlas (otherwise targets and structures near the contacts)</label>
-          <label class="check"><input id="dbs-tracts" type="checkbox" checked> show the atlas tracts that pass the contacts</label>
-          <div class="out" id="dbs-atlas-out"></div>
-          <label class="check"><input id="dbs-show-art" type="checkbox" checked> show the artefact voxels</label>
+          <div class="dbs-tab" data-t="lead">
+            <h4>Automatic detection</h4>
+            <div class="form">
+              <label>lead model<select id="dbs-model"></select></label>
+              <label data-tip="CT: Hounsfield units above which voxels count as metal (default 2000). MRI: darkness cut-off as a fraction of the intensity range (default 0.25).">threshold <b id="dbs-thr-v">auto</b><input id="dbs-thr" type="range" min="1000" max="3000" step="50" value="2000"></label>
+              <label class="check"><input id="dbs-thr-auto" type="checkbox" checked> default threshold</label>
+            </div>
+            <button id="dbs-detect" class="btn primary wide">Detect electrodes</button>
+            <label class="check"><input id="dbs-show-art" type="checkbox" checked> show the artefact voxels in 3D</label>
+            <div class="out" id="dbs-lead-out"></div>
+            <h4>Edit a lead</h4>
+            <div class="seg-btns" id="dbs-lead-sel"></div>
+            <div id="dbs-lead-edit"></div>
+          </div>
+          <div class="dbs-tab" data-t="ori">
+            <h4>Directional orientation</h4>
+            <div class="form"><label>method<select id="dbs-orm"><option value="template_ncc">3D marker template NCC (recommended)</option><option value="diode_v3">CT DiODe v3 (multi-slice)</option><option value="diode_v2">CT DiODe v2 (streak FFT + COM)</option><option value="com">CT centre of mass</option><option value="xray">Dual-plane X-ray / fluoroscopy</option><option value="manual">Intra-operative / manual</option></select></label>
+              <label data-tip="Distance of the orientation marker's centre from the tip; 0 keeps the lead model's value.">marker distance <b id="dbs-mk-v">model</b><input id="dbs-mk" type="range" min="0" max="14.5" step="0.25" value="0"></label></div>
+            <div class="seg-btns" id="dbs-or-sel"></div>
+            <div id="dbs-or-body"></div>
+            <div class="out" id="dbs-or-out"></div>
+          </div>
+          <div class="dbs-tab" data-t="stim">
+            <h4>Stimulation</h4>
+            <div class="form">
+              <label data-tip="E-field: radius where a point source's field falls to the threshold (homogeneous tissue, σ = 0.2 S/m, Åström et al. 2015 heuristic 0.2 V/mm). Kuncel et al. 2008 and Mädler & Coenen 2012: the voltage-based spheres used by Lead-DBS. Current and voltage are converted with the impedance.">VTA model<select id="dbs-vta-model"><option value="efield">E-field threshold (point source)</option><option value="kuncel">Kuncel 2008 (voltage)</option><option value="maedler">Mädler &amp; Coenen 2012 (voltage, impedance)</option><option value="fixed">fixed radius</option></select></label>
+              <label>E-field threshold (V/mm)<input id="dbs-ethr" type="number" value="0.2" step="0.05" min="0.05" max="1"></label>
+            </div>
+            <div class="seg-btns" id="dbs-stim-sel"></div>
+            <div id="dbs-stim-body"></div>
+          </div>
+          <div class="dbs-tab" data-t="atl">
+            <h4>Clinical preset</h4>
+            <div class="form"><label data-tip="Shows the structures of a target, frames the camera and sets the default model and stimulation for manually placed leads.">target<select id="dbs-preset"></select></label></div>
+            <h4>Atlas</h4>
+            <div class="form"><label data-tip="77 MNI152 atlases from the FixeLead library (FOCUS 100 µm by default) plus the voxel atlases of the MRI step. Each is downloaded only when chosen. Contacts and the VTA are labelled with this atlas.">labelling atlas<select id="dbs-atlas"><optgroup label="Voxel atlases"><option value="massp">MASSP (STN, GPi, GPe, SN, RN, thalamus)</option><option value="thalamic_nuclei">thalamic nuclei (MIAL)</option></optgroup></select></label>
+              <label data-tip="Draw further library atlases on top (display only).">overlay atlas<select id="dbs-overlay"><option value="">add an overlay…</option></select></label></div>
+            <div id="dbs-overlays" class="dbs-chiplist"></div>
+            <div class="out" id="dbs-atlas-out"></div>
+            <h4>Structures</h4>
+            <div class="seg-btns" id="dbs-vis-mode"><button class="btn small on" data-m="targets">targets + near</button><button class="btn small" data-m="all">all</button><button class="btn small" data-m="custom">custom</button></div>
+            <div class="row dbs-hemi"><label class="check"><input type="checkbox" id="dbs-h-lh" checked> left</label><label class="check"><input type="checkbox" id="dbs-h-rh" checked> right</label><label class="check"><input type="checkbox" id="dbs-h-mid" checked> midline</label></div>
+            <input id="dbs-struct-find" class="dbs-find" placeholder="filter structures">
+            <div id="dbs-struct-list" class="dbs-struct-list"></div>
+            <div class="sliders">
+              <label><span>glass brain</span><input type="range" id="dbs-op-brain" min="0" max="0.6" step="0.01" value="0.14"><b>0.14</b></label>
+              <label><span>structures</span><input type="range" id="dbs-op-atlas" min="0.1" max="1" step="0.05" value="0.55"><b>0.55</b></label>
+            </div>
+            <h4>Pathways</h4>
+            <div class="seg-btns" id="dbs-tract-mode"><button class="btn small on" data-m="activated">recruited only</button><button class="btn small" data-m="all">all selected</button><button class="btn small" data-m="off">off</button></div>
+            <div id="dbs-tract-groups" class="checks col"></div>
+          </div>
         </div>
         <div class="ctl" data-view="fm">
           <h4>Model</h4>

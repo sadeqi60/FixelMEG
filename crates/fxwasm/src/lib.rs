@@ -388,6 +388,53 @@ impl Engine {
     pub fn dbs_contact_regions(&self, name: &str) -> Result<String, JsValue> {
         self.s.dbs_contact_regions(name).map(js).map_err(jerr)
     }
+    pub fn dbs_orientation_marker(&mut self, side: &str, method: &str, marker_mm: f64) -> Result<String, JsValue> {
+        self.s.dbs_orientation_marker(side, method, marker_mm).map(js).map_err(jerr)
+    }
+    pub fn dbs_install_qc_template(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.dbs_install_qc_template(buf).map(js).map_err(jerr)
+    }
+    pub fn dbs_install_qc_aseg(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.dbs_install_qc_aseg(buf).map(js).map_err(jerr)
+    }
+    /// c, d: MNI mm (3 each); sigma <= 0 removes the refinement
+    pub fn dbs_set_refine(&mut self, c: &[f64], d: &[f64], sigma: f64) -> Result<String, JsValue> {
+        if c.len() != 3 || d.len() != 3 {
+            return Err(jerr("centre and shift need 3 coordinates".into()));
+        }
+        self.s.dbs_set_refine([c[0], c[1], c[2]], [d[0], d[1], d[2]], sigma).map(js).map_err(jerr)
+    }
+    pub fn dbs_use_cached(&mut self, domain: &str, method: &str) -> Result<String, JsValue> {
+        self.s.dbs_use_cached(domain, method).map(js).map_err(jerr)
+    }
+    pub fn dbs_qc(&mut self, domain: &str, src: &str, fine: bool) -> Result<String, JsValue> {
+        self.s.dbs_qc(domain, src, fine).map(js).map_err(jerr)
+    }
+    pub fn dbs_qc_volume(&self, name: &str) -> Result<Uint8Array, JsValue> {
+        self.s.dbs_qc_volume(name).map(|v| Uint8Array::from(&v[..])).map_err(jerr)
+    }
+    pub fn dbs_vta(&self, slug: &str, spheres_json: &str) -> Result<String, JsValue> {
+        let v: Value = serde_json::from_str(spheres_json).map_err(|e| jerr(e.to_string()))?;
+        self.s.dbs_vta(slug, &v).map(js).map_err(jerr)
+    }
+    /// rotation: NaN keeps none
+    pub fn dbs_set_lead_rot(&mut self, side: &str, tip: &[f64], entry: &[f64], model: &str, rotation: f64) -> Result<String, JsValue> {
+        if tip.len() != 3 || entry.len() != 3 {
+            return Err(jerr("tip and entry need 3 coordinates".into()));
+        }
+        let r = if rotation.is_finite() { Some(rotation) } else { None };
+        self.s.dbs_set_lead_rot(side, [tip[0], tip[1], tip[2]], [entry[0], entry[1], entry[2]], model, r).map(js).map_err(jerr)
+    }
+    pub fn dbs_load_preop_aseg(&mut self, buf: &[u8]) -> Result<String, JsValue> {
+        self.s.dbs_load_preop_aseg(buf).map(js).map_err(jerr)
+    }
+    pub fn dbs_export_state(&self) -> Result<String, JsValue> {
+        self.s.dbs_export_state().map(js).map_err(jerr)
+    }
+    pub fn dbs_import_state(&mut self, json: &str) -> Result<String, JsValue> {
+        let v: Value = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s.dbs_import_state(&v).map(js).map_err(jerr)
+    }
     pub fn load_mri(&mut self, buf: &[u8]) -> Result<String, JsValue> {
         self.s.load_mri(buf).map(js).map_err(jerr)
     }
