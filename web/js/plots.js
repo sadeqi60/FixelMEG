@@ -194,7 +194,7 @@ export function lines(ctx, w, h, pal, d) {
   ctx.globalAlpha = 1; ctx.setLineDash([]);
   if (d.hi !== undefined && d.hi !== null && d.hi >= 0 && d.ys[d.hi]) {
     // redraw highlighted on top
-    const y = d.ys[d.hi]; ctx.strokeStyle = pal.acc; ctx.lineWidth = (d.lw || 1) + 1.4; ctx.beginPath();
+    const y = d.ys[d.hi]; ctx.strokeStyle = d.colors ? d.colors[d.hi % d.colors.length] : pal.series[d.hi % pal.series.length]; ctx.lineWidth = (d.lw || 1) + 1.4; ctx.beginPath();
     for (let i = 0; i < n; i++) { const p = [L.X(d.xs[i]), L.Y(y[i])]; i ? ctx.lineTo(...p) : ctx.moveTo(...p); }
     ctx.stroke();
   }
@@ -204,14 +204,14 @@ export function lines(ctx, w, h, pal, d) {
     ctx.save(); ctx.font = font(pal, 10.5); ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
     const lh = 15 * kk, lw = Math.max(...items.map(([l]) => ctx.measureText(l).width)) + 34 * kk;
     const x0 = L.x + L.w - lw - 6 * kk, y0 = L.y + 6 * kk;
-    ctx.fillStyle = pal.mode === 'dark' ? 'rgba(10,16,40,0.55)' : 'rgba(255,255,255,0.8)';
+    ctx.fillStyle = pal.mode === 'dark' ? 'rgba(25,25,27,0.72)' : 'rgba(255,255,255,0.8)';
     ctx.beginPath(); ctx.roundRect(x0, y0, lw, lh * items.length + 8 * kk, 6 * kk); ctx.fill();
     items.forEach(([l, i], r) => {
       ctx.strokeStyle = d.colors ? d.colors[i % d.colors.length] : pal.series[i % pal.series.length]; ctx.lineWidth = 2.2 * LW(pal);
       if (d.dash && d.dash[i]) ctx.setLineDash(d.dash[i]); else ctx.setLineDash([]);
       const yy = y0 + 4 * kk + lh * (r + 0.5);
       ctx.beginPath(); ctx.moveTo(x0 + 8 * kk, yy); ctx.lineTo(x0 + 24 * kk, yy); ctx.stroke();
-      ctx.fillStyle = d.hi === i ? pal.acc : pal.fg; ctx.fillText(l, x0 + 30 * kk, yy);
+      ctx.fillStyle = pal.fg; ctx.font = font(pal, 11, d.hi === i ? 600 : ''); ctx.fillText(l, x0 + 30 * kk, yy);
     });
     ctx.setLineDash([]);
     ctx.restore();
@@ -245,7 +245,7 @@ export function colorbar(ctx, x, y, w, h, cmap, lo, hi, label, pal, vertical = f
 // -------------------------------------------------------------- topomap
 /** d: {grid, n, pos, names, radius, vmax, unit, small, hi (name), title} */
 export function topomap(ctx, w, h, pal, d) {
-  const cbh = d.small ? 0 : 34;
+  const cbh = d.small ? 0 : d.noBar ? 20 : 34;
   const s = Math.min(w, h - cbh) * 0.84, ox = (w - s) / 2, oy = (h - cbh - s) / 2 + (d.small ? 0 : 6);
   const n = d.n, grid = d.grid;
   let m = 0;
@@ -269,7 +269,7 @@ export function topomap(ctx, w, h, pal, d) {
   ctx.drawImage(tmp, ox, oy, s, s);
   // iso-contours (marching squares on the grid)
   if (!d.small) {
-    ctx.strokeStyle = pal.mode === 'dark' ? 'rgba(10,15,35,0.45)' : 'rgba(20,24,43,0.35)'; ctx.lineWidth = 0.7;
+    ctx.strokeStyle = pal.mode === 'dark' ? 'rgba(15,15,16,0.45)' : 'rgba(23,23,23,0.35)'; ctx.lineWidth = 0.7;
     const levels = [-0.8, -0.6, -0.4, -0.2, 0.2, 0.4, 0.6, 0.8].map(f => f * m);
     const G = (r, c) => grid[r * n + c];
     const P = (r, c) => [ox + (c / (n - 1)) * s, oy + s - (r / (n - 1)) * s];
@@ -304,14 +304,14 @@ export function topomap(ctx, w, h, pal, d) {
       const isSel = d.sel && d.sel.has(i), k = K(pal);
       if (isSel) {
         ctx.fillStyle = pal.acc; ctx.globalAlpha = 0.9; ctx.beginPath(); ctx.arc(x, y, (d.big ? 5.5 : 3.6) * k, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
-        if (d.big) { ctx.strokeStyle = pal.mode === 'dark' ? '#fff' : '#14182b'; ctx.lineWidth = 0.8 * k; ctx.stroke(); }
+        if (d.big) { ctx.strokeStyle = pal.mode === 'dark' ? '#fff' : '#171717'; ctx.lineWidth = 0.8 * k; ctx.stroke(); }
       }
       ctx.fillStyle = isHi ? pal.acc2 : (pal.mode === 'dark' ? 'rgba(200,210,240,0.75)' : 'rgba(20,24,43,0.6)');
       ctx.beginPath(); ctx.arc(x, y, (isHi ? 4.2 : d.big ? 2.4 : 1.5) * k, 0, Math.PI * 2); ctx.fill();
       if (d.labelsOn && d.names) { ctx.save(); ctx.font = font(pal, 7); ctx.fillStyle = pal.dim; ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(String(d.names[i]).split(/[ ,/]+/)[0].replace(/^MEG ?/, ''), x, y + 3 * k); ctx.restore(); }
     }
   }
-  if (!d.small) { const k = K(pal); colorbar(ctx, w / 2 - 80 * k, h - 24 * k, 160 * k, 7 * k, cmaps.ufdiv, -m, m, d.unit || '', pal); }
+  if (!d.small && !d.noBar) { const k = K(pal); colorbar(ctx, w / 2 - 80 * k, h - 24 * k, 160 * k, 7 * k, cmaps.ufdiv, -m, m, d.unit || '', pal); }
   return { kind: 'topo', cx, cy, R, sens, vmax: m };
 }
 
@@ -414,7 +414,7 @@ export function chord(ctx, w, h, pal, d) {
     }
   }
   ctx.fillStyle = pal.dim; ctx.font = font(pal, 10); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  ctx.fillText(`top ${k} edges · left hemisphere ◐ right`, 8, 6);
+  ctx.fillText(`top ${k} edges · left and right hemisphere`, 8, 6);
   return { kind: 'chord', nodes, edges: drawn, cx, cy, R };
 }
 

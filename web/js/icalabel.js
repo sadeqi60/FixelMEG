@@ -10,7 +10,7 @@ const MODELS = {
   iclabel: { url: 'models/ICLabelNet.onnx', name: 'ICLabel', size: '11.6 MB' },
   megnet: { url: 'models/megnet.onnx', name: 'MEGnet', size: '29.5 MB' },
 };
-// colours per class (shared by both models' vocabularies)
+// colors per class (shared by both models' vocabularies)
 const COLORS = {
   brain: '#2d9d78', 'brain/other': '#2d9d78', other: '#8c95a8',
   eye: '#e8590c', 'eye blink': '#e8590c', 'eye movement': '#f59f00',
@@ -81,7 +81,7 @@ function toggle(c) {
 
 const fLab = new Figure($('f-icl'), {
   id: 'ica-labels', section: 'pre', title: 'ICA component labels', subtitle: 'class probabilities per component (ICLabel for EEG, MEGnet for MEG) · outlined = marked for removal · click a bar to toggle', zoom: null,
-  empty: 'Fit ICA, then label the components (ICA, left panel).',
+  empty: 'Fit ICA, then label the components in the Inspector.',
   ready: () => !!S.icaLabels && !!S.ica,
   render(ctx, w, h, f, pal) {
     const r = S.icaLabels, n = r.probs.length;

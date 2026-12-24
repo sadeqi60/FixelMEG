@@ -1,4 +1,4 @@
-//! End-to-end analysis session: the state machine behind the fixelMEG web app
+//! End-to-end analysis session: the state machine behind the FixelMEG web app
 //! (and the native CLI). Everything here is target-independent Rust.
 
 use crate::anatomy::{self, Anatomy, Parcellation};
@@ -112,7 +112,6 @@ pub struct Session {
     pub group: Vec<crate::session_analysis::GroupSubject>,
     /// fMRI (BOLD) series and results
     pub fmri: Option<crate::session_fmri::FmriState>,
-    pub dbs: crate::session_dbs::DbsState,
     /// fMRI-derived source-variance prior for the minimum-norm inverse
     pub fmri_prior: Option<crate::session_multimodal::FmriPrior>,
     /// apply `fmri_prior` when building the inverse operator

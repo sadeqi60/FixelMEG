@@ -78,7 +78,7 @@ const fItc = new Figure($('f-an-itc'), {
   hover(px, py, f) { return tfHover(px, py, f, 'itc'); },
   csv() { return tfCsv('itc'); },
 });
-// log-spaced frequencies are drawn on an index axis, labelled in Hz
+// log-spaced frequencies are drawn on an index axis, labeled in Hz
 const fLabel = (freqs) => (v) => { const i = Math.round(v); if (Math.abs(v - i) > 0.01 || i < 0 || i >= freqs.length) return ''; const f = freqs[i]; return f < 10 ? f.toFixed(1) : f.toFixed(0); };
 function tfHover(px, py, f, key) {
   const L = f.L, r = AN.tf; if (!L || !r) return null;
@@ -124,7 +124,7 @@ function drawMask(ctx, L, r, xs, pal) {
   ctx.restore();
 }
 const fCl = new Figure($('f-an-cl'), {
-  id: 'ana-cluster', section: 'ana', title: 'Cluster statistic', subtitle: 'channels × time · non-significant points greyed', zoom: 'xy',
+  id: 'ana-cluster', section: 'ana', title: 'Cluster statistic', subtitle: 'channels × time · non-significant points grayed', zoom: 'xy',
   empty: 'Run a cluster permutation test from the controls.',
   ready: () => !!AN.cl,
   render(ctx, w, h, f, pal) {

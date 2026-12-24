@@ -1,4 +1,4 @@
-//! fixelMEG report engine: a minimal in-memory Typst `World` that compiles a
+//! FixelMEG report engine: a minimal in-memory Typst `World` that compiles a
 //! report (main.typ + SVG/PNG figures + data files) to PDF. It is built as a
 //! separate, single-threaded WebAssembly module that the app loads lazily the
 //! first time a PDF is exported, so the analysis engine stays small.
@@ -15,9 +15,9 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use wasm_bindgen::prelude::*;
 
-/// Fonts registered by the host. The app ships Arimo (Helvetica/Arial
-/// metrics, Nature-style sans), Libertinus Serif, New Computer Modern Math and
-/// DejaVu Sans Mono as separate files so this module stays small; typst-assets
+/// Fonts registered by the host. The app ships IBM Plex Sans and Mono,
+/// the FixelLead display face, Arimo (Arial metrics, for journal figures) and
+/// New Computer Modern Math as separate files so this module stays small; typst-assets
 /// fonts are used only when built with its `fonts` feature (native tests).
 struct FontStore {
     fonts: Vec<Font>,

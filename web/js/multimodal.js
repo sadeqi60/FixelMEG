@@ -76,7 +76,7 @@ export async function runNetworks(req) {
   const r = await job('MEG vs fMRI networks', () => eng.json('mm_networks', [JSON.stringify(req)]));
   MM.net = r; MM.netReq = req;
   record('mm_networks', { req });
-  // percentile ranks so both modalities share one colour scale
+  // percentile ranks so both modalities share one color scale
   const n = r.n, rank = (M) => { const v = []; for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) v.push([M[i * n + j], i, j]); v.sort((a, b) => a[0] - b[0]); const R = new Float32Array(n * n); v.forEach(([, i, j], k) => { const q = v.length > 1 ? k / (v.length - 1) : 0.5; R[i * n + j] = q; R[j * n + i] = q; }); return R; };
   const ra = rank(r.meg), rb = rank(r.fmri), C = new Float32Array(n * n);
   for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) C[i * n + j] = i < j ? ra[i * n + j] : i > j ? rb[i * n + j] : NaN;
@@ -192,7 +192,7 @@ const fNull = new Figure($('f-mm-null'), {
     ctx.fillText(` observed r = ${r.pearson.toFixed(3)} `, x, L.y + 2); ctx.restore();
     return L;
   },
-  csv() { const r = MM.net; if (!r) return null; const hb = r.null_hist; return csvRows(['r_bin_centre', 'count'], hb.counts.map((c, i) => [(hb.lo + (i + 0.5) * hb.width).toFixed(4), c])); },
+  csv() { const r = MM.net; if (!r) return null; const hb = r.null_hist; return csvRows(['r_bin_center', 'count'], hb.counts.map((c, i) => [(hb.lo + (i + 0.5) * hb.width).toFixed(4), c])); },
 });
 
 function renderTable() {

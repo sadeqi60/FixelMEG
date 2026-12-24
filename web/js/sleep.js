@@ -230,7 +230,7 @@ function fmRows() {
 const fmTime = (r, i) => hrs(r.t0 + i * 30);
 const fHd = new Figure($('f-sl-fmhd'), {
   id: 'sleep-fm-hd', section: 'sleep', title: 'SleepFM hypnodensity', subtitle: 'stage probabilities per 30 s epoch · predicted (black) and scored (orange) hypnograms', zoom: 'x',
-  empty: 'Stage the night with SleepFM (Automatic staging, left).',
+  empty: 'Stage the night with SleepFM in the Inspector.',
   ready: () => !!SFM.r,
   render(ctx, w, h, f, pal) {
     const r = SFM.r, n = r.n_epochs;
@@ -279,7 +279,7 @@ const fCm = new Figure($('f-sl-fmcm'), {
   csv() { const a = SFM.r?.agreement; return a && csvRows(['scored', ...STAGES.map(s => `predicted_${s}`)], a.confusion.map((row, i) => [STAGES[i], ...row])); },
 });
 const fMap = new Figure($('f-sl-fmmap'), {
-  id: 'sleep-fm-map', section: 'sleep', title: 'Night map (SleepFM features)', subtitle: 'first two principal components of the 30 s staging features, coloured by predicted stage, joined in time', zoom: 'xy',
+  id: 'sleep-fm-map', section: 'sleep', title: 'Night map (SleepFM features)', subtitle: 'first two principal components of the 30 s staging features, colored by predicted stage, joined in time', zoom: 'xy',
   empty: 'Stage the night with SleepFM.',
   ready: () => !!SFM.r?.map?.length,
   render(ctx, w, h, f, pal) {

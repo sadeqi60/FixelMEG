@@ -3,7 +3,7 @@ name = "fxreport"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "fixelMEG report engine: compiles Typst documents to PDF in the browser"
+description = "FixelMEG report engine: compiles Typst documents to PDF in the browser"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

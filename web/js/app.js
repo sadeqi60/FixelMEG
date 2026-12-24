@@ -1,9 +1,9 @@
-// fixelMEG UI controller: app shell (theme, drawer, navigation, inspector,
+// FixelMEG UI controller: app shell (theme, drawer, navigation, inspector,
 // notes) and the Data / Preprocessing / Evoked steps. MRI, coregistration,
 // source imaging and connectivity live in anat.js. All processing happens in
 // the Rust/WASM engine worker.
 import * as EEG from './eeg.js';
-import { $, S, eng, toast, fmtMs, kv, esc, job, busy, markDone, record, resetRecipeFrom, table, csvRows, onLog, closeModal } from './core.js';
+import { $, S, eng, toast, fmtMs, kv, esc, job, busy, markDone, record, resetRecipeFrom, table, csvRows, onLog, modal, closeModal } from './core.js';
 import * as P from './plots.js';
 import { bus, figures, Figure, Player, hooks } from './fig.js';
 import { palette } from './theme.js';
@@ -24,45 +24,56 @@ import './analyses.js';
 import './fmri.js';
 import './multimodal.js';
 import './foundation.js';
-import './explorer.js';
-import './dbs.js';
+import * as EXP from './explorer.js';
 import './freesurfer.js';
 import { initTooltips } from './tooltip.js';
 import { initInputRegistry } from './inputreg.js';
 import * as MO from './motion.js';
+import { lockupSVG, markSVG } from './brand.js';
+import { initReferences } from './references.js';
+import { initForms } from './forms.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';
+$('logo').innerHTML = lockupSVG(40, { small: true, cls: 'logo' });
+$('loader-logo').innerHTML = markSVG(72, { cls: 'loader-logo' });
 $('theme-toggle').onclick = (e) => MO.themeSwap(e.currentTarget, () => {
   const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = t; try { localStorage.setItem(THEME_KEY, t); } catch (e) { }
   figures.forEach(f => f.redraw());
-  A.themeChanged();
+  EXP.themeChanged();
 });
 
-// drawer: hover to open, pin to keep open; main panel reflows
+// inspector: hover the button to open it, pin it to keep it open; the panels make room for it
 const drawer = $('drawer');
 let closeT = 0;
 const openDrawer = () => { clearTimeout(closeT); document.body.classList.add('drawer-open'); };
 const closeDrawer = () => { clearTimeout(closeT); closeT = setTimeout(() => { if (!drawer.matches(':hover') && !drawer.contains(document.activeElement)) document.body.classList.remove('drawer-open'); }, 380); };
+const pinned = () => document.body.classList.contains('drawer-pinned');
+export function pinDrawer(on, remember = true) {
+  document.body.classList.toggle('drawer-pinned', on);
+  $('drawer-pin').textContent = on ? 'Unpin' : 'Pin';
+  if (!on) { document.activeElement?.blur?.(); document.body.classList.remove('drawer-open'); }
+  if (remember) try { localStorage.setItem('fx-pin', on ? '1' : '0'); } catch (e) { }
+}
 drawer.addEventListener('mouseenter', openDrawer);
 drawer.addEventListener('mouseleave', closeDrawer);
 drawer.addEventListener('focusout', closeDrawer);
-drawer.querySelector('.drawer-handle').addEventListener('click', () => { document.body.classList.toggle('drawer-pinned'); syncPin(); });
-function syncPin() { $('drawer-pin').classList.toggle('on', document.body.classList.contains('drawer-pinned')); try { localStorage.setItem('fx-pin', document.body.classList.contains('drawer-pinned') ? '1' : '0'); } catch (e) { } }
-$('drawer-pin').onclick = () => { document.body.classList.toggle('drawer-pinned'); syncPin(); };
-try { if (localStorage.getItem('fx-pin') !== '0') document.body.classList.add('drawer-pinned'); } catch (e) { document.body.classList.add('drawer-pinned'); }
-syncPin();
+$('drawer-open').onclick = () => pinDrawer(true);
+$('drawer-pin').onclick = () => pinDrawer(!pinned());
+let pin0 = '1'; try { pin0 = localStorage.getItem('fx-pin') ?? '1'; } catch (e) { }
+pinDrawer(pin0 !== '0' && innerWidth > 760, false);
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => showPane(b.dataset.pane));
 export function showPane(p) {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.pane === p));
   document.querySelectorAll('.pane').forEach(x => { const was = x.classList.contains('on'); x.classList.toggle('on', x.dataset.pane === p); if (!was && x.dataset.pane === p) MO.paneIn(x); });
 }
 
+document.addEventListener('fx-pane', (e) => { showPane(e.detail); if (!pinned()) openDrawer(); });
+
 // navigation
-export let currentView = 'data';
+export let currentView = 'explore';
 MO.initRail($('steps'));
-MO.drawLogo();
 let shownOnce = false;
 export function showView(v) {
   const changed = v !== currentView || !shownOnce; shownOnce = true;
@@ -73,18 +84,24 @@ export function showView(v) {
   MO.placeRail();
   if (changed) { MO.enterView($('view-' + v)); MO.enterControls(document.querySelector(`.ctl.on[data-view=${v}]`)); }
   requestAnimationFrame(() => figures.forEach(f => { if (f.section === v) f.redraw(); }));
-  EX.renderSectionExport(v);
+  EX.setExportSection(v);
+  if (v !== 'explore' && innerWidth <= 1100 && pinned() && changed) pinDrawer(false, false);   // on a small window the drawer would cover the step
+  if (v === 'data') document.dispatchEvent(new Event('inputs-changed'));
   if (v === 'report') REP.renderOptions();
 }
 document.querySelectorAll('nav#steps button').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
 
-eng.ready.then(r => {
-  $('st-threads').textContent = `${r.threads} threads`; $('st-threads').classList.add('on');
-  $('st-gpu').textContent = r.gpu ? 'WebGPU ✓' : 'WebGPU ✗ CPU'; $('st-gpu').classList.add(r.gpu ? 'on' : 'off');
-  if (r.gpu) $('st-gpu').title = r.gpu;
-  $('st-mem').textContent = crossOriginIsolated ? 'isolated ✓' : 'not isolated'; $('st-mem').classList.add(crossOriginIsolated ? 'on' : 'off');
-  MO.popAll(['st-threads', 'st-gpu', 'st-mem'].map($));
-}).catch(e => { console.error('engine start failed', e); toast('Engine failed to start: ' + e.message, true); });
+const loading = (p, text) => { $('loader-bar').style.transform = `scaleX(${p})`; if (text) $('loader-sub').textContent = text; };
+loading(0.35);
+eng.ready.then(async r => {
+  loading(0.8, 'Loading the brain');
+  $('st-threads').textContent = `${r.threads} ${r.threads === 1 ? 'thread' : 'threads'}`;
+  if (!crossOriginIsolated) { $('st-threads').classList.add('off'); $('st-threads').title = 'This page is not cross-origin isolated, so the engine runs on one thread.'; }
+  $('st-gpu').textContent = r.gpu ? 'WebGPU' : 'No WebGPU'; $('st-gpu').title = r.gpu || 'Models run on CPU threads instead.';
+  await Promise.race([EXP.refresh().catch(e => console.warn('template brain', e)), new Promise(res => setTimeout(res, 6000))]);
+  loading(1);
+  $('loader').classList.add('done'); setTimeout(() => $('loader').remove(), 400);
+}).catch(e => { console.error('engine start failed', e); loading(1, 'The engine could not start: ' + (e.message || e)); });
 
 export function setDataset(name) {
   S.dataset = name; $('dataset-name').textContent = name || 'No data loaded'; $('dataset').classList.toggle('on', !!name); if (name) MO.pop($('dataset'));
@@ -155,7 +172,7 @@ async function fetchRaw(f) {
   if (S.raw.fetching) { S.raw.again = true; return; }
   const [t0, t1] = rawWindow(f);
   const picks = rawPicks();
-  const nout = Math.max(200, Math.min(2000, Math.floor(f.body.clientWidth)));
+  const nout = Math.max(200, Math.min(2000, Math.floor(f.body.clientWidth || 1200)));
   const key = `${picks.join(',')}|${t0.toFixed(4)}|${t1.toFixed(4)}|${nout}`;
   if (key === S.raw.key || !picks.length) { if (!picks.length) { S.raw.mm = null; S.raw.picks = []; S.raw.key = key; f.draw(); } return; }
   S.raw.fetching = true;
@@ -250,9 +267,9 @@ const fSensors = new Figure($('f-sensors'), {
     const lay = layout();
     const n = 2, grid = new Float32Array(n * n).fill(NaN);
     const sel = new Set(); lay.names.forEach((nm, i) => { if (String(nm).split(/[ ,/]+/).some(x => S.chSel.has(x))) sel.add(i); });
-    const L = P.topomap(ctx, w, h, pal, { grid, n, pos: lay.pos, names: lay.names, radius: lay.radius, small: false, hi: bus.get('channel'), unit: '', sel, big: true, labelsOn: showLabels });
+    const L = P.topomap(ctx, w, h, pal, { grid, n, pos: lay.pos, names: lay.names, radius: lay.radius, small: false, hi: bus.get('channel'), unit: '', sel, big: true, labelsOn: showLabels, noBar: true });
     ctx.fillStyle = pal.dim; ctx.font = `${11 * P.K(pal)}px ${pal.font}`; ctx.textAlign = 'left';
-    ctx.fillText(`${lay.pos.length} ${lay.kind} locations · ${sel.size} selected`, 10 * P.K(pal), h - 8 * P.K(pal));
+    ctx.fillText(`${lay.pos.length} ${lay.kind} locations${sel.size || !pal.print ? ` · ${sel.size} selected` : ''}`, 10 * P.K(pal), h - 8 * P.K(pal));
     L.lay = lay;
     return L;
   },
@@ -294,7 +311,7 @@ selTools.onclick = (e) => {
 // PSD: every good channel of the chosen types; the selection is drawn on top
 const fPsd = new Figure($('f-psd'), {
   id: 'psd', section: 'data', title: 'Power spectral density', subtitle: 'Welch · selected channels and mean', zoom: 'xy',
-  empty: 'Compute the spectrum from the controls panel.',
+  empty: 'Compute the spectrum in the Inspector.',
   ready: () => !!S.psd,
   render(ctx, w, h, f, pal) {
     const r = S.psd, ch = bus.get('channel'), show = $('psd-show').value, sc = $('psd-scale').value;
@@ -467,7 +484,7 @@ const fPsd2 = new Figure($('f-psd2'), {
 
 const fIca = new Figure($('f-ica'), {
   id: 'ica-sources', section: 'pre', title: 'ICA source time courses', subtitle: 'red = marked for removal', zoom: 'x', height: 440,
-  empty: 'Fit ICA from the controls panel.',
+  empty: 'Fit ICA in the Inspector.',
   ready: () => !!S.ica,
   render(ctx, w, h, f, pal) {
     const [t0, t1] = f.view.x || rawWindow(fRaw);
@@ -517,7 +534,7 @@ export async function runIcaFit(n, seed) {
   window.dispatchEvent(new Event('fx-ica-fitted'));
   for (let c = 0; c < r.n_comp; c++) {
     const d = document.createElement('div'); d.className = 'icacomp' + (S.icaEx.has(c) ? ' ex' : '');
-    d.innerHTML = `<b>IC${String(c).padStart(2, '0')}</b> <span class="sc">${(100 * r.explained[c]).toFixed(1)}%</span><canvas></canvas><div class="sc">EOG ${r.scores.eog[c].toFixed(2)} · ECG ${r.scores.ecg[c].toFixed(2)}</div>`;
+    d.innerHTML = `<b>IC${String(c).padStart(2, '0')}</b> <span class="sc">${(100 * r.explained[c]).toFixed(1)}%</span><canvas></canvas><div class="sc cor"><span>EOG ${r.scores.eog[c].toFixed(2)}</span><span>ECG ${r.scores.ecg[c].toFixed(2)}</span></div>`;
     d.onclick = () => toggleIc(c);
     d.onmouseenter = () => { S.icaHi = c; fIca.redraw(); };
     grid.appendChild(d);
@@ -525,9 +542,10 @@ export async function runIcaFit(n, seed) {
       const img = await eng.call('topomap', [lay.kind, -(c + 1), 0]);
       S.icaTopos.push(img);
       const cv = d.querySelector('canvas'), dpr = devicePixelRatio || 1;
-      cv.width = cv.clientWidth * dpr; cv.height = cv.clientHeight * dpr;
+      const cs = cv.clientWidth || 120;   // the step can be hidden while ICA runs from a script or a session
+      cv.width = cv.height = cs * dpr;
       const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr);
-      P.topomap(ctx, cv.clientWidth, cv.clientHeight, palette(), { grid: img, n: lay.grid, radius: lay.radius, small: true });
+      P.topomap(ctx, cs, cs, palette(), { grid: img, n: lay.grid, radius: lay.radius, small: true });
     }
   }
   $('ica-apply').disabled = false;
@@ -626,14 +644,14 @@ function evLines(sm) {
 }
 const fButterfly = new Figure($('f-butterfly'), {
   id: 'butterfly', section: 'evoked', title: 'Evoked response', subtitle: 'butterfly + GFP', zoom: 'xy', height: 330,
-  empty: 'Make epochs in the controls panel to see evoked responses.',
+  empty: 'Make epochs in the Inspector to see evoked responses.',
   ready: () => S.evSummary.length > 0,
   render(ctx, w, h, f, pal) {
     const sm = S.evSummary[evCond()], E = evLines(sm), ts = evTimes(sm);
     const g = sm.gfp[evType()]?.map(v => v * E.u);
     const hi = E.names.indexOf(bus.get('channel'));
     f._E = E;
-    // selected channels drawn on top in series colours, the rest stay as a pale butterfly
+    // selected channels drawn on top in series colors, the rest stay as a pale butterfly
     const selC = E.names.map((n, i) => S.chSel.has(n) ? i : -1).filter(i => i >= 0);
     const order = selC.length ? E.ys.map((_, i) => i).filter(i => !S.chSel.has(E.names[i])).concat(selC) : null;
     const ys = order ? order.map(i => E.ys[i]) : E.ys;
@@ -814,7 +832,20 @@ SES.init({ showView, onRecordingLoaded });
 EX.init({ showView });
 REP.init({});
 $('btn-report').onclick = () => { showView('report'); REP.build(); };
-$('exp-report').onclick = () => { showView('report'); REP.build(); };
+$('btn-clear').onclick = () => {
+  const body = modal('Clear everything?', `<p class="note">This closes the loaded files and removes every result and note. Save the session first if you want to reopen it.</p>
+    <div class="row"><button class="btn primary" id="clear-go">Clear</button><button class="btn" id="clear-no">Keep working</button></div>`);
+  body.querySelector('#clear-go').onclick = () => location.reload();
+  body.querySelector('#clear-no').onclick = closeModal;
+};
+// files can be picked from the brain view; the Data step then shows what was loaded
+document.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => $(b.dataset.pick).click());
+for (const id of ['in-meg', 'in-mri', 'in-dicom', 'in-bids']) $(id).addEventListener('change', (e) => { if (e.target.files.length && currentView === 'explore') showView('data'); }, true);
+$('steps').addEventListener('keydown', (e) => {
+  const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (!d) return;
+  const all = [...$('steps').querySelectorAll('button')], k = all.indexOf(document.activeElement); if (k < 0) return;
+  e.preventDefault(); all[(k + d + all.length) % all.length].focus();
+});
 $('modal-x').onclick = closeModal;
 $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) closeModal(); });
 
@@ -822,5 +853,7 @@ $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) close
 const tryTypeset = () => window.katex ? typeset(document) : setTimeout(tryTypeset, 60);
 tryTypeset();
 initLayout();
-showView('data');
+initForms();
+initReferences();
+showView('explore');
 window.fixelmeg = { S, eng, bus, figures };

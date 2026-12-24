@@ -6,11 +6,19 @@ import { printPalette } from './theme.js';
 import * as REP from './report.js';
 import { sessionResults } from './session.js';
 
-export const SECTION_NAMES = { data: 'Data', pre: 'Preprocessing', evoked: 'Evoked', mri: 'Anatomy', coreg: 'Coregistration', source: 'Source imaging', conn: 'Connectivity', hmm: 'Brain states', sleep: 'Sleep', ana: 'Analyses', fmri: 'fMRI', mm: 'Multimodal', fm: 'Foundation models', report: 'Report' };
+export const SECTION_NAMES = { data: 'Data', pre: 'Preprocessing', evoked: 'Evoked', mri: 'Anatomy', coreg: 'Coregistration', source: 'Source imaging', conn: 'Connectivity', hmm: 'Brain states', sleep: 'Sleep', ana: 'Statistics', fmri: 'fMRI', mm: 'Multimodal', fm: 'Foundation models', report: 'Report' };
 
-let UI = {};
+let UI = {}, section = 'explore';
 export function init(ui) {
   UI = ui;
+  // the Export menu in the header: this step, all steps, and the session file
+  const wrap = $('export-menu'), btn = wrap.querySelector('button');
+  const open = (on) => { wrap.classList.toggle('open', on); btn.setAttribute('aria-expanded', on); if (on) $('exp-title').textContent = SECTION_NAMES[section] || 'Brain'; wrap.querySelector('[data-x=pdf]').hidden = !SECTION_NAMES[section] || section === 'report'; };
+  btn.onclick = () => open(!wrap.classList.contains('open'));
+  document.addEventListener('pointerdown', (e) => { if (!wrap.contains(e.target)) open(false); });
+  wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') { open(false); btn.focus(); } });
+  wrap.querySelector('.menu-list').addEventListener('click', (e) => { if (e.target.closest('button, label')) setTimeout(() => open(false), 0); });
+  wrap.querySelectorAll('[data-x]').forEach(b => b.onclick = () => exportSection(section, b.dataset.x));
   $('exp-all-json').onclick = () => download('fixelmeg-results.json', JSON.stringify(allJson(), null, 1), 'application/json');
   $('exp-all-csv').onclick = () => zipDownload('fixelmeg-tables.zip', Object.keys(SECTION_NAMES).flatMap(s => sectionCsv(s).map(([n, t]) => [`${s}/${n}`, t])));
   $('exp-all-svg').onclick = () => zipDownload('fixelmeg-figures-svg.zip', Object.keys(SECTION_NAMES).flatMap(s => sectionSvg(s).map(([n, t]) => [`${s}/${n}`, t])));
@@ -23,11 +31,11 @@ export function domTables(sec) {
   const root = document.getElementById('view-' + sec); if (!root) return [];
   const out = [];
   root.querySelectorAll('table').forEach((t, i) => {
-    const card = t.closest('.glass-card'); const title = card?.querySelector('h3')?.textContent || t.closest('[id]')?.id || `table-${i + 1}`;
+    const card = t.closest('.card'); const title = card?.querySelector('h3')?.textContent || t.closest('[id]')?.id || `table-${i + 1}`;
     const head = [...t.querySelectorAll('thead th')].map(th => th.textContent.trim());
     const trs = [...t.querySelectorAll('tbody tr')];
     const rows = trs.map(tr => [...tr.children].map(td => td.textContent.trim()));
-    // ROI colours: the first swatch (or colour picker) in each row, and the column it sits in
+    // ROI colors: the first swatch (or color picker) in each row, and the column it sits in
     let swcol = null;
     const colors = trs.map(tr => {
       const tds = [...tr.children];
@@ -67,33 +75,17 @@ function sectionSvg(sec) {
 }
 function sectionJson(sec) {
   return {
-    app: 'fixelMEG', section: sec, title: SECTION_NAMES[sec], exported: new Date().toISOString(), dataset: S.dataset,
+    app: 'FixelMEG', section: sec, title: SECTION_NAMES[sec], exported: new Date().toISOString(), dataset: S.dataset,
     figures: sectionFigures(sec).map(f => { let d = null; try { d = f.json(); } catch (e) { } return { id: f.id, title: f.spec.title, view: f.view, annotations: f.annos, data: d }; }),
     tables: domTables(sec).map(t => ({ title: t.title, columns: t.head, rows: t.rows })),
     recipe: S.recipe.filter(r => opSection(r.op) === sec),
   };
 }
-function allJson() { return { app: 'fixelMEG', exported: new Date().toISOString(), dataset: S.dataset, recipe: S.recipe, results: sessionResults(), sections: Object.fromEntries(Object.keys(SECTION_NAMES).map(s => [s, sectionJson(s)])) }; }
+function allJson() { return { app: 'FixelMEG', exported: new Date().toISOString(), dataset: S.dataset, recipe: S.recipe, results: sessionResults(), sections: Object.fromEntries(Object.keys(SECTION_NAMES).map(s => [s, sectionJson(s)])) }; }
 const opSection = (op) => ({ load_meg: 'data', load_bids: 'data', set_bads: 'data', set_events: 'data', psd: 'data', filter: 'pre', ica_fit: 'pre', ica_apply: 'pre', epochs: 'evoked', load_mri: 'mri', load_dicom: 'mri', load_bids_t1: 'mri', segment: 'mri', build_anatomy: 'mri', set_trans: 'coreg', inverse: 'source', region_psd: 'source', band_map: 'source', load_atlas: 'mri', combine_atlases: 'mri', connectivity: 'conn' })[op];
 
-export function renderSectionExport(sec) {
-  const name = SECTION_NAMES[sec] || sec;
-  const html = `<span class="lbl">${esc(name)}</span>
-    <button class="btn small" data-x="pdf" title="Typst PDF of this section">${icon('pdf')} PDF</button>
-    <button class="btn small" data-x="svg" title="All figures as vector SVG">${icon('svg')} SVG</button>
-    <button class="btn small" data-x="csv" title="Figure data and tables">${icon('csv')} CSV</button>
-    <button class="btn small" data-x="json" title="Data, annotations and steps">${icon('json')} JSON</button>`;
-  const bar = document.querySelector(`.sec-tools[data-section="${sec}"]`);
-  if (bar && !bar.dataset.ready) { bar.innerHTML = html; bar.dataset.ready = 1; bind(bar, sec); }
-  const pane = $('exp-section');
-  pane.innerHTML = `<p class="note">Export the <b>${esc(name)}</b> section: every figure (with your zoom and pinned annotations) and every table.</p><div class="row wrap">${html}</div>
-    <div class="exp-list">${sectionFigures(sec).map(f => `<div class="exp-item"><span>${esc(f.spec.title)}</span>${['svg', 'png', 'pdf', 'csv', 'json'].map(k => `<button class="btn tiny" data-f="${f.id}" data-k="${k}">${k}</button>`).join('')}</div>`).join('') || '<p class="hint">No figures with data in this section yet.</p>'}</div>`;
-  bind(pane, sec);
-  pane.querySelectorAll('[data-f]').forEach(b => b.onclick = () => figures.get(b.dataset.f)?.export(b.dataset.k));
-}
-function bind(root, sec) {
-  root.querySelectorAll('[data-x]').forEach(b => b.onclick = () => exportSection(sec, b.dataset.x));
-}
+/** The step whose results the Export menu's first group covers. */
+export function setExportSection(sec) { section = sec; }
 export async function exportSection(sec, kind) {
   const base = `fixelmeg-${sec}`;
   if (kind === 'json') return download(base + '.json', JSON.stringify(sectionJson(sec), null, 1), 'application/json');

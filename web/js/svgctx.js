@@ -31,7 +31,7 @@ export function splitColor(c) {
 function parseFont(f) {
   // e.g. "600 11px Arimo, sans-serif" / "italic 10px system-ui"
   const m = String(f).match(/^\s*((?:italic|oblique|normal|bold|bolder|lighter|\d{3}|small-caps)\s+)*([\d.]+)px\s+(.+)$/i);
-  if (!m) return { size: 10, family: 'Arimo, Helvetica, Arial, sans-serif', weight: 'normal', style: 'normal' };
+  if (!m) return { size: 10, family: '"IBM Plex Sans", Helvetica, Arial, sans-serif', weight: 'normal', style: 'normal' };
   const pre = (f.slice(0, f.indexOf(m[2] + 'px')) || '').toLowerCase();
   const w = (pre.match(/\b(bold|bolder|lighter|\d{3})\b/) || [])[1] || 'normal';
   const st = /italic|oblique/.test(pre) ? 'italic' : 'normal';
@@ -54,7 +54,7 @@ export class SvgCtx {
     this.canvas = { width: w, height: h };
   }
   defaultState() {
-    return { m: [1, 0, 0, 1, 0, 0], fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, font: '10px Arimo', textAlign: 'start',
+    return { m: [1, 0, 0, 1, 0, 0], fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, font: '10px "IBM Plex Sans"', textAlign: 'start',
       textBaseline: 'alphabetic', globalAlpha: 1, lineCap: 'butt', lineJoin: 'miter', dash: [], groups: 0 };
   }
   // ------------------------------------------------------------ state props

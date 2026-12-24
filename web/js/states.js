@@ -89,7 +89,7 @@ bus.on('hmmState', (k) => { if (H.r) { if (stateSel.options.length !== H.r.k) st
 
 const fTc = new Figure($('f-hmm-tc'), {
   id: 'hmm-tc', section: 'hmm', title: 'State time courses', subtitle: 'posterior state probabilities · wheel to zoom, click a state', zoom: 'x',
-  empty: 'Fit a brain-state model from the controls panel.',
+  empty: 'Fit a brain-state model in the Inspector.',
   ready: () => !!H.r,
   render(ctx, w, h, f, pal) {
     const r = H.r, g = H.gamma, K = r.k, T = r.t;
@@ -233,7 +233,7 @@ const fPsd = new Figure($('f-hmm-psd'), {
   render(ctx, w, h, f, pal) {
     const r = H.r;
     return P.lines(ctx, w, h, pal, { xs: r.freqs, ys: r.psd_mean.map(p => p.map(v => 10 * Math.log10(Math.max(v, 1e-30)))), colors: [...Array(r.k).keys()].map(k => stateCol(k, pal)),
-      lws: [...Array(r.k).keys()].map(k => k === cur() ? 2.6 : 1.3), legend: [...Array(r.k).keys()].map(k => `state ${k + 1}`), view: f.view, xlabel: 'frequency (Hz)', ylabel: 'power (dB, standardised)' });
+      lws: [...Array(r.k).keys()].map(k => k === cur() ? 2.6 : 1.3), legend: [...Array(r.k).keys()].map(k => `state ${k + 1}`), view: f.view, xlabel: 'frequency (Hz)', ylabel: 'power (dB, standardized)' });
   },
   csv() { const r = H.r; return r && csvRows(['freq_hz', ...[...Array(r.k).keys()].map(k => `state${k + 1}`)], r.freqs.map((fq, i) => [fq, ...r.psd_mean.map(p => p[i])])); },
 });

@@ -6,11 +6,11 @@ import { cmaps } from './theme.js';
 
 /** The 2x2 brain layout: camera side (-x looks at the left hemisphere's lateral face) and visible hemisphere. */
 export const QUAD = [
-  { name: 'left · lateral', side: -1, hemi: 0 }, { name: 'right · lateral', side: 1, hemi: 1 },
-  { name: 'left · medial', side: 1, hemi: 0 }, { name: 'right · medial', side: -1, hemi: 1 },
+  { name: 'Left · lateral', side: -1, hemi: 0 }, { name: 'Right · lateral', side: 1, hemi: 1 },
+  { name: 'Left · medial', side: 1, hemi: 0 }, { name: 'Right · medial', side: -1, hemi: 1 },
 ];
 
-/** Visible meshes of a scene as one triangle mesh with vertex colours (for glTF / PLY / OBJ export). */
+/** Visible meshes of a scene as one triangle mesh with vertex colors (for glTF / PLY / OBJ export). */
 export function sceneMesh(scene) {
   const P = [], I = [], C = []; let off = 0;
   scene.scene.updateMatrixWorld();
@@ -113,7 +113,8 @@ export class Scene3D {
     const hy = b ? (b.max.y - b.min.y) / 2 : 90, hz = b ? (b.max.z - b.min.z) / 2 : 70;
     const cur = this._qpos ? this._qpos.distanceTo(this.controls.target) : 0;
     const zoom = this._qref && cur ? Math.min(6, Math.max(0.5, this._qref / cur)) : 1;
-    const d = 1.02 * Math.max(hz / th, hy / (th * aspect)) / zoom + (b ? (b.max.x - b.min.x) * 0.35 : 0);
+    // vertical room for the view name above each brain
+    const d = Math.max(1.16 * hz / th, 1.02 * hy / (th * aspect)) / zoom + (b ? (b.max.x - b.min.x) * 0.45 : 0);
     this.camera.position.set(t.x + q.side * d, t.y, t.z); this.camera.up.set(0, 0, 1); this.camera.lookAt(t);
     this.camera.aspect = aspect; this.camera.updateProjectionMatrix(); this.camera.updateMatrixWorld();
   }
@@ -162,8 +163,8 @@ export class Scene3D {
     const out = document.createElement('canvas'); out.width = W; out.height = H;
     const c2 = out.getContext('2d'); c2.drawImage(r.domElement, 0, 0);
     if (this.quad && labels) {
-      c2.font = `600 ${Math.round(H / 46)}px Arimo, Helvetica, Arial, sans-serif`; c2.fillStyle = labels; c2.textAlign = 'center'; c2.textBaseline = 'top';
-      QUAD.forEach((q, k) => c2.fillText(q.name.toUpperCase(), (k % 2 + 0.5) * W / 2, (k < 2 ? 0 : 0.5) * H + H / 70));
+      c2.font = `600 ${Math.round(H / 46)}px "IBM Plex Sans", Helvetica, Arial, sans-serif`; c2.fillStyle = labels; c2.textAlign = 'center'; c2.textBaseline = 'top';
+      QUAD.forEach((q, k) => c2.fillText(q.name, (k % 2 + 0.5) * W / 2, (k < 2 ? 0 : 0.5) * H + H / 70));
     }
     r.setPixelRatio(pr); r.setSize(size.x, size.y, false);
     this.resize(); this.draw();
@@ -370,11 +371,11 @@ export function glyphs(pts, normals, colors, radius = 4, thick = 1.2) {
 /** Camera-facing text label at a 3D point (crisp: drawn at 4x on a canvas texture). */
 export function label3d(text, pos, o = {}) {
   const fs = 44, pad = 14, c = document.createElement('canvas'), ctx = c.getContext('2d');
-  ctx.font = `700 ${fs}px Arimo, Helvetica, Arial, sans-serif`;
+  ctx.font = `600 ${fs}px "IBM Plex Sans", Helvetica, Arial, sans-serif`;
   const w = Math.ceil(ctx.measureText(text).width) + pad * 2, h = fs + pad * 1.4;
   c.width = w; c.height = h;
-  ctx.font = `700 ${fs}px Arimo, Helvetica, Arial, sans-serif`;
-  ctx.fillStyle = o.bg || 'rgba(14,20,44,0.82)'; ctx.beginPath(); ctx.roundRect(0, 0, w, h, 16); ctx.fill();
+  ctx.font = `600 ${fs}px "IBM Plex Sans", Helvetica, Arial, sans-serif`;
+  ctx.fillStyle = o.bg || 'rgba(15,15,16,0.82)'; ctx.beginPath(); ctx.roundRect(0, 0, w, h, 16); ctx.fill();
   ctx.fillStyle = o.color || '#ffffff'; ctx.textBaseline = 'middle'; ctx.fillText(text, pad, h / 2 + 2);
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));

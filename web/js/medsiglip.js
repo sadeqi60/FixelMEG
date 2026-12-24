@@ -167,7 +167,7 @@ function select(i) {
   document.querySelectorAll('#msl-table tr[data-msl]').forEach(tr => tr.classList.toggle('sel', +tr.dataset.msl === i));
 }
 
-/** Colour value of slice i under the current colour mode, in [0, 1]. */
+/** Color value of slice i under the current color mode, in [0, 1]. */
 function score(i) {
   const r = M.r, s = r.slices[i], mode = $('msl-color')?.value || 'auto';
   const zc = z => z == null || !isFinite(z) ? 0 : Math.max(0, Math.min(1, z / (2 * r.z)));
@@ -180,7 +180,7 @@ function score(i) {
 const fGrid = new Figure($('f-msl'), {
   id: 'medsiglip', section: 'mri', title: 'Medical-model slice screen', zoom: null,
   subtitle: 'T1 slices embedded by BiomedCLIP or MedSigLIP · bar = asymmetry / novelty z or query match · red = flagged · click a slice to open it in the viewer · research use only',
-  empty: 'Load a medical image model and embed slices (Medical image model, left panel).',
+  empty: 'Load a medical image model and embed slices in the Inspector.',
   ready: () => !!M.r && !!M.thumbs,
   render(ctx, w, h, f, pal) {
     const r = M.r, n = r.slices.length, T = 96;

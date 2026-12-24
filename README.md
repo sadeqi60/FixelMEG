@@ -1,4 +1,4 @@
-# fixelMEG
+# FixelMEG
 
 MEG source imaging and functional connectivity that runs entirely in the browser.
 Every computation is written in Rust and compiled to WebAssembly (multithreaded,
@@ -9,9 +9,14 @@ FieldTrip, Brainstorm or a plain matrix; EEGLAB `.set`), a T1-weighted MRI (`.ni
 `.mgz` or a DICOM series), or a whole BIDS folder (runs, `events.tsv`, bad channels from
 `channels.tsv`, the subject's T1w and its anatomical landmarks). No FreeSurfer, FSL or Python is needed.
 
+**Design:** FixelMEG is the MEG and EEG sibling of [FixelLead](https://github.com/sadeqi60/FixeLead), the DBS app: same mark,
+typefaces, colors, layout and report. It opens on the brain (an MNI template until a subject is loaded), the steps run down
+the left rail (Prepare, Analyze, Combine, Share), and the Inspector on the right holds the controls of the open step. Dark and
+light themes cover every step, including the 3D views. Deep brain stimulation lives in FixelLead only.
+
 **Viewing:** a brainchop-style MRI viewer (axial, coronal, sagittal and a 3D view of the head with
-textured slice planes, cortex and deep structures, cut away at the crosshair) with T1 colour maps,
-window/level, overlay opacity or outlines, and per-label colour and visibility. Channels, sensors,
+textured slice planes, cortex and deep structures, cut away at the crosshair) with T1 color maps,
+window/level, overlay opacity or outlines, and per-label color and visibility. Channels, sensors,
 channel types, regions, connectivity methods and frequency bands can all be multi-selected.
 
 **Outputs:** every figure is zoomable, linked to the others (time cursor, hovered channel,
@@ -29,7 +34,7 @@ statistics, a BOLD series with its events, and FreeSurfer subject files (surface
 3D view as glTF, PLY or OBJ. The Data page lists every input with its status; hovering any input explains what it is for.
 
 **Report:** every figure, table and section has an "in report" switch, and the Report page lists them all; brain views print
-as a 2×2 (left/right × lateral/medial) layout and region tables carry the atlas colours.
+as a 2×2 (left/right × lateral/medial) layout and region tables carry the atlas colors.
 
 Input limits: MATLAB v7.3 (HDF5) files must be re-saved with `-v7`; DICOM supports
 uncompressed, deflate, RLE and lossless JPEG (not lossy JPEG, JPEG 2000 or JPEG-LS); BIDS
@@ -43,7 +48,7 @@ recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 | Preprocess | MNE-identical zero-phase FIR band-pass and notch, SSP, FastICA with automatic EOG/ECG component detection, and **neural-network ICA component labels** without EOG/ECG channels: **ICLabel** for EEG (brain, muscle, eye, heart, line noise, channel noise, other) and **MEGnet** for MEG (brain/other, eye blink, heart, eye movement), the mne-icalabel networks run by a small ONNX interpreter in Rust, with their exact features (EEGLAB scalp map, PSD and autocorrelation; MEGnet's 120×120 topomap image and 60 s chunk voting); artifact components above a threshold are marked for removal |
 | Epochs and ERF | Epoching with baseline and peak-to-peak rejection, averaging, noise covariance (regularized), topomaps (biharmonic spline) |
 | MRI | NIfTI/MGZ reader, FreeSurfer-style conform to 256³ 1 mm, **brainchop MeshNet** (mindsnap 104-region DK, mindmap 18-class, fast 16-channel) on WebGPU (wgpu) or multithreaded CPU |
-| Medical image models | **BiomedCLIP** (Microsoft, MIT, no account; PubMedBERT + ViT-B/16, the default) on CPU threads (~0.5–0.8 s per slice) or Google's **MedSigLIP** (google/medsiglip-448, Health AI Developer Foundations terms; gated, loaded with the user's own Hugging Face token or local files) with a WebGPU image encoder (tiled f16 GEMM + online-softmax attention). T1 slices are scored for left–right asymmetry and novelty against neighbouring slices, labelled with zero-shot prompts and searchable by free text. Research use only |
+| Medical image models | **BiomedCLIP** (Microsoft, MIT, no account; PubMedBERT + ViT-B/16, the default) on CPU threads (~0.5–0.8 s per slice) or Google's **MedSigLIP** (google/medsiglip-448, Health AI Developer Foundations terms; gated, loaded with the user's own Hugging Face token or local files) with a WebGPU image encoder (tiled f16 GEMM + online-softmax attention). T1 slices are scored for left–right asymmetry and novelty against neighbouring slices, labeled with zero-shot prompts and searchable by free text. Research use only |
 | Anatomy | Head surface, white/pial surfaces per hemisphere (marching tetrahedra and Taubin smoothing; draft / standard / HD / full-resolution meshes), shrink-wrapped inner skull (ico-4), 19 subcortical and cerebellar display meshes, **mixed source space**: cortical sources with patch-averaged normals + a volume grid in thalamus, basal ganglia, hippocampus, amygdala, accumbens, ventral DC, brain stem and cerebellum |
 | Atlases | Subject: Desikan-Killiany 68, lobes 12, DK subdivided ~120/~228/~451, brainchop subcortical + cerebellum 19. MNI (sampled through a landmark affine + RBF warp to MNI152NLin2009cAsym): Schaefer 100/200/400 × 7/17 networks, Yeo 7/17, Harvard-Oxford cortical 96 and subcortical 15, thalamic nuclei (MIAL) 14, MASSP subcortical nuclei 56, cerebellar lobules (Diedrichsen) 34, Buckner cerebellar networks 7/17. Any cortical atlas can be combined with any deep atlas. |
 | Coregistration | Multi-start robust point-to-plane ICP of digitized head shape to the MRI scalp, manual nudges, or load `-trans.fif` |
@@ -105,13 +110,14 @@ worker when the server does not send them.
 - `crates/fxwasm` — wasm-bindgen API and rayon thread pool
 - `crates/fxreport` — Typst 0.15 compiled to wasm for the PDF report (fonts in `web/fonts`)
 - `crates/fxcli` — native CLI: validation commands, end-to-end run, static server
-- `web/` — the fixelMEG app (vanilla ES modules + three.js). UI motion lives in `web/js/motion.js` on a vendored Motion + anime.js bundle (`web/vendor/anim.js`, rebuilt by `tools/vendor/build-anim.sh`); it only animates transform/opacity and turns off under prefers-reduced-motion
+- `web/` — the FixelMEG app (vanilla ES modules + three.js). UI motion lives in `web/js/motion.js` on a vendored Motion + anime.js bundle (`web/vendor/anim.js`, rebuilt by `tools/vendor/build-anim.sh`); it only animates transform/opacity and turns off under prefers-reduced-motion. The identity is drawn in `web/js/brand.js`, the design tokens are at the top of `web/css/app.css`
+- `web/template` — the MNI152 brain shown before a subject is loaded, made by the app's own pipeline (`tools/template`)
 - `validation/` — scripts comparing against MNE-Python, MNE-Connectivity and brainchop
 - `assets/models` — brainchop MeshNet weights (MIT, from neuroneural/brainchop)
 
 ## Licenses
 
-fixelMEG code: BSD-3-Clause. brainchop models: MIT (neuroneural). MNE coil definitions: BSD-3-Clause.
+FixelMEG code: BSD-3-Clause. brainchop models: MIT (neuroneural). MNE coil definitions: BSD-3-Clause.
 Typst: Apache-2.0. KaTeX: MIT. Motion (motion.dev): MIT. anime.js: MIT. Fonts: see `web/fonts/LICENSES.md`.
 MNI atlases in `web/atlases` (built by `tools/atlases/build_atlases.py` from TemplateFlow and the
 Diedrichsen lab cerebellar atlas collection; licences and citations in `web/atlases/index.json`):

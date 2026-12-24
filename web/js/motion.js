@@ -73,7 +73,7 @@ export function placeRail(animateIt = true) {
 /** A step was completed: small pop and a drawn check badge (anime.js). */
 export function stepDone(btn) {
   if (!btn || btn.querySelector('.done-badge')) return;
-  btn.querySelector('i')?.insertAdjacentHTML('beforeend', '<svg class="done-badge" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M6.5 12.5l3.6 3.6 7.4-8"/></svg>');
+  btn.insertAdjacentHTML('beforeend', '<svg class="done-badge" viewBox="0 0 24 24" role="img" aria-label="done"><path d="M5 12.5l4.600 4.600 9.400-10.200"/></svg>');
   if (reduced()) return;
   const badge = btn.querySelector('.done-badge');
   move(badge, { transform: ['scale(0)', 'none'] }, { ...SPRING, bounce: 0.5 });
@@ -173,12 +173,3 @@ export function themeSwap(btn, apply) {
   vt.finished.finally(() => document.documentElement.classList.remove('vt-theme'));
 }
 
-// -------------------------------------------------------------------- logo
-export function drawLogo() {
-  const path = document.querySelector('.brand .logo path');
-  if (!path || reduced()) return;
-  try {
-    anime(createDrawable(path), { draw: ['0 0', '0 1'], duration: 1300, ease: 'inOutQuad', delay: 150 });
-    move(document.querySelector('.brand .logo circle'), { opacity: [0, 1], transform: ['rotate(-90deg) scale(.7)', 'none'] }, { duration: 0.9, delay: 0.05 });
-  } catch (e) { }
-}

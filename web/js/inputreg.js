@@ -1,4 +1,4 @@
-// Every input fixelMEG accepts, per category: whether it is required, optional or
+// Every input FixelMEG accepts, per category: whether it is required, optional or
 // an alternative, the formats, and which part of the pipeline uses it. The
 // registry drives the hover explanations on every file control and the
 // "Inputs" checklist on the Data page (with live status).
@@ -6,7 +6,7 @@ import { $, S, eng, toast, esc, kv, job, record } from './core.js';
 
 S.inputsLoaded = S.inputsLoaded || {};
 
-const STEP = { 1: 'Data', 2: 'Preprocess', 3: 'Evoked', 4: 'MRI', 5: 'Coreg', 6: 'Source', 7: 'Connectivity', 8: 'States', 9: 'Sleep', 10: 'Analyses', 11: 'fMRI', 12: 'Multimodal', 13: 'Report', D: 'DBS' };
+const STEP = { 1: 'Data', 2: 'Preprocess', 3: 'Evoked', 4: 'MRI', 5: 'Coregister', 6: 'Source', 7: 'Network', 8: 'States', 9: 'Sleep', 10: 'Statistics', 11: 'fMRI', 12: 'Multimodal', 13: 'Foundation models', 14: 'Report' };
 
 /** need: 'required' | 'optional' | 'alternative'. ids: file inputs (first = the one the Load button opens). */
 export const INPUTS = [
@@ -56,7 +56,7 @@ export const INPUTS = [
     steps: [5], status: () => S.landmarks ? Object.keys(S.landmarks).join(', ') : null },
   { key: 'fs', cat: 'Anatomy', name: 'FreeSurfer subject files', need: 'optional', needFor: 'your own FreeSurfer reconstruction', ids: ['in-fs', 'in-fs-dir'],
     formats: ['surf/?h.white, ?h.pial, ?h.inflated', '?h.curv, ?h.sulc, ?h.thickness, ?h.area', '*.mgh / *.mgz per-vertex overlays', 'label/?h.*.annot, *.label'],
-    purpose: 'Read in Rust with neuroformats-rs and shown in the FreeSurfer view of step 4 (2×2 lateral/medial) with curvature, thickness or atlas colours; the annotation colour table feeds a region table with mean morphometry. Not needed by the pipeline: brainchop replaces FreeSurfer.',
+    purpose: 'Read in Rust with neuroformats-rs and shown in the FreeSurfer view of step 4 (2×2 lateral/medial) with curvature, thickness or atlas colors; the annotation color table feeds a region table with mean morphometry. Not needed by the pipeline: brainchop replaces FreeSurfer.',
     steps: [4], status: () => S.fs?.items?.length ? `${S.fs.items.length} files` : null },
   { key: 'bold', cat: 'fMRI', name: 'BOLD series', need: 'required', needFor: 'steps 11 and 12', ids: ['in-bold'],
     formats: ['4D .nii / .nii.gz', 'optional _bold.json (RepetitionTime, SliceTiming)', 'optional _events.tsv'],
@@ -66,18 +66,10 @@ export const INPUTS = [
     formats: ['events.tsv (onset, duration, trial_type)'],
     purpose: 'Task timing for the GLM design matrix (one regressor per trial type convolved with the canonical HRF). Not needed for resting-state analysis.',
     steps: [11] },
-  { key: 'dbspost', cat: 'DBS', name: 'Post-op CT or MRI', need: 'required', needFor: 'the DBS page', ids: ['in-dbs-post'],
-    formats: ['.nii / .nii.gz / .mgz (CT in Hounsfield units)'],
-    purpose: 'The image showing the implanted electrodes. It is co-registered rigidly to the pre-op T1 (with skull); the metal artefact (CT) or susceptibility void (MRI) gives the electrode trajectories, and the CT marker artefact gives the rotation of directional leads.',
-    steps: ['D'], status: () => S.dbs?.post ? S.dbs.post : null },
-  { key: 'dbspre', cat: 'DBS', name: 'Pre-op T1', need: 'alternative', needFor: 'instead of the session T1', ids: ['in-dbs-pre', 'in-dbs-brain'],
-    formats: ['.nii / .nii.gz / .mgz', 'optional skull-stripped copy in the same space'],
-    purpose: 'The planning T1. Normalisation to MNI152 uses the skull-stripped brain (from the MRI page segmentation, or a file you give); co-registration of the post-op image uses the T1 with skull.',
-    steps: ['D'] },
-  { key: 'session', cat: 'Session', name: 'fixelMEG session', need: 'optional', needFor: 'to reopen an analysis', ids: ['in-session'],
-    formats: ['.json saved by fixelMEG'],
+  { key: 'session', cat: 'Session', name: 'FixelMEG session', need: 'optional', needFor: 'to reopen an analysis', ids: ['in-session'],
+    formats: ['.json saved by FixelMEG'],
     purpose: 'Re-runs the saved pipeline (steps, parameters, segmentation), restores the views, pinned annotations and report choices. The original data files are asked for again.',
-    steps: [13] },
+    steps: [1] },
 ];
 
 const tipFor = (it) => ({
@@ -119,12 +111,10 @@ export function renderChecklist() {
       if (it.need === 'required') { nReq++; if (st) nReqOk++; }
       const t = tipFor(it);
       return `<div class="inp-row${st ? ' ok' : ''}" data-tip="${t.tip}" data-tip-title="${t.title.replace(/"/g, '&quot;')}" data-tip-meta="${t.meta.replace(/"/g, '&quot;')}">
-        <span class="inp-dot" aria-label="${st ? 'loaded' : 'not loaded'}"></span>
         <div class="inp-main"><div class="inp-name">${esc(it.name)} <span class="badge ${it.need === 'required' ? 'req' : it.need === 'alternative' ? 'alt' : 'opt'}">${it.need}</span></div>
-          <div class="inp-sub">${st ? `<b>${esc(st)}</b>` : esc(it.needFor)}</div>
-          <div class="inp-fmt">${it.formats.slice(0, 4).map(f => `<span class="chip">${esc(f.split(' (')[0])}</span>`).join('')}${it.formats.length > 4 ? `<span class="chip dim">+${it.formats.length - 4}</span>` : ''}</div></div>
-        <div class="inp-steps">${it.steps.map(n => `<i title="${STEP[n]}">${n}</i>`).join('')}</div>
-        <button class="btn tiny ghost" data-open="${it.ids[0]}">${st ? 'Replace' : 'Load'}</button>
+          <div class="inp-sub">${st ? esc(st) : esc(it.needFor)}</div></div>
+        <div class="inp-steps">${it.steps.map(n => String(n).padStart(2, '0')).join(' ')}</div>
+        <button class="btn tiny" data-open="${it.ids[0]}">${st ? 'Replace' : 'Load'}</button>
       </div>`;
     }).join('');
     return `<div class="inp-cat"><div class="inp-cat-h">${esc(cat)}</div>${items}</div>`;
@@ -134,7 +124,7 @@ export function renderChecklist() {
     lastHtml = html; el.innerHTML = html;
     el.querySelectorAll('[data-open]').forEach(b => b.onclick = (e) => { e.stopPropagation(); $(b.dataset.open)?.click(); });
   }
-  const n = $('inputs-note'); if (n) n.textContent = `${nReqOk} of ${nReq} required inputs loaded · hover any input for what it is used for`;
+  const n = $('inputs-note'); if (n) n.textContent = `${nReqOk} of ${nReq} required inputs loaded`;
 }
 
 // ------------------------------------------------------------ new loaders
