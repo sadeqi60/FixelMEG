@@ -12,7 +12,6 @@ import { MultiSelect } from './multisel.js';
 
 let UI = {};
 export function init(ui) { UI = ui; }
-export function themeChanged() { }
 
 // ----------------------------------------------------------- helpers
 export async function atlasInfo(i) {
@@ -53,13 +52,13 @@ export function fig3d(el, spec) {
     // exports re-render the scene at the requested pixel size (no upscaling of the screen image)
     toSVG(pal, w, h, fig) {
       const c = scene.renderAt(w * 3, h * 3, pal.dim || '#555'), ctx = new SvgCtx(w, h);
-      if (pal.bg) { ctx.fillStyle = pal.mode === 'dark' ? '#0d1530' : '#ffffff'; ctx.fillRect(0, 0, w, h); }
+      if (pal.bg) { ctx.fillStyle = pal.paper; ctx.fillRect(0, 0, w, h); }
       ctx.drawImage(c, 0, 0, w, h); fig.drawAnnosCtx(ctx, null, pal); return ctx.toString();
     },
     toPNG(scale, pal, fig) {
       const [w, h] = fig.size(), c = document.createElement('canvas'); c.width = Math.round(w * scale); c.height = Math.round(h * scale);
       const ctx = c.getContext('2d');
-      if (!pal.transparent) { ctx.fillStyle = pal.paper3d || (pal.mode === 'dark' ? '#0d1530' : '#ffffff'); ctx.fillRect(0, 0, c.width, c.height); }
+      if (!pal.transparent) { ctx.fillStyle = pal.paper3d || (pal.paper); ctx.fillRect(0, 0, c.width, c.height); }
       ctx.drawImage(scene.renderAt(c.width, c.height, pal.dim || '#555'), 0, 0, c.width, c.height); ctx.setTransform(scale, 0, 0, scale, 0, 0); fig.drawAnnosCtx(ctx, null, pal); return c.toDataURL('image/png');
     },
   });
@@ -89,7 +88,7 @@ export function fig3d(el, spec) {
   }
   return f;
 }
-// 3D mesh export of any brain view (visible meshes, world coordinates in mm, vertex colours) through neuroformats-rs
+// 3D mesh export of any brain view (visible meshes, world coordinates in mm, vertex colors) through neuroformats-rs
 hooks.mesh = async (fig, fmt) => {
   if (!fig.scene) return;
   const m = sceneMesh(fig.scene);
@@ -105,7 +104,7 @@ function withVp(hit, fig) {
 }
 
 // ================================================================ MRI
-// Brainchop-style viewer: 3 slice views + 3D head, interactive colours / slices.
+// Brainchop-style viewer: 3 slice views + 3D head, interactive colors / slices.
 let viewer = null;
 /** Move the MRI viewer crosshair to a conformed voxel (i, j, k). */
 export function gotoVoxel(v) { if (viewer) viewer.pick(v); }
@@ -176,7 +175,7 @@ export async function setOverlay(v) {
   if ($('mv-ov').value !== v) $('mv-ov').value = v;
 }
 
-// label table: visibility + colour per label (like brainchop's label panel)
+// label table: visibility + color per label (like brainchop's label panel)
 function renderLabelTable() {
   const el = $('mv-labels'); if (!el || !viewer) return;
   const ov = viewer.ov;
@@ -185,7 +184,7 @@ function renderLabelTable() {
   const q = ($('mv-lab-q')?.value || '').toLowerCase();
   $('mv-lab-note').textContent = `${ov.title} · ${present.length} labels`;
   const hx = (c) => '#' + c.map(x => (x | 0).toString(16).padStart(2, '0')).join('');
-  el.innerHTML = `<table class="tbl compact"><thead><tr><th></th><th>colour</th><th>label</th><th class="num">#</th></tr></thead><tbody>${present.filter(l => !q || String(ov.names?.[l] || l).toLowerCase().includes(q)).map(l =>
+  el.innerHTML = `<table class="tbl compact"><thead><tr><th></th><th>color</th><th>label</th><th class="num">#</th></tr></thead><tbody>${present.filter(l => !q || String(ov.names?.[l] || l).toLowerCase().includes(q)).map(l =>
     `<tr data-l="${l}"><td><input type="checkbox" ${viewer.hidden.has(l) ? '' : 'checked'}></td><td><input type="color" value="${hx(viewer.colorOf(l))}"></td><td>${esc(ov.names?.[l] || 'label ' + l)}</td><td class="num">${l}</td></tr>`).join('')}</tbody></table>`;
   el.querySelectorAll('tr[data-l]').forEach(tr => {
     const l = +tr.dataset.l;
@@ -239,7 +238,7 @@ export async function onMriLoaded(r, label) {
 
 const fAnat = fig3d($('f-anat3d'), {
   id: 'anat3d', quad: true, section: 'mri', title: 'Cortex & atlas', subtitle: 'hover a region to link', height: 330,
-  empty: 'Segment the MRI and build the anatomy (controls panel).',
+  empty: 'Segment the MRI and build the anatomy in the Inspector.',
   ready: () => !!S.anatReady,
   hover(px, py, fig) {
     const a = S.atlasCache[S.curAtlas]; if (!a || !S.anatMeshes) return null;
@@ -390,7 +389,7 @@ async function showAtlas(i, fromUser = false) {
   // atlases with a subject label volume also drive the slice viewer overlay
   if (fromUser && a.has_volume_map && $('mv-ov').value !== 'none') await setOverlay(`atlas:${i}`);
 }
-/** Deep structures: translucent cortex, subcortical/cerebellar meshes coloured by the atlas, volume sources. */
+/** Deep structures: translucent cortex, subcortical/cerebellar meshes colored by the atlas, volume sources. */
 async function drawDeep(i) {
   if (!S.surf.deep) return;
   const a = await atlasInfo(i), THREE = await import('three');
@@ -423,7 +422,7 @@ async function drawDeep(i) {
   }
   if (!fDeep.scene.groups.deep) fDeep.scene.view('lat-l', 300);
   fDeep.scene.set('deep', grp);
-  fDeep.host.querySelector('.fig-title small').textContent = volMap ? `coloured by ${a.name}` : 'brainchop structures';
+  fDeep.host.querySelector('.fig-title small').textContent = volMap ? `colored by ${a.name}` : 'brainchop structures';
   fDeep.redraw();
 }
 function paintAnatHighlight() {
@@ -574,7 +573,7 @@ export async function showCoreg() {
     const seen = new Map();
     for (const s of sd.sensors) { const key = s.r.map(x => x.toFixed(1)).join(','); if (!seen.has(key) || s.kind === 'mag') seen.set(key, s); }
     const ss = [...seen.values()];
-    grp.add(glyphs(ss.map(s => s.r), ss.map(s => s.n), ss.map(s => s.kind === 'mag' ? [0.05, 0.2, 0.75] : [0.62, 0.66, 0.74]), 5.2, 1.6));
+    grp.add(glyphs(ss.map(s => s.r), ss.map(s => s.n), ss.map(s => s.kind === 'mag' ? [0.3, 0.37, 0.47] : [0.62, 0.64, 0.68]), 5.2, 1.6));
   }
   fCoreg.scene.set('all', grp);
   if (!fCoreg._viewed) { fCoreg.scene.view('lat-l', 560); fCoreg._viewed = true; }
@@ -586,7 +585,7 @@ $('co-view')?.addEventListener('change', () => fCoreg.scene.view($('co-view').va
 // ============================================================= SOURCE
 const fSrc = fig3d($('f-src3d'), {
   id: 'src3d', quad: true, section: 'source', title: 'Cortical source estimate', subtitle: '', height: 560,
-  empty: 'Compute a source estimate from the controls panel.',
+  empty: 'Compute a source estimate in the Inspector.',
   ready: () => !!S.stc,
   hover(px, py, fig) {
     const s = S.stc; if (!s || !S.srcMeshes) return null;
@@ -735,7 +734,7 @@ const cnMatrix = () => {
 };
 const fMat = new Figure($('f-matrix'), {
   id: 'conn-matrix', section: 'conn', title: 'Connectivity matrix', subtitle: '', zoom: 'xy',
-  empty: 'Compute connectivity from the controls panel.',
+  empty: 'Compute connectivity in the Inspector.',
   ready: () => !!S.conn,
   render(ctx, w, h, f, pal) {
     const c = S.conn, e = bus.get('edge');
@@ -798,7 +797,7 @@ async function drawConnectome() {
   const THREE = await import('three');
   const a = await atlasInfo(c.req.atlas);
   const grp = new THREE.Group();
-  ['lh', 'rh'].forEach(h => grp.add(meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { color: palette().mode === 'dark' ? 0x9fb4d8 : 0x7d8fb8, opacity: 0.10 })));
+  ['lh', 'rh'].forEach(h => grp.add(meshFrom(S.surf[h].pos, S.surf[h].nrm, S.surf[h].idx, { color: palette().mode === 'dark' ? 0xb8d4ff : 0x8fa3bf, opacity: 0.10 })));
   const net = connectome(a.centroids, cnMatrix(), c.n, c.colors, c.graph.strength, Math.max(30, Math.round(c.n * 1.2)), c.directed, roiOf(c.req.atlas));
   S.cnNodes = net.children.find(x => x.userData.nodes);
   grp.add(net);
@@ -957,7 +956,7 @@ function specConv(v) { const sc = $('sp-scale').value; return sc === 'db' ? 10 *
 const specYLabel = () => { const u = S.spec?.unit || ''; const sc = $('sp-scale').value; return sc === 'db' ? `power (dB, ${u})` : sc === 'log' ? `log10 power (${u})` : `power (${u})`; };
 const fRpsd = new Figure($('f-rpsd'), {
   id: 'region-psd', section: 'source', title: 'Region power spectra', subtitle: 'Welch · selected regions, or all regions with mean ± SD', zoom: 'xy', height: 420,
-  empty: 'Compute region spectra from the controls panel (Spectra).',
+  empty: 'Compute region spectra in the Inspector.',
   ready: () => !!S.spec,
   render(ctx, w, h, f, pal) {
     const r = S.spec, sel = msRegions.value.filter(i => r.counts[i]);
@@ -1024,7 +1023,7 @@ const fGgBand = ggFigure($('f-ggband'), {
 // source band-power map (cortex + volume sources) and source PSDs
 const fBandmap = fig3d($('f-bandmap'), {
   id: 'band-map', quad: true, section: 'source', title: 'Source band power', subtitle: 'click a point for its spectrum', height: 420,
-  empty: 'Compute a source band-power map from the controls panel (Spectra).',
+  empty: 'Compute a source band-power map in the Inspector.',
   ready: () => !!S.bandMap,
   hover(px, py, fig) {
     const b = S.bandMap; if (!b || !S.bandMeshes) return null;

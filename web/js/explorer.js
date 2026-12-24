@@ -1,7 +1,7 @@
-// Brain explorer: an interactive glass brain. Cortex parcels, deep structures,
-// MEG/EEG sensors and the functional network share one scene; click any of them
-// to see what the pipeline found for it (source activity, connectivity, PSD,
-// raw signal, bad-channel and foundation-model flags).
+// The brain view: cortex regions, deep structures, sensors and the functional network share one stage; click any of
+// them to see what the pipeline found for it (source activity, connectivity, PSD, raw signal, quality flags). It is
+// the first thing the app shows. Until a subject's own anatomy is built it draws the MNI152 template brain, which
+// says so in the readout and carries no measurements.
 import * as THREE from 'three';
 import { EffectComposer } from '../vendor/post/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/post/postprocessing/RenderPass.js';
@@ -10,20 +10,22 @@ import { OutputPass } from '../vendor/post/postprocessing/OutputPass.js';
 import { $, S, eng, esc, toast, job, record } from './core.js';
 import { bus } from './fig.js';
 import { fig3d, atlasInfo, ensureAtlas } from './anat.js';
-import { cmaps, palette } from './theme.js';
+import { cmaps, palette, mode } from './theme.js';
 import * as P from './plots.js';
 
 const BANDS = [['delta', 1, 4], ['theta', 4, 8], ['alpha', 8, 13], ['beta', 13, 30], ['gamma', 30, 45]];
-const TYPE_RGB = { mag: [0.25, 0.85, 1.0], grad: [0.62, 0.48, 1.0], eeg: [0.3, 1.0, 0.62] };
-// categorical colours for network modules (vivid, distinct on a dark background)
+const TYPE_RGB = { mag: [0.52, 0.58, 0.66], grad: [0.58, 0.54, 0.7], eeg: [0.36, 0.72, 0.58] };
+// categorical colors for network modules
 const MODULES = [[255, 99, 72], [64, 156, 255], [46, 213, 115], [255, 196, 0], [190, 90, 255], [0, 210, 211], [255, 107, 181], [160, 220, 60], [255, 150, 40], [120, 130, 255]];
+const LAYERS = [['cortex', 'Cortex'], ['deep', 'Deep'], ['sensors', 'Sensors'], ['net', 'Network'], ['head', 'Scalp']];
+const MODES = [['atlas', 'Atlas'], ['activity', 'Activity'], ['peak', 'Peak'], ['spectra', 'Spectra'], ['hubs', 'Hubs'], ['modules', 'Modules']];
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Explorer state. */
 const EX = {
   atlas: null, a: null, built: false, building: false,
   layers: { cortex: true, deep: true, sensors: true, net: true, head: false },
-  colorBy: 'atlas', sensorBy: 'type', band: 2, explode: 0, glass: 0.16, grid: 6, bloom: true, motion: !reduced,
+  colorBy: 'atlas', sensorBy: 'type', band: 2, explode: 0, glass: 0.16, src: null, bloom: true, motion: !reduced,
   sel: null, hov: null, playing: false,
   hemi: [], deep: [], sens: null, nodes: null, links: null, lattice: null, head: null,
   pal: null, palTex: null, sensors: [], sites: [], psd: {}, raw: null, rpsd: {}, psdBand: 2, deepPsd: {},
@@ -34,10 +36,10 @@ EX.pick = (px, py) => pickAt(px, py);
 // --------------------------------------------------------------- shaders
 const GLASS_VS = /* glsl */`
 attribute float aParcel; attribute float aBound;
-varying vec3 vN; varying vec3 vW; varying vec3 vL; varying float vB;
+varying vec3 vN; varying vec3 vW; varying float vB;
 flat varying float vP;
 void main() {
-  vP = aParcel; vB = aBound; vL = position;
+  vP = aParcel; vB = aBound;
   vec4 w = modelMatrix * vec4(position, 1.0);
   vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal);
   gl_Position = projectionMatrix * viewMatrix * w;
@@ -46,8 +48,8 @@ const GLASS_FS = /* glsl */`
 layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 uniform sampler2D uPal; uniform vec3 uBase; uniform vec3 uRim;
-uniform float uTime, uSel, uHov, uAlpha, uGrid, uScan, uFocus, uBack;
-varying vec3 vN; varying vec3 vW; varying vec3 vL; varying float vB;
+uniform float uTime, uSel, uHov, uAlpha, uFocus, uBack, uLight;
+varying vec3 vN; varying vec3 vW; varying float vB;
 flat varying float vP;
 void main() {
   vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N;
@@ -59,16 +61,22 @@ void main() {
   vec3 H = normalize(V + normalize(vec3(-0.35, 0.45, 0.85)));
   float dif = 0.38 + 0.62 * max(dot(N, normalize(V + vec3(0.0, 0.0, 0.5))), 0.0);
   float spec = pow(max(dot(N, H), 0.0), 60.0);
-  vec3 q = vL / uGrid; vec3 gw = abs(fract(q - 0.5) - 0.5) / max(fwidth(q), vec3(1e-4));
-  float grid = uGrid > 0.0 ? 1.0 - min(min(gw.y, gw.z), 1.0) : 0.0;
-  float scan = uScan > -900.0 ? exp(-pow((vL.y - uScan) / 3.0, 2.0)) : 0.0;
   bool isSel = vP >= 0.0 && abs(vP - uSel) < 0.5;
   bool isHov = vP >= 0.0 && abs(vP - uHov) < 0.5;
-  vec3 col = base * dif * (0.3 + 0.8 * emph) + uRim * fres * 0.45 + base * grid * (0.35 + 0.6 * emph) + base * vB * 0.45 + vec3(spec) * 0.3 + uRim * scan * 0.45;
-  float a = uAlpha * (0.5 + 1.3 * emph) + fres * 0.3 + grid * 0.14 + vB * 0.16 + scan * 0.14 + spec * 0.2;
-  if (isHov) { col += base * 0.55 + 0.08; a += 0.22; }
-  if (isSel) { float p = 0.78 + 0.22 * sin(uTime * 3.6); col = min(base, vec3(0.75)) * (0.5 + 0.4 * p) * dif + uRim * fres * 0.5 + vec3(spec) * 0.3 + 0.04; a = 0.94; }
-  else if (uFocus > 0.5) { col *= 0.42; a *= 0.55; }
+  vec3 col, sel = min(base, vec3(0.75)) * (0.62 + 0.24 * sin(uTime * 3.6)) * dif;
+  float a;
+  if (uLight > 0.5) {
+    // on a light page glass darkens towards its silhouette instead of glowing
+    col = mix(base * (0.62 + 0.38 * dif), uRim, fres * 0.55) - base * vB * 0.16 + vec3(spec) * 0.2;
+    a = uAlpha * (0.7 + 2.2 * emph) + fres * 0.42 + vB * 0.12 + spec * 0.15;
+  } else {
+    col = base * dif * (0.3 + 0.8 * emph) + uRim * fres * 0.5 + base * vB * 0.3 + vec3(spec) * 0.34;
+    col = min(col, vec3(0.6));   // stay under the bloom threshold: only links, nodes and the selection glow
+    a = uAlpha * (0.5 + 1.3 * emph) + fres * 0.32 + vB * 0.12 + spec * 0.24;
+  }
+  if (isHov) { col += uLight > 0.5 ? -base * 0.12 : base * 0.5 + 0.06; a += 0.22; }
+  if (isSel) { col = sel + uRim * fres * 0.35 + vec3(spec) * 0.3; a = 0.94; }
+  else if (uFocus > 0.5) { col = uLight > 0.5 ? mix(col, vec3(0.86), 0.5) : col * 0.42; a *= 0.55; }
   if (uBack > 0.5) a *= 0.45;
   gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
   #include <colorspace_fragment>
@@ -83,13 +91,13 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }`;
 const LINK_FS = /* glsl */`
-uniform float uTime, uFlow;
+uniform float uTime, uFlow, uLight;
 varying float vT; varying float vWt; varying vec3 vC; varying float vOn;
 void main() {
   float pulse = uFlow > 0.5 ? smoothstep(0.82, 1.0, fract(vT * 3.0 - uTime * 0.45)) : 0.0;
-  vec3 col = vC * (0.3 + 0.5 * vWt) + vC * pulse * 1.3;
-  float a = ((0.16 + 0.42 * vWt) + pulse * 0.45) * vOn;
-  gl_FragColor = vec4(col * vOn, clamp(a, 0.0, 1.0));
+  vec3 col = uLight > 0.5 ? vC * (0.8 + 0.2 * vWt) : vC * (0.3 + 0.5 * vWt) + vC * pulse * 1.3;
+  float a = ((0.16 + 0.42 * vWt) + pulse * 0.45) * vOn * (1.0 + 0.6 * uLight);
+  gl_FragColor = vec4(uLight > 0.5 ? col : col * vOn, clamp(a, 0.0, 1.0));
   #include <colorspace_fragment>
 }`;
 const TILE_VS = /* glsl */`
@@ -104,25 +112,28 @@ void main() {
 const TILE_FS = /* glsl */`
 layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
-uniform float uTime, uSel, uHov;
+uniform float uTime, uSel, uHov, uLight;
 varying vec3 vN; varying vec3 vW; varying vec3 vC; flat varying float vI;
 void main() {
   vec3 N = normalize(vN); vec3 V = normalize(cameraPosition - vW);
   float fres = pow(1.0 - abs(dot(N, V)), 2.0);
   vec3 col = vC * (0.35 + 0.4 * abs(dot(N, V))) + vC * fres * 0.9;
-  float a = 0.5 + fres * 0.4;
+  float a = 0.34 + fres * 0.4;
+  if (uLight > 0.5) { col = vC * (0.5 + 0.3 * abs(dot(N, V))); a = 0.62; }
   if (abs(vI - uHov) < 0.5) { col = col * 1.5 + 0.15; a = 1.0; }
   if (abs(vI - uSel) < 0.5) { col = col * (1.6 + 0.5 * sin(uTime * 4.0)) + 0.2; a = 1.0; }
   gl_FragColor = vec4(col, a);
   #include <colorspace_fragment>
 }`;
 
+const light = () => mode() === 'light';
+const rimColor = () => light() ? new THREE.Color(0.16, 0.24, 0.36) : new THREE.Color(0.66, 0.74, 0.86);
 function glassMaterial(palTex, back) {
   return new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3, vertexShader: GLASS_VS, fragmentShader: GLASS_FS,
     uniforms: {
-      uPal: { value: palTex }, uBase: { value: new THREE.Color(0.55, 0.65, 0.9).convertSRGBToLinear() }, uRim: { value: new THREE.Color(0.45, 0.72, 1.0) },
-      uTime: { value: 0 }, uSel: { value: -9 }, uHov: { value: -9 }, uAlpha: { value: EX.glass }, uGrid: { value: EX.grid }, uScan: { value: -999 }, uFocus: { value: 0 }, uBack: { value: back ? 1 : 0 },
+      uPal: { value: palTex }, uBase: { value: new THREE.Color(0.72, 0.83, 1.0).convertSRGBToLinear() }, uRim: { value: rimColor() }, uLight: { value: light() ? 1 : 0 },
+      uTime: { value: 0 }, uSel: { value: -9 }, uHov: { value: -9 }, uAlpha: { value: EX.glass }, uFocus: { value: 0 }, uBack: { value: back ? 1 : 0 },
     },
     transparent: true, depthWrite: false, side: back ? THREE.BackSide : THREE.FrontSide, extensions: {},
   });
@@ -132,17 +143,17 @@ const lin = (c) => new THREE.Color(c[0] / 255, c[1] / 255, c[2] / 255).convertSR
 // ---------------------------------------------------------------- figure
 let scene = null, composer = null, bloomPass = null, OV = {};
 const fEx = fig3d($('f-explorer'), {
-  id: 'explorer', section: 'explore', title: 'Brain explorer', subtitle: 'click a region, structure, network node or sensor', height: 760,
-  empty: 'Build the anatomy (step 4) to explore the brain. Coregistration adds the sensors, a source estimate adds activity, connectivity adds the network.',
-  ready: () => !!S.surf?.lh && !!S.anatReady,
+  id: 'explorer', section: 'explore', title: 'Brain', subtitle: '', height: 760,
+  empty: '',
+  ready: () => !!EX.src,
   hover(px, py) {
     const h = pickAt(px, py);
-    setHover(h);
+    setHover(h); cursor(h);
     if (!h) return null;
     return { html: tipHtml(h), text: entityName(h), anchor: { space: '3d', p: h.point } };
   },
   click(px, py, hit, fig, e) { select(pickAt(px, py), true); },
-  leave() { setHover(null); },
+  leave() { setHover(null); cursor(null); },
 });
 scene = fEx.scene;
 scene.controls.autoRotateSpeed = 0.6;
@@ -157,32 +168,47 @@ function setupComposer() {
   bloomPass = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.55, 0.45, 0.62);
   composer.addPass(bloomPass); composer.addPass(new OutputPass());
   const base = scene.draw.bind(scene);
-  scene.draw = () => { if (EX.bloom && !scene.quad && scene.el.clientWidth) composer.render(); else base(); };
+  scene.draw = () => { if (EX.bloom && !light() && !scene.quad && scene.el.clientWidth) composer.render(); else base(); };
   const rs = scene.resize.bind(scene);
-  scene.resize = () => { rs(); const w = scene.el.clientWidth || 400, h = scene.el.clientHeight || 300; composer.setPixelRatio(r.getPixelRatio()); composer.setSize(w, h); };
+  scene.resize = () => { rs(); const w = scene.el.clientWidth || 400, h = scene.el.clientHeight || 300; composer.setPixelRatio(r.getPixelRatio()); composer.setSize(w, h); centerStage(w, h); };
+  // exports show the brain in the middle of the picture, on the page's own background
+  const at = scene.renderAt.bind(scene);
+  scene.renderAt = (...a) => { const bg = scene.scene.background; scene.scene.background = null; scene.camera.clearViewOffset(); try { return at(...a); } finally { scene.scene.background = bg; scene.resize(); scene.dirty = true; } };
+  scene.scene.background = new THREE.Color(palette().paper);
   scene.resize();
-  scene.scene.background = backdrop();
 }
-function backdrop() {
-  const c = document.createElement('canvas'); c.width = 16; c.height = 512;
-  const g = c.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, 512);
-  gr.addColorStop(0, '#0b1640'); gr.addColorStop(0.55, '#050a20'); gr.addColorStop(1, '#02040c');
-  g.fillStyle = gr; g.fillRect(0, 0, 16, 512);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+/** Keep the brain in the middle of the part of the stage that the inspector leaves free. */
+function centerStage(w = scene.el.clientWidth, h = scene.el.clientHeight) {
+  const off = document.body.classList.contains('drawer-pinned') && innerWidth > 760 ? ($('drawer').offsetWidth + 16) / 2 : 0;
+  if (w && h) scene.camera.setViewOffset(w, h, off, 0, w, h);
+  scene.dirty = true;
+}
+new MutationObserver(() => centerStage()).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+/** Repaint the stage for the current theme. */
+export function themeChanged() {
+  scene.scene.background = new THREE.Color(palette().paper);
+  if (!EX.built) { scene.dirty = true; return; }
+  EX.root.traverse(o => {
+    const m = o.material; if (!m) return;
+    if (m.uniforms?.uLight) m.uniforms.uLight.value = light() ? 1 : 0;
+    if (m.uniforms?.uRim) m.uniforms.uRim.value = rimColor();
+  });
+  themeLines(); recolor(); renderInfo();
+}
+function themeLines() {
+  const b = light() ? THREE.NormalBlending : THREE.AdditiveBlending;
+  if (EX.links) { EX.links.material.blending = b; EX.links.material.needsUpdate = true; }
+  if (EX.lattice) { EX.lattice.material.blending = b; EX.lattice.material.color.set(light() ? 0x8a8a90 : 0x8a8a90); EX.lattice.material.needsUpdate = true; }
 }
 
-// animation: shader time, scan line, camera flights, activity playback
+// animation: shader time, camera flights, activity playback
 let flight = null, t0 = performance.now(), lastPlay = 0;
 function tick(now) {
   requestAnimationFrame(tick);
   if (!EX.built || !fEx.body.offsetParent) return;
   const t = (now - t0) / 1000;
   let live = false;
-  if (EX.motion) {
-    setU('uTime', t); live = true;
-    const scan = EX.bounds ? EX.bounds.min.y + ((t * 22) % ((EX.bounds.max.y - EX.bounds.min.y) * 2.2)) : -999;
-    setU('uScan', scan);
-  } else if (EX.sel) { setU('uTime', t); live = true; }
+  if ((EX.motion && EX.links?.visible) || (EX.sel && !reduced)) { setU('uTime', t); live = true; }
   if (flight) {
     const u = Math.min(1, (now - flight.t0) / flight.ms), e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
     scene.camera.position.lerpVectors(flight.p0, flight.p1, e); scene.controls.target.lerpVectors(flight.c0, flight.c1, e);
@@ -199,7 +225,7 @@ function tick(now) {
 requestAnimationFrame(tick);
 function setU(name, v) {
   for (const h of EX.hemi) for (const m of [h.front, h.back]) m.material.uniforms[name] && (m.material.uniforms[name].value = v);
-  for (const d of EX.deep) d.material.uniforms[name] && (d.material.uniforms[name].value = name === 'uScan' ? -999 : v);
+  for (const d of EX.deep) d.material.uniforms[name] && (d.material.uniforms[name].value = v);
   if (name === 'uTime') { if (EX.links) EX.links.material.uniforms.uTime.value = v; sensMeshes().forEach(m => m.material.uniforms.uTime.value = v); }
 }
 
@@ -210,21 +236,41 @@ function defaultAtlas() {
   const src = +($('src-atlas')?.value); if (S.stc && Number.isFinite(src)) return src;
   return S.curAtlas ?? 0;
 }
+/** The MNI152 template brain, made by running this app's own MRI pipeline on the template T1 (tools/template). */
+let tplP = null;
+function loadTemplate() {
+  return tplP ??= (async () => {
+    const url = (f) => new URL('../template/' + f, import.meta.url);
+    const [j, buf] = await Promise.all([fetch(url('brain.json')).then(r => r.json()), fetch(url('brain.bin')).then(r => r.arrayBuffer())]);
+    const mesh = (m) => {
+      const q = new Uint16Array(buf, m.pos, m.nv * 3), pos = new Float32Array(m.nv * 3);
+      for (let k = 0; k < pos.length; k++) pos[k] = m.lo[k % 3] + q[k] * m.step[k % 3];
+      const ix = m.nv > 65535 ? new Uint32Array(buf, m.idx, m.nt * 3) : new Uint16Array(buf, m.idx, m.nt * 3);
+      return { pos, idx: new Uint32Array(ix) };
+    };
+    const vp = ['lh', 'rh'].map(h => Uint32Array.from(new Uint8Array(buf, j[h].parcel, j[h].nv), p => p === 255 ? 1e9 : p));
+    return { template: true, lh: mesh(j.lh), rh: mesh(j.rh), deep: j.deep.map(d => ({ ...mesh(d), label: d.label, name: d.name, color: d.color })), atlas: { ...j.atlas, vp } };
+  })();
+}
+/** What the stage draws: the subject's anatomy once it is built, else the template. */
+async function source() { return S.surf?.lh && S.anatReady ? S.surf : loadTemplate(); }
+
 export async function build(force = false) {
-  if (!S.surf?.lh || !S.anatReady || EX.building) return;
+  if (EX.building) return;
   if (EX.built && !force) return;
   EX.building = true;
   try {
-    if (EX.atlas == null || !S.atlases[EX.atlas]) EX.atlas = defaultAtlas();
+    const surf = EX.src = await source();
+    if (surf.template) { EX.atlas = null; EX.a = surf.atlas; }
+    else { if (EX.atlas == null || !S.atlases[EX.atlas]) EX.atlas = defaultAtlas(); EX.a = await atlasInfo(EX.atlas); }
     syncAtlasSelect();
-    EX.a = await atlasInfo(EX.atlas);
     const grp = new THREE.Group();
     EX.np = EX.a.labels.length;
     EX.pal = new Float32Array(Math.max(1, EX.np) * 4);
     EX.palTex = new THREE.DataTexture(EX.pal, Math.max(1, EX.np), 1, THREE.RGBAFormat, THREE.FloatType);
     EX.palTex.needsUpdate = true;
     EX.hemi = ['lh', 'rh'].map((h, k) => {
-      const s = S.surf[h], g = new THREE.BufferGeometry();
+      const s = surf[h], g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(s.pos, 3));
       g.setIndex(new THREE.BufferAttribute(s.idx, 1)); // index before normals
       if (s.nrm) g.setAttribute('normal', new THREE.BufferAttribute(s.nrm, 3)); else g.computeVertexNormals();
@@ -246,8 +292,8 @@ export async function build(force = false) {
     });
     EX.bounds = EX.hemi[0].front.geometry.boundingBox.clone().union(EX.hemi[1].front.geometry.boundingBox);
     EX.center = EX.bounds.getCenter(new THREE.Vector3());
-    // deep structures (brainchop): glass solids, one colour each
-    EX.deep = (S.surf.deep || []).map((d, i) => {
+    // deep structures (brainchop): glass solids, one color each
+    EX.deep = (surf.deep || []).map((d, i) => {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(d.pos, 3));
       g.setIndex(new THREE.BufferAttribute(d.idx, 1));
@@ -256,7 +302,7 @@ export async function build(force = false) {
       g.setAttribute('aParcel', new THREE.BufferAttribute(new Float32Array(n), 1));
       g.setAttribute('aBound', new THREE.BufferAttribute(new Float32Array(n), 1));
       const c = lin(d.color), tex = new THREE.DataTexture(new Float32Array([c.r * 1.2, c.g * 1.2, c.b * 1.2, 0.55]), 1, 1, THREE.RGBAFormat, THREE.FloatType); tex.needsUpdate = true;
-      const m = new THREE.Mesh(g, glassMaterial(tex, false)); m.material.uniforms.uGrid.value = 0; m.material.uniforms.uAlpha.value = 0.3; m.material.depthWrite = true; m.renderOrder = 0;
+      const m = new THREE.Mesh(g, glassMaterial(tex, false)); m.material.uniforms.uAlpha.value = 0.5; m.material.depthWrite = true; m.renderOrder = 0;
       g.computeBoundingBox(); const cen = g.boundingBox.getCenter(new THREE.Vector3());
       let vol = 0; const p = d.pos, ix = d.idx;
       for (let t = 0; t < ix.length; t += 3) { const a = ix[t] * 3, b = ix[t + 1] * 3, cc = ix[t + 2] * 3; vol += (p[a] * (p[b + 1] * p[cc + 2] - p[b + 2] * p[cc + 1]) - p[a + 1] * (p[b] * p[cc + 2] - p[b + 2] * p[cc]) + p[a + 2] * (p[b] * p[cc + 1] - p[b + 1] * p[cc])) / 6; }
@@ -264,12 +310,12 @@ export async function build(force = false) {
       grp.add(m); return m;
     });
     // translucent scalp
-    const head = S.surf['head-hd'] || S.surf.head;
+    const head = surf['head-hd'] || surf.head;
     if (head) {
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(head.pos, 3)); g.setIndex(new THREE.BufferAttribute(head.idx, 1));
       if (head.nrm) g.setAttribute('normal', new THREE.BufferAttribute(head.nrm, 3)); else g.computeVertexNormals();
       const n = head.pos.length / 3; g.setAttribute('aParcel', new THREE.BufferAttribute(new Float32Array(n).fill(-1), 1)); g.setAttribute('aBound', new THREE.BufferAttribute(new Float32Array(n), 1));
-      EX.head = new THREE.Mesh(g, glassMaterial(EX.palTex, false)); EX.head.material.uniforms.uAlpha.value = 0.02; EX.head.material.uniforms.uGrid.value = 9;
+      EX.head = new THREE.Mesh(g, glassMaterial(EX.palTex, false)); EX.head.material.uniforms.uAlpha.value = 0.02;
       EX.head.material.uniforms.uBase.value = new THREE.Color(0.9, 0.75, 0.65).convertSRGBToLinear(); EX.head.renderOrder = 6;
       grp.add(EX.head);
     } else EX.head = null;
@@ -278,12 +324,13 @@ export async function build(force = false) {
     await buildSensors();
     buildNetwork();
     EX.built = true;
+    themeLines();
     if (EX.sel?.kind === 'roi' && EX.sel.atlas !== EX.atlas) EX.sel = null;
     recolor(); applyLayers(); applyExplode();
     if (!EX.viewed) { homeView(); EX.viewed = true; }
     refreshOverlay();
     renderInfo();
-  } catch (e) { console.error(e); toast('Brain explorer: ' + (e.message || e), true); }
+  } catch (e) { console.error(e); toast('Brain view: ' + (e.message || e), true); }
   finally { EX.building = false; fEx.redraw(); }
 }
 
@@ -291,7 +338,7 @@ export async function build(force = false) {
 async function buildSensors() {
   for (const k of ['sens', 'lattice']) if (EX[k]) { EX.root?.remove(EX[k]); EX[k] = null; }
   EX.sensors = []; EX.sites = [];
-  if (!S.trans || !S.info) return;
+  if (!S.trans || !S.info || EX.src.template) return;
   let lay;
   try { lay = JSON.parse(await eng.call('sensor_layout')); } catch (e) { console.warn('sensor layout', e); return; }
   EX.sensors = lay.sensors;
@@ -311,7 +358,7 @@ async function buildSensors() {
     const geo = eeg ? new THREE.SphereGeometry(3.4, 16, 12) : new THREE.CylinderGeometry(7.2, 7.2, 2.2, 6, 1);
     if (!eeg) geo.rotateX(Math.PI / 2);
     const mat = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: TILE_VS, fragmentShader: TILE_FS, transparent: true, depthWrite: true,
-      uniforms: { uTime: { value: 0 }, uSel: { value: -9 }, uHov: { value: -9 } } });
+      uniforms: { uTime: { value: 0 }, uSel: { value: -9 }, uHov: { value: -9 }, uLight: { value: light() ? 1 : 0 } } });
     const im = new THREE.InstancedMesh(geo, mat, ids.length);
     im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(ids.length * 3), 3);
     im.renderOrder = 5; im.userData = { sensors: true, ids, local: new Map(ids.map((s, k) => [s, k])) };
@@ -327,7 +374,7 @@ async function buildSensors() {
   for (let k = 0; k < pos.length; k += 2) { const a = Math.min(pos[k], pos[k + 1]), b = Math.max(pos[k], pos[k + 1]), key = a * 100000 + b; if (!seen.has(key)) { seen.add(key); pairs.push(a, b); } }
   EX.latticePairs = pairs;
   const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pairs.length * 3), 3));
-  EX.lattice = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: new THREE.Color(0.35, 0.7, 1.0), transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending }));
+  EX.lattice = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x8a8a90, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending }));
   EX.lattice.renderOrder = 4;
   EX.sens = grp;
   EX.root.add(grp, EX.lattice);
@@ -381,8 +428,8 @@ function buildNetwork() {
     g.setAttribute('aW', new THREE.Float32BufferAttribute(W, 1)); g.setAttribute('aC', new THREE.Float32BufferAttribute(C, 3));
     g.setAttribute('aIJ', new THREE.Float32BufferAttribute(IJ, 2)); g.setIndex(I);
     EX.links = new THREE.Mesh(g, new THREE.ShaderMaterial({ vertexShader: LINK_VS, fragmentShader: LINK_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0 }, uSel: { value: EX.sel?.kind === 'roi' ? EX.sel.p : -1 }, uFlow: { value: EX.motion ? 1 : 0 } } }));
-    EX.links.renderOrder = 7; EX.root.add(EX.links);
+      uniforms: { uTime: { value: 0 }, uSel: { value: EX.sel?.kind === 'roi' ? EX.sel.p : -1 }, uFlow: { value: EX.motion ? 1 : 0 }, uLight: { value: light() ? 1 : 0 } } }));
+    EX.links.renderOrder = 7; EX.root.add(EX.links); themeLines();
   }
   // nodes
   const sg = new THREE.IcosahedronGeometry(1, 2);
@@ -403,7 +450,7 @@ function nodePositions() {
   return a.centroids.map((p, i) => p.every(Number.isFinite) ? [p[0] + (a.hemi[i] ? off : -off), p[1], p[2]] : [c.x, c.y, c.z]);
 }
 
-// -------------------------------------------------------------- colours
+// -------------------------------------------------------------- colors
 // ---------------------------------------------------------------- spectra
 /** Region-spectra request: the Source step's spectrum settings, for the explorer's atlas. */
 function specRequest(atlas, extra = {}) {
@@ -436,7 +483,7 @@ async function ensureSensorPsd() {
     EX.psd[kind] = { freqs: r.freqs, ys, names };
   }
 }
-/** Select and fly to the strongest region (or sensor) for the current spectral colouring. */
+/** Select and fly to the strongest region (or sensor) for the current spectral coloring. */
 function jumpToPeak() {
   const pv = EX.pv, band = EX.psdBand === 'peak' ? 2 : EX.psdBand;
   if (EX.colorBy === 'spectra' && regionSpec()) {
@@ -462,7 +509,7 @@ async function setPsdBand(b) {
   recolor(); renderInfo();
 }
 
-/** Parcel colour + emphasis for the current colour mode, written to the palette texture. */
+/** Parcel color + emphasis for the current color mode, written to the palette texture. */
 function parcelValues() {
   const n = EX.np, out = { vals: null, kind: EX.colorBy, max: 1, signed: false, unit: '' };
   if (EX.colorBy === 'activity' && S.stc) {
@@ -504,8 +551,9 @@ function recolor() {
       c = pv.signed ? cmaps.ufdiv(0.5 + 0.5 * Math.sign(x) * (0.25 + 0.75 * ax)) : cmaps.ufheat(0.3 + 0.68 * ax);
       e = 0.08 + 0.92 * ax * ax;
     } else {
-      // atlas colours, slightly saturated so they read through the glass
-      const m = (c[0] + c[1] + c[2]) / 3; c = c.map(x => Math.max(0, Math.min(255, m + (x - m) * 1.35)));
+      // the cortex reads as one pale shell with a tint per region, so the deep structures and links stay visible inside it
+      const m = (c[0] + c[1] + c[2]) / 3, sh = [184, 212, 255], mix = EX.sites.length || EX.links ? 0.5 : 0.42;
+      c = c.map((x, d) => Math.max(0, Math.min(255, m + (x - m) * 1.35)) * (1 - mix) + sh[d] * mix); e = 0.3;
     }
     const cl = lin(c), boost = pv.vals && pv.kind !== 'modules' ? 1 + (pv.lo != null ? 0.7 : 1.4) * e : 1.15;
     EX.pal[l * 4] = cl.r * boost; EX.pal[l * 4 + 1] = cl.g * boost; EX.pal[l * 4 + 2] = cl.b * boost; EX.pal[l * 4 + 3] = e;
@@ -558,7 +606,7 @@ function paintSensors() {
   sensMeshes().forEach(m => m.instanceColor.needsUpdate = true);
   scene.dirty = true;
 }
-/** Sensor colouring: follows the spectral band when regions are coloured by spectra. */
+/** Sensor coloring: follows the spectral band when regions are colored by spectra. */
 const sensorMode = () => EX.colorBy === 'spectra' ? (EX.psdBand === 'peak' ? 'peak' : 'band') : EX.sensorBy;
 const isBad = (name) => !!(S.info?.bads || []).includes(name);
 
@@ -570,9 +618,7 @@ function applyLayers() {
   if (EX.sens) EX.sens.visible = L.sensors; if (EX.lattice) EX.lattice.visible = L.sensors;
   if (EX.links) EX.links.visible = L.net; if (EX.nodes) EX.nodes.visible = L.net;
   if (EX.head) EX.head.visible = L.head;
-  setU('uAlpha', EX.glass); EX.deep.forEach(d => d.material.uniforms.uAlpha.value = 0.3); if (EX.head) EX.head.material.uniforms.uAlpha.value = 0.02;
-  EX.hemi.forEach(h => { h.front.material.uniforms.uGrid.value = EX.grid; h.back.material.uniforms.uGrid.value = EX.grid; });
-  
+  setU('uAlpha', EX.glass); EX.deep.forEach(d => d.material.uniforms.uAlpha.value = 0.5); if (EX.head) EX.head.material.uniforms.uAlpha.value = 0.02;
   scene.dirty = true;
 }
 function applyExplode() {
@@ -622,7 +668,7 @@ function entityName(h) {
   if (h.kind === 'roi') return EX.a.labels[h.p];
   if (h.kind === 'deep') return EX.deep[h.i].userData.name;
   if (h.kind === 'sensor') return EX.sites[h.i].ch.map(c => c.name).join(' · ');
-  return h.k ? 'right cortex (no parcel)' : 'left cortex (no parcel)';
+  return h.k ? 'Right cortex, outside the atlas' : 'Left cortex, outside the atlas';
 }
 function tipHtml(h) {
   const name = esc(entityName(h));
@@ -632,7 +678,7 @@ function tipHtml(h) {
     return `<span class="sw" style="background:rgb(${c})"></span><b>${name}</b><br>${esc(EX.a.name)} · ${EX.a.hemi[h.p] ? 'right' : 'left'}${extra}`;
   }
   if (h.kind === 'sensor') { const s = EX.sites[h.i]; return `<b>${name}</b><br>${s.ch.map(c => c.kind).join(' / ')}${s.ch.some(c => isBad(c.name)) ? ' · <span class="bad">bad</span>' : ''}`; }
-  if (h.kind === 'deep') return `<b>${name}</b><br>brainchop structure`;
+  if (h.kind === 'deep') return `<b>${name}</b><br>${EX.src.template ? 'Template structure' : 'Segmented structure'}`;
   return name;
 }
 function hiParcel() { return EX.sel?.kind === 'roi' ? EX.sel.p : -9; }
@@ -650,10 +696,11 @@ function select(h, fly = false) {
   EX.deep.forEach((d, i) => { d.material.uniforms.uSel.value = EX.sel?.kind === 'deep' && EX.sel.i === i ? 0 : -9; });
   sensU('uSel', EX.sel?.kind === 'sensor' ? EX.sel.i : null);
   if (S.conn?.req.atlas === EX.atlas) { buildNetwork(); applyLayers(); }
-  if (EX.sel?.kind === 'roi') bus.set('roi', { atlas: EX.atlas, p: EX.sel.p }, 'explorer');
+  if (EX.sel?.kind === 'roi' && !EX.src.template) bus.set('roi', { atlas: EX.atlas, p: EX.sel.p }, 'explorer');
   if (EX.sel?.kind === 'sensor') bus.set('channel', EX.sites[EX.sel.i].ch[0].name, 'explorer');
   if (fly && EX.sel) flyTo(entityPos(EX.sel));
   EX.raw = null;
+  if (EX.sel) document.dispatchEvent(new CustomEvent('fx-pane', { detail: 'inspect' }));
   fEx.tip?.classList.remove('show');
   renderInfo();
   scene.dirty = true;
@@ -667,8 +714,14 @@ function entityPos(s) {
 }
 /** Oblique view framing the brain, and the sensors when they are shown. */
 function homeView() {
-  const c = EX.center || new THREE.Vector3(0, -15, 10), d = EX.sites.length && EX.layers.sensors ? 560 : 440;
-  scene.camera.position.set(c.x - d * 0.66, c.y + d * 0.55, c.z + d * 0.42); scene.controls.target.copy(c); scene.controls.update(); scene.dirty = true;
+  const c = EX.center || new THREE.Vector3(0, -15, 10), d = EX.sites.length && EX.layers.sensors ? 520 : 400;
+  scene.camera.position.set(c.x - d * 0.62, c.y + d * 0.62, c.z + d * 0.38); scene.controls.target.copy(c); scene.controls.update(); scene.dirty = true;
+}
+/** Turn to one of the standard views. */
+function view(dir) {
+  const c = (EX.center || new THREE.Vector3()).clone(), d = scene.camera.position.distanceTo(scene.controls.target);
+  const v = { ant: [0, 1, 0], post: [0, -1, 0], left: [-1, 0, 0], right: [1, 0, 0], sup: [0, -0.001, 1] }[dir];
+  flight = { t0: performance.now(), ms: reduced ? 1 : 700, p0: scene.camera.position.clone(), c0: scene.controls.target.clone(), c1: c, p1: c.clone().add(new THREE.Vector3(...v).multiplyScalar(d)) };
 }
 function flyTo(p) {
   const cam = scene.camera, ctr = scene.controls.target, dir = cam.position.clone().sub(ctr).normalize();
@@ -683,46 +736,69 @@ function flyTo(p) {
 function buildOverlay() {
   const body = fEx.body;
   const stop = (el) => ['pointerdown', 'pointerup', 'pointermove', 'click', 'dblclick', 'wheel'].forEach(ev => el.addEventListener(ev, e => e.stopPropagation()));
-  const bar = document.createElement('div'); bar.className = 'ex-bar';
-  bar.innerHTML = `
-    <div class="ex-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="ex-find" list="ex-names" placeholder="find a region or sensor"><datalist id="ex-names"></datalist></div>
-    <div class="ex-chips" id="ex-layers">${[['cortex', 'Cortex'], ['deep', 'Deep'], ['sensors', 'Sensors'], ['net', 'Network'], ['head', 'Scalp']].map(([k, l]) => `<button data-l="${k}" class="${EX.layers[k] ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="ex-chips seg" id="ex-color">${[['atlas', 'Atlas'], ['activity', 'Activity'], ['peak', 'Peak'], ['spectra', 'Spectra'], ['hubs', 'Hubs'], ['modules', 'Modules']].map(([k, l]) => `<button data-c="${k}" class="${EX.colorBy === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="ex-chips ex-bandbar" id="ex-bands">${BANDS.map(([n, lo, hi], b) => `<button data-b="${b}" class="${b === EX.psdBand ? 'on' : ''}" title="${n} ${lo}–${hi} Hz">${'δθαβγ'[b]} ${n}</button>`).join('')}<button data-b="peak" title="Individual alpha peak frequency (7–14 Hz)">α peak Hz</button></div>
-    <div class="ex-chips"><button id="ex-jump" title="Select the region (or sensor) with the highest value in the current colouring">⤒ Jump to peak</button><button id="ex-play" title="Play the source time course on the glass brain">▶ Play</button><button id="ex-spin" title="Rotate slowly">⟳ Orbit</button><button id="ex-reset" title="Reset the view">⌂</button></div>`;
-  const info = document.createElement('aside'); info.className = 'ex-info'; info.id = 'ex-info';
-  const legend = document.createElement('div'); legend.className = 'ex-legend'; legend.id = 'ex-legend';
-  const stamp = document.createElement('div'); stamp.className = 'ex-stamp'; stamp.id = 'ex-stamp';
-  [bar, info, legend, stamp].forEach(el => { stop(el); body.appendChild(el); });
-  OV = { bar, info, legend, stamp, bands: bar.querySelector('#ex-bands') };
+  const chip = (attr, label, on = false, title = '') => `<button type="button" class="chip${on ? ' on' : ''}" ${attr}${title ? ` title="${title}"` : ''}>${label}</button>`;
+  const dock = document.createElement('div'); dock.className = 'ex-dock';
+  dock.innerHTML = `<button type="button" class="btn ex-trigger" aria-expanded="false">View and tools</button><div class="ex-panel">
+    ${[['ant', 'Ant'], ['post', 'Post'], ['left', 'Left'], ['right', 'Right'], ['sup', 'Sup']].map(([k, l]) => chip(`data-v="${k}"`, l)).join('')}${chip('id="ex-reset"', 'Reset')}${chip('id="ex-spin"', 'Rotate')}<span class="ex-sep"></span>
+    ${LAYERS.map(([k, l]) => chip(`data-l="${k}"`, l, EX.layers[k])).join('')}<span class="ex-sep"></span>
+    ${chip('id="ex-jump"', 'Go to peak', false, 'Select the region or sensor with the highest value')}${chip('id="ex-play"', 'Play', false, 'Play the source time course')}${chip('id="ex-note"', 'Annotate', false, 'Click a point to pin a note')}
+    <input id="ex-find" type="search" list="ex-names" placeholder="Find a region or sensor" aria-label="Find a region or sensor"><datalist id="ex-names"></datalist></div>`;
+  const foot = document.createElement('div'); foot.className = 'ex-foot';
+  foot.innerHTML = `<div class="ex-left"><div class="ex-legend" id="ex-legend"></div><div class="ex-stats" id="ex-stats"></div></div>
+    <div class="ex-center"><div class="ex-modes ex-bandbar" id="ex-bands">${BANDS.map(([n, lo, hi], b) => chip(`data-b="${b}"`, n[0].toUpperCase() + n.slice(1), b === EX.psdBand, `${lo}–${hi} Hz`)).join('')}${chip('data-b="peak"', 'Alpha peak', false, 'Alpha peak frequency, 7–14 Hz')}</div>
+    <div class="ex-modes" id="ex-color" role="group" aria-label="Color regions by">${MODES.map(([k, l]) => chip(`data-c="${k}"`, l, EX.colorBy === k)).join('')}</div></div>`;
+  [dock, foot].forEach(el => { body.appendChild(el); [...el.querySelectorAll('.ex-trigger, .ex-panel, .ex-modes, .ex-legend, .ex-stats')].forEach(stop); });
+  OV = { bar: dock, foot, info: $('ex-info'), legend: foot.querySelector('#ex-legend'), stats: foot.querySelector('#ex-stats'), bands: foot.querySelector('#ex-bands') };
+  const trig = dock.querySelector('.ex-trigger');
+  trig.onclick = () => trig.setAttribute('aria-expanded', dock.classList.toggle('open'));
+  dock.querySelectorAll('[data-v]').forEach(b => b.onclick = () => view(b.dataset.v));
+  dock.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { EX.layers[b.dataset.l] = !EX.layers[b.dataset.l]; b.classList.toggle('on', EX.layers[b.dataset.l]); applyLayers(); drawLegend(); });
   OV.bands.querySelectorAll('[data-b]').forEach(b => b.onclick = () => setPsdBand(b.dataset.b === 'peak' ? 'peak' : +b.dataset.b));
-  bar.querySelector('#ex-jump').onclick = () => jumpToPeak();
-  bar.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { EX.layers[b.dataset.l] = !EX.layers[b.dataset.l]; b.classList.toggle('on', EX.layers[b.dataset.l]); syncCtl(); applyLayers(); });
-  bar.querySelectorAll('[data-c]').forEach(b => b.onclick = () => setColorBy(b.dataset.c));
+  foot.querySelectorAll('[data-c]').forEach(b => b.onclick = () => setColorBy(b.dataset.c));
+  $('ex-jump').onclick = () => jumpToPeak();
   $('ex-play').onclick = () => togglePlay();
+  $('ex-note').onclick = () => { fEx.host.querySelector('[data-a=pin]').click(); $('ex-note').classList.toggle('on', fEx.annotate); };
   $('ex-spin').onclick = () => { scene.controls.autoRotate = !scene.controls.autoRotate; $('ex-spin').classList.toggle('on', scene.controls.autoRotate); };
   $('ex-reset').onclick = () => { flight = null; homeView(); };
   $('ex-find').addEventListener('change', () => findEntity($('ex-find').value));
   $('ex-find').addEventListener('keydown', (e) => { if (e.key === 'Enter') findEntity($('ex-find').value); });
-  info.addEventListener('click', (e) => {
+  OV.info.addEventListener('click', (e) => {
     const go = e.target.closest('[data-go]'); if (go) { const [k, v] = go.dataset.go.split(':'); select(k === 'roi' ? { kind: 'roi', atlas: EX.atlas, p: +v } : k === 'sensor' ? { kind: 'sensor', i: +v } : { kind: 'deep', i: +v }, true); return; }
     const act = e.target.closest('[data-act]'); if (act) infoAction(act.dataset.act, act);
   });
 }
+/** The readout: what is drawn, the point under the pointer and the time during playback. */
+function cursor(h) { EX.cur = h?.point ? [...h.point] : null; drawStats(); }
+function drawStats() {
+  if (!OV.stats || !EX.src) return;
+  const it = (k, v) => `<span><i>${k}</i> ${v}</span>`, parts = [EX.src.template ? it('Template', 'MNI152') : it('Subject', 'T1')];
+  if (EX.sites.length) parts.push(it('Sensors', EX.sensors.length));
+  if (EX.links) parts.push(it('Links', EX.linkTop.length));
+  if (S.stc && EX.colorBy === 'activity') parts.push(it('Time', `${(S.stc.time(curT()) * 1000).toFixed(0)} ms`));
+  if (EX.cur) parts.push(it('mm', EX.cur.map(x => x.toFixed(1)).join(' ')));
+  OV.stats.innerHTML = parts.join('');
+}
 function refreshOverlay() {
+  if (!EX.src) return;
   const names = [];
   if (EX.a) EX.a.labels.forEach(l => names.push(l));
   EX.deep.forEach(d => names.push(d.userData.name));
   EX.sites.forEach(s => s.ch.forEach(c => names.push(c.name)));
   $('ex-names').innerHTML = names.map(n => `<option value="${esc(n)}">`).join('');
-  OV.bar.querySelectorAll('[data-c]').forEach(b => {
+  OV.foot.querySelectorAll('[data-c]').forEach(b => {
     const k = b.dataset.c, ok = k === 'atlas' || (k === 'spectra' && !!S.trans && !!S.info) || ((k === 'activity' || k === 'peak') && !!S.stc) || ((k === 'hubs' || k === 'modules') && S.conn?.req.atlas === EX.atlas);
     b.disabled = !ok; b.title = ok ? '' : (k === 'activity' || k === 'peak') ? 'Compute a source estimate (step 6)' : 'Compute connectivity with this atlas (step 7)';
   });
-  $('ex-play').disabled = !S.stc;
+  // until there is something to choose, the mode bar would be one lit button and five dead ones
+  $('ex-color').hidden = ![...OV.foot.querySelectorAll('[data-c]')].slice(1).some(b => !b.disabled);
+  $('ex-files').hidden = !!S.info && !!S.surf?.lh && !!S.anatReady;
+  const f = S.fileName || S.inputsLoaded?.rec; if (S.info && f) $('exf-meg').textContent = f;
+  if (S.inputsLoaded?.t1) $('exf-mri').textContent = S.inputsLoaded.t1;
+  $('ex-atlas').closest('.form').previousElementSibling.hidden = $('ex-atlas').closest('.form').hidden = !!EX.src.template;
+  $('ex-play').disabled = !S.stc; $('ex-jump').disabled = !S.stc && !S.conn && !S.psd && !regionSpec();
   OV.bar.querySelector('[data-l=sensors]').disabled = !EX.sens; OV.bar.querySelector('[data-l=net]').disabled = !EX.links && !EX.nodes;
   OV.bar.querySelector('[data-l=head]').disabled = !EX.head; OV.bar.querySelector('[data-l=deep]').disabled = !EX.deep.length;
-  fEx.host.querySelector('.fig-title small').textContent = `${EX.a?.name || ''}${EX.sites.length ? ` · ${EX.sensors.length} sensors` : ''}${EX.linkTop?.length ? ` · ${EX.linkTop.length} links` : ''}`;
+  drawStats();
 }
 function findEntity(q) {
   q = String(q || '').trim().toLowerCase(); if (!q) return;
@@ -737,9 +813,9 @@ function findEntity(q) {
 }
 function setColorBy(k) {
   EX.colorBy = k;
-  OV.bar.querySelectorAll('[data-c]').forEach(b => b.classList.toggle('on', b.dataset.c === k));
+  OV.foot.querySelectorAll('[data-c]').forEach(b => b.classList.toggle('on', b.dataset.c === k));
   if ($('ex-colorby')) $('ex-colorby').value = k;
-  OV.bar.classList.toggle('spectra', k === 'spectra');
+  OV.foot.classList.toggle('spectra', k === 'spectra');
   const prep = k === 'spectra' ? Promise.all([ensureRegionSpec(), ensureSensorPsd()]) : ensureParcels();
   prep.catch(e => toast(String(e.message || e), true)).then(() => { recolor(); renderInfo(); });
 }
@@ -755,13 +831,13 @@ async function ensureParcels() {
 }
 function togglePlay(on = !EX.playing) {
   if (on && !S.stc) return;
-  EX.playing = on; $('ex-play').classList.toggle('on', on); $('ex-play').textContent = on ? '❚❚ Pause' : '▶ Play';
+  EX.playing = on; $('ex-play').classList.toggle('on', on); $('ex-play').textContent = on ? 'Pause' : 'Play';
   if (on && EX.colorBy !== 'activity') setColorBy('activity');
 }
 function drawLegend() {
   const pv = EX.pv, el = OV.legend; if (!el) return;
   let html = '';
-  if (!pv?.vals) html = `<b>${esc(EX.a?.name || '')}</b> parcels`;
+  if (!pv?.vals) html = '';
   else if (pv.lo != null) {
     const stops = [...Array(9).keys()].map(i => i / 8), cm = pv.kind === 'peakfreq' ? (u) => cmaps.viridis(u) : (u) => cmaps.magma(0.25 + 0.75 * u), f = (v) => pv.pct ? `${(100 * v).toFixed(0)}%` : v.toFixed(1);
     html = `<b>Regions: ${esc(pv.unit)}</b><div class="ex-ramp" style="background:linear-gradient(90deg,${stops.map(u => `rgb(${cm(u).map(x => x | 0)})`).join(',')})"></div><div class="ex-ticks"><span>${f(pv.lo)}</span><span>${f(pv.hi)}</span></div>`;
@@ -772,33 +848,32 @@ function drawLegend() {
     html = `<b>${pv.kind === 'hubs' ? 'Node strength' : pv.kind === 'peak' ? `Peak ${esc(pv.unit)}` : esc(pv.unit)}</b><div class="ex-ramp" style="background:linear-gradient(90deg,${stops.map(u => `rgb(${cm(u).map(x => x | 0)})`).join(',')})"></div><div class="ex-ticks"><span>${pv.signed ? P.fmt(-pv.max) : 0}</span><span>${P.fmt(pv.max)}</span></div>`;
   }
   if (EX.sens && EX.layers.sensors) {
-    const sm = sensorMode(), sb = sm === 'peak' ? 'sensors: alpha peak frequency (7 → 14 Hz, viridis)' : sm === 'band' ? `sensors: relative ${BANDS[EX.colorBy === 'spectra' ? EX.psdBand : EX.band][0]} power (low → high)` : sm === 'flags' ? 'sensors: <i style="color:#ff4050">bad</i> · <i style="color:#ffb81a">model-flagged</i> · ok' : `sensors: ${[['mag', 'MEG', '#40d9ff'], ['eeg', 'EEG', '#4dff9e']].filter(([k]) => EX.sites.some(s => s.ch.some(c => c.kind === k || (k === 'mag' && c.kind === 'grad')))).map(([, l, c]) => `<i style="color:${c}">${l}</i>`).join(' · ')} · <i style="color:#ff4050">bad</i>`;
+    const sm = sensorMode(), sb = sm === 'peak' ? 'Sensors: alpha peak frequency (7 → 14 Hz, viridis)' : sm === 'band' ? `Sensors: relative ${BANDS[EX.colorBy === 'spectra' ? EX.psdBand : EX.band][0]} power (low → high)` : sm === 'flags' ? 'Sensors: <i style="color:#f2696d">bad</i> · <i style="color:#f5a524">model-flagged</i> · ok' : `Sensors: ${[['mag', 'MEG', '#8594a8'], ['eeg', 'EEG', '#5cb894']].filter(([k]) => EX.sites.some(s => s.ch.some(c => c.kind === k || (k === 'mag' && c.kind === 'grad')))).map(([, l, c]) => `<i style="color:${c}">${l}</i>`).join(' · ')} · <i style="color:#f2696d">bad</i>`;
     html += `<div class="ex-sub">${sb}</div>`;
   }
   el.innerHTML = html;
-  OV.stamp.textContent = S.stc && (EX.colorBy === 'activity') ? `${(S.stc.time(curT()) * 1000).toFixed(0)} ms` : '';
+  drawStats();
 }
 
 /** The side panel: everything the app knows about the selected item. */
 function renderInfo() {
   const el = OV.info; if (!el) return;
   const s = EX.sel;
-  el.classList.toggle('on', !!s);
   if (!s) { el.innerHTML = ''; return; }
   if (s.kind === 'roi') el.innerHTML = roiInfo(s.p);
   else if (s.kind === 'deep') el.innerHTML = deepInfo(s.i);
   else if (s.kind === 'sensor') { el.innerHTML = sensorInfo(s.i); fetchRaw(s.i); }
   drawSparks();
 }
-/** Band-power bars; click one to colour the brain by that band. */
+/** Band-power bars; click one to color the brain by that band. */
 function bandBars(rel) {
   const cur = EX.colorBy === 'spectra' ? EX.psdBand : -1, m = Math.max(...rel) || 1;
-  return `<div class="ex-bands">${BANDS.map(([n, lo, hi], b) => `<div data-act="band" data-b="${b}" class="${b === cur ? 'on' : ''}" title="Colour the brain by relative ${n} power (${lo}–${hi} Hz)"><i style="height:${(100 * rel[b] / m).toFixed(0)}%"></i><span>${n}</span><em>${(100 * rel[b]).toFixed(0)}%</em></div>`).join('')}</div>`;
+  return `<div class="ex-bands">${BANDS.map(([n, lo, hi], b) => `<div data-act="band" data-b="${b}" class="${b === cur ? 'on' : ''}" title="Color the brain by relative ${n} power (${lo}–${hi} Hz)"><i style="height:${(100 * rel[b] / m).toFixed(0)}%"></i><span>${n}</span><em>${(100 * rel[b]).toFixed(0)}%</em></div>`).join('')}</div>`;
 }
 const row = (k, v) => `<div class="ex-kv"><span>${k}</span><b>${v}</b></div>`;
 const mm = (p) => p.map(x => x.toFixed(1)).join(', ');
 function head(title, sub, color, kind) {
-  return `<div class="ex-head"><span class="ex-dot" style="background:${color}"></span><div><div class="ex-kind">${kind}</div><h3>${esc(title)}</h3><p>${sub}</p></div><button class="ex-x" data-act="close" title="Close">×</button></div>`;
+  return `<div class="ex-head"><span class="ex-dot" style="background:${color}"></span><div><div class="ex-kind">${kind}</div><h3>${esc(title)}</h3><p>${sub}</p></div><button class="btn tiny ex-x" type="button" data-act="close">Clear</button></div>`;
 }
 function nearestSites(p, k = 4) {
   return EX.sites.map((s, i) => [i, Math.hypot(s.r[0] - p[0], s.r[1] - p[1], s.r[2] - p[2])]).sort((a, b) => a[1] - b[1]).slice(0, k);
@@ -834,23 +909,23 @@ function roiInfo(p) {
       <h5>Strongest links</h5><ul class="ex-links">${top.map(([j, v]) => `<li data-go="roi:${j}"><span class="sw" style="background:rgb(${a.colors[j]})"></span><span class="nm">${esc(a.labels[j])}</span><i style="width:${(54 * v / vmax).toFixed(0)}px"></i><em>${P.fmt(v)}</em></li>`).join('')}</ul></section>`;
   } else if (cn) h += `<section class="ex-empty">The network was computed with ${esc(S.atlases[cn.req.atlas]?.name || 'another atlas')}. Switch the explorer to it to see links.</section>`;
   else h += `<section class="ex-empty">Compute connectivity (step 7) to see this region's links.</section>`;
-  if (EX.sites.length) h += `<section><h4>Nearest sensors</h4><ul class="ex-links">${nearestSites(c).map(([i, d]) => `<li data-go="sensor:${i}"><span class="sw" style="background:${EX.sites[i].ch.some(x => isBad(x.name)) ? '#ff4050' : '#40d9ff'}"></span><span class="nm">${esc(EX.sites[i].ch.map(x => x.name).join(' · '))}</span><em>${d.toFixed(0)} mm</em></li>`).join('')}</ul></section>`;
+  if (EX.sites.length) h += `<section><h4>Nearest sensors</h4><ul class="ex-links">${nearestSites(c).map(([i, d]) => `<li data-go="sensor:${i}"><span class="sw" style="background:${EX.sites[i].ch.some(x => isBad(x.name)) ? '#f2696d' : '#8594a8'}"></span><span class="nm">${esc(EX.sites[i].ch.map(x => x.name).join(' · '))}</span><em>${d.toFixed(0)} mm</em></li>`).join('')}</ul></section>`;
   return h;
 }
 function deepInfo(i) {
   const d = EX.deep[i].userData;
   let h = head(d.name, `brainchop segmentation · label ${d.label}`, `rgb(${d.color})`, 'Deep structure');
-  h += `<section><h4>Anatomy</h4>${row('centre (MRI, mm)', mm([d.center.x, d.center.y, d.center.z]))}${row('volume', `${(d.volume / 1000).toFixed(2)} cm³`)}</section>`;
+  h += `<section><h4>Anatomy</h4>${row('center (MRI, mm)', mm([d.center.x, d.center.y, d.center.z]))}${row('volume', `${(d.volume / 1000).toFixed(2)} cm³`)}</section>`;
   // atlas parcels whose centroid falls nearest to this structure
   const a = EX.a, near = a.centroids.map((c, p) => [p, Math.hypot(c[0] - d.center.x, c[1] - d.center.y, c[2] - d.center.z)]).sort((x, y) => x[1] - y[1]).slice(0, 4);
   h += `<section><h4>Nearest ${esc(a.name)} regions</h4><ul class="ex-links">${near.map(([p, dd]) => `<li data-go="roi:${p}"><span class="sw" style="background:rgb(${a.colors[p]})"></span><span class="nm">${esc(a.labels[p])}</span><em>${dd.toFixed(0)} mm</em></li>`).join('')}</ul></section>`;
   const dp = EX.deepPsd[i];
   if (dp) {
     const rel = dpRel(dp);
-    h += `<section><h4>Spectrum <small>volume source ${dp.src} · ${dp.dist.toFixed(0)} mm from the centre</small></h4><canvas class="ex-spark tall" data-spark="dpsd" data-i="${i}"></canvas>${bandBars(rel)}</section>`;
+    h += `<section><h4>Spectrum <small>volume source ${dp.src} · ${dp.dist.toFixed(0)} mm from the center</small></h4><canvas class="ex-spark tall" data-spark="dpsd" data-i="${i}"></canvas>${bandBars(rel)}</section>`;
   } else if (S.volSrc && S.trans) h += `<section><h4>Spectrum</h4><div class="ex-btns"><button data-act="dpsd" data-i="${i}">Compute the PSD inside this structure</button></div></section>`;
   else h += `<section class="ex-empty">Build the anatomy with deep sources (step 4) to get a spectrum inside this structure.</section>`;
-  if (EX.sites.length) h += `<section><h4>Nearest sensors</h4><ul class="ex-links">${nearestSites([d.center.x, d.center.y, d.center.z], 3).map(([j, dd]) => `<li data-go="sensor:${j}"><span class="sw" style="background:#40d9ff"></span><span class="nm">${esc(EX.sites[j].ch.map(x => x.name).join(' · '))}</span><em>${dd.toFixed(0)} mm</em></li>`).join('')}</ul></section>`;
+  if (EX.sites.length) h += `<section><h4>Nearest sensors</h4><ul class="ex-links">${nearestSites([d.center.x, d.center.y, d.center.z], 3).map(([j, dd]) => `<li data-go="sensor:${j}"><span class="sw" style="background:var(--muted)"></span><span class="nm">${esc(EX.sites[j].ch.map(x => x.name).join(' · '))}</span><em>${dd.toFixed(0)} mm</em></li>`).join('')}</ul></section>`;
   return h;
 }
 function dpRel(dp) {
@@ -860,11 +935,11 @@ function dpRel(dp) {
 function sensorInfo(i) {
   const s = EX.sites[i], names = s.ch.map(c => c.name), bad = s.ch.filter(c => isBad(c.name));
   const kinds = [...new Set(s.ch.map(c => c.kind))].join(' + ');
-  let h = head(names.join(' · '), `${kinds} · ${s.ch.length > 1 ? `${s.ch.length} channels at this location` : 'single channel'}`, bad.length ? '#ff4050' : `rgb(${(TYPE_RGB[s.ch[0].kind] || [0.8, 0.8, 0.8]).map(x => x * 255 | 0)})`, 'Sensor');
+  let h = head(names.join(' · '), `${kinds} · ${s.ch.length > 1 ? `${s.ch.length} channels at this location` : 'single channel'}`, bad.length ? '#f2696d' : `rgb(${(TYPE_RGB[s.ch[0].kind] || [0.8, 0.8, 0.8]).map(x => x * 255 | 0)})`, 'Sensor');
   // nearest cortex point and its region
   let best = null;
   EX.hemi.forEach((hm, k) => {
-    const pos = S.surf[k ? 'rh' : 'lh'].pos;
+    const pos = EX.src[k ? 'rh' : 'lh'].pos;
     for (let v = 0; v < pos.length / 3; v += 3) { const d = (pos[v * 3] - s.r[0]) ** 2 + (pos[v * 3 + 1] - s.r[1]) ** 2 + (pos[v * 3 + 2] - s.r[2]) ** 2; if (!best || d < best.d) best = { d, k, v }; }
   });
   const p = best ? EX.hemi[best.k].vp[best.v] : -1;
@@ -875,7 +950,7 @@ function sensorInfo(i) {
     ${fl.length ? fl.map(([c, f]) => row(`${esc(c.name)} · BrainOmni`, `${f.flag ? '<span class="ex-tag warn">flagged</span> ' : ''}z ${(f.z ?? 0).toFixed(1)} · r ${(f.score ?? NaN).toFixed(2)}`)).join('') : `<p class="ex-note">${S.fm?.rec ? 'Not scored by the foundation model.' : 'Run BrainOmni reconstruction (step 13) for model-based bad-channel flags.'}</p>`}
     <div class="ex-btns">${s.ch.map(c => `<button data-act="bad" data-ch="${esc(c.name)}">${isBad(c.name) ? 'Unmark' : 'Mark'} ${esc(c.name)} bad</button>`).join('')}</div></section>`;
   // signal
-  h += `<section><h4>Signal <small id="ex-raw-note">loading…</small></h4><canvas class="ex-spark tall" data-spark="raw"></canvas></section>`;
+  h += `<section><h4>Signal <small id="ex-raw-note">Loading</small></h4><canvas class="ex-spark tall" data-spark="raw"></canvas></section>`;
   // spectrum
   const ps = s.ch.map(c => [c, psdFor(c.name)]).filter(x => x[1]);
   if (ps.length) {
@@ -892,19 +967,19 @@ async function infoAction(act, b) {
     if (act === 'parcels') { await ensureParcels(); return renderInfo(); }
     if (act === 'band') return setPsdBand(+b.dataset.b);
     if (act === 'jump') return jumpToPeak();
-    if (act === 'rspec') { b.disabled = true; b.textContent = 'computing…'; await ensureRegionSpec(); if (EX.colorBy === 'spectra') recolor(); return renderInfo(); }
+    if (act === 'rspec') { b.disabled = true; b.textContent = 'Computing'; await ensureRegionSpec(); if (EX.colorBy === 'spectra') recolor(); return renderInfo(); }
     if (act === 'dpsd') {
       const i = +b.dataset.i, c = EX.deep[i].userData.center, rr = S.volSrc.rr, n0 = S.volSrc.n_surf;
       let best = -1, bd = Infinity;
       for (let s = 0; s < rr.length / 3; s++) { const d = (rr[s * 3] - c.x) ** 2 + (rr[s * 3 + 1] - c.y) ** 2 + (rr[s * 3 + 2] - c.z) ** 2; if (d < bd) { bd = d; best = s; } }
       if (best < 0) return;
-      b.disabled = true; b.textContent = 'computing…';
+      b.disabled = true; b.textContent = 'Computing';
       const r = JSON.parse(await job('deep-source PSD', () => eng.call('source_psd', [n0 + best, JSON.stringify(specRequest(EX.atlas, { mixed: true }))])));
       EX.deepPsd[i] = { ...r, src: n0 + best, dist: Math.sqrt(bd) };
       return renderInfo();
     }
     if (act === 'psd') {
-      const kind = b.dataset.kind; b.disabled = true; b.textContent = 'computing…';
+      const kind = b.dataset.kind; b.disabled = true; b.textContent = 'Computing';
       const fmax = Math.min(S.info.sfreq / 2 - 1, 120);
       const r = await job('PSD ' + kind, () => eng.json('psd', [0.5, fmax, kind]));
       const nf = r.nf, ys = [], names = [];
@@ -941,11 +1016,11 @@ async function fetchRaw(i) {
 function bandShade(g, xs, w, hh) {
   if (EX.colorBy !== 'spectra' || !xs.length) return;
   const [lo, hi] = EX.psdBand === 'peak' ? [7, 14] : BANDS[EX.psdBand].slice(1), X = (f) => 4 + (w - 8) * (f - xs[0]) / (xs[xs.length - 1] - xs[0] || 1);
-  g.fillStyle = 'rgba(255, 200, 120, 0.13)'; g.fillRect(X(Math.max(lo, xs[0])), 0, X(Math.min(hi, xs[xs.length - 1])) - X(Math.max(lo, xs[0])), hh);
+  g.fillStyle = 'rgba(250, 70, 22, 0.14)'; g.fillRect(X(Math.max(lo, xs[0])), 0, X(Math.min(hi, xs[xs.length - 1])) - X(Math.max(lo, xs[0])), hh);
 }
 /** Small canvas plots in the info panel. */
 function drawSparks() {
-  const pal = palette('dark');
+  const pal = palette();
   OV.info.querySelectorAll('canvas.ex-spark').forEach(cv => {
     const w = cv.clientWidth || 280, hh = cv.clientHeight || 64, k = devicePixelRatio || 1;
     cv.width = w * k; cv.height = hh * k; const g = cv.getContext('2d'); g.scale(k, k); g.clearRect(0, 0, w, hh);
@@ -958,17 +1033,17 @@ function drawSparks() {
       g.strokeStyle = color; g.lineWidth = 1.5; g.stroke();
       return { X, Y };
     };
-    g.font = '10px Arimo, sans-serif'; g.fillStyle = pal.dim;
+    g.font = `10px ${pal.font}`; g.fillStyle = pal.dim;
     if (kind === 'roi' && S.srcParcels?.[EX.atlas]) {
       const P0 = S.srcParcels[EX.atlas], p = +cv.dataset.p, ys = Array.from(P0.tc.subarray(p * P0.nt, (p + 1) * P0.nt)), c = EX.a.colors[p];
       const { X } = line(ys, null, `rgb(${c})`, `rgba(${c},0.35)`);
-      const k0 = curT(); g.strokeStyle = 'rgba(255,255,255,0.7)'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(k0), 2); g.lineTo(X(k0), hh); g.stroke(); g.setLineDash([]);
+      const k0 = curT(); g.strokeStyle = pal.dim; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(k0), 2); g.lineTo(X(k0), hh); g.stroke(); g.setLineDash([]);
       g.fillText(`${(S.stc.tmin * 1000).toFixed(0)} ms`, 4, 10); g.textAlign = 'right'; g.fillText(`${(S.stc.time(P0.nt - 1) * 1000).toFixed(0)} ms`, w - 4, 10);
     } else if (kind === 'raw' && EX.raw) {
       const r = EX.raw, n = r.nout;
       let lo = Infinity, hi = -Infinity; for (const v of r.mm) { if (v < lo) lo = v; if (v > hi) hi = v; }
       const mid = (lo + hi) / 2, sc = (hh - 12) / (hi - lo || 1);
-      g.strokeStyle = r.kind === 'eeg' ? '#4dff9e' : '#40d9ff'; g.lineWidth = 1;
+      g.strokeStyle = r.kind === 'eeg' ? pal.series[2] : pal.acc2; g.lineWidth = 1;
       g.beginPath(); for (let o = 0; o < n; o++) { const x = 4 + (w - 8) * o / (n - 1); g.moveTo(x, hh / 2 - (r.mm[o * 2 + 1] - mid) * sc); g.lineTo(x, hh / 2 - (r.mm[o * 2] - mid) * sc + 0.5); } g.stroke();
       g.fillText(`${r.dur.toFixed(0)} s`, 4, 10);
     } else if (kind === 'rpsd' || kind === 'dpsd') {
@@ -979,12 +1054,12 @@ function drawSparks() {
       bandShade(g, xs, w, hh);
       const { X } = line(ys, xs, `rgb(${c})`, `rgba(${c},0.3)`);
       const pk = kind === 'rpsd' ? r.peak_alpha[+cv.dataset.p] : null;
-      if (pk != null) { const kk = xs.findIndex(f => f >= pk); g.strokeStyle = '#ffe08a'; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(kk), 2); g.lineTo(X(kk), hh); g.stroke(); g.setLineDash([]); g.fillStyle = '#ffe08a'; g.fillText(`${(+pk).toFixed(1)} Hz`, X(kk) + 3, 10); g.fillStyle = pal.dim; }
+      if (pk != null) { const kk = xs.findIndex(f => f >= pk); g.strokeStyle = pal.acc; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(X(kk), 2); g.lineTo(X(kk), hh); g.stroke(); g.setLineDash([]); g.fillStyle = pal.acc; g.fillText(`${(+pk).toFixed(1)} Hz`, X(kk) + 3, 10); g.fillStyle = pal.dim; }
       g.fillText('1', 4, hh - 1); g.textAlign = 'right'; g.fillText('45 Hz', w - 4, hh - 1);
     } else if (kind === 'psd') {
-      const s = EX.sites[+cv.dataset.i], colors = ['#40d9ff', '#b48cff', '#ffb81a'];
-      s.ch.forEach((c, j) => { const p = psdFor(c.name); if (!p) return; const keep = [...p.freqs.keys()].filter(k => p.freqs[k] <= 60); const ys = keep.map(k => p.db[k]), xs = keep.map(k => p.freqs[k]); if (!j) bandShade(g, xs, w, hh); const { X } = line(ys, xs, colors[j % 3], j ? null : 'rgba(64,217,255,0.25)');
-        if (!j) { BANDS.forEach(([n, lo]) => { const kk = xs.findIndex(f => f >= lo); if (kk > 0) { g.strokeStyle = 'rgba(255,255,255,0.12)'; g.beginPath(); g.moveTo(X(kk), 0); g.lineTo(X(kk), hh); g.stroke(); } }); } });
+      const s = EX.sites[+cv.dataset.i], colors = [pal.acc2, pal.series[4], pal.series[3]];
+      s.ch.forEach((c, j) => { const p = psdFor(c.name); if (!p) return; const keep = [...p.freqs.keys()].filter(k => p.freqs[k] <= 60); const ys = keep.map(k => p.db[k]), xs = keep.map(k => p.freqs[k]); if (!j) bandShade(g, xs, w, hh); const { X } = line(ys, xs, colors[j % 3], j ? null : 'rgba(56,189,248,0.2)');
+        if (!j) { BANDS.forEach(([n, lo]) => { const kk = xs.findIndex(f => f >= lo); if (kk > 0) { g.strokeStyle = pal.grid; g.beginPath(); g.moveTo(X(kk), 0); g.lineTo(X(kk), hh); g.stroke(); } }); } });
       g.fillText('1', 4, hh - 1); g.textAlign = 'right'; g.fillText('60 Hz', w - 4, hh - 1);
     }
   });
@@ -995,9 +1070,6 @@ function syncAtlasSelect() {
   const sel = $('ex-atlas'); if (!sel) return;
   const src = $('atlas-sel'); if (src && sel.options.length !== src.options.length) sel.innerHTML = src.innerHTML;
   if (EX.atlas != null) sel.value = String(EX.atlas);
-}
-function syncCtl() {
-  for (const k of Object.keys(EX.layers)) { const c = $(`ex-l-${k}`); if (c) c.checked = EX.layers[k]; }
 }
 document.addEventListener('fx-atlases', syncAtlasSelect);
 if ($('ex-motion')) $('ex-motion').checked = EX.motion;
@@ -1015,10 +1087,8 @@ $('ex-sensorby')?.addEventListener('change', async () => {
 $('ex-band')?.addEventListener('change', () => { EX.band = +$('ex-band').value; paintSensors(); drawLegend(); });
 $('ex-explode')?.addEventListener('input', () => { EX.explode = +$('ex-explode').value; applyExplode(); });
 $('ex-glass')?.addEventListener('input', () => { EX.glass = +$('ex-glass').value; applyLayers(); });
-$('ex-grid')?.addEventListener('input', () => { EX.grid = +$('ex-grid').value; applyLayers(); });
 $('ex-bloom')?.addEventListener('change', () => { EX.bloom = $('ex-bloom').checked; scene.dirty = true; });
-$('ex-motion')?.addEventListener('change', () => { EX.motion = $('ex-motion').checked; if (!EX.motion) setU('uScan', -999); if (EX.links) EX.links.material.uniforms.uFlow.value = EX.motion ? 1 : 0; scene.dirty = true; });
-for (const k of Object.keys(EX.layers)) $(`ex-l-${k}`)?.addEventListener('change', (e) => { EX.layers[k] = e.target.checked; OV.bar.querySelector(`[data-l=${k}]`)?.classList.toggle('on', EX.layers[k]); applyLayers(); });
+$('ex-motion')?.addEventListener('change', () => { EX.motion = $('ex-motion').checked; if (EX.links) EX.links.material.uniforms.uFlow.value = EX.motion ? 1 : 0; scene.dirty = true; });
 $('ex-shot')?.addEventListener('click', () => {
   scene.draw(); const url = scene.renderer.domElement.toDataURL('image/png');
   const a = document.createElement('a'); a.href = url; a.download = 'fixelmeg-explorer.png'; a.click();
@@ -1034,7 +1104,11 @@ bus.on('time', () => {
 bus.on('roi', (r, src) => { if (src !== 'explorer' && EX.built) setHover(EX.hov); });
 /** Called when the explorer view is shown, and after pipeline steps change what it can show. */
 export async function refresh() {
-  if (!S.surf?.lh || !S.anatReady) { fEx.redraw(); return; }
+  if (!S.surf?.lh || !S.anatReady) {
+    if (!EX.src?.template) { EX.built = false; EX.viewed = false; EX.sel = null; EX.colorBy = 'atlas'; }
+    await build(!EX.built); refreshOverlay(); return;
+  }
+  if (EX.src?.template) { EX.viewed = false; EX.sel = null; EX.atlas = null; }
   const sig = [!!S.trans, (S.info?.bads || []).join(','), S.stc?.req?.method, S.stc?.n_src, S.conn?.req?.atlas, S.conn?.req?.method, S.conn?.win, S.fm?.rec ? 1 : 0, S.psd ? S.psd.names.length : 0, S.spec?.req?.atlas, S.spec?.ms?.total].join('|');
   const anatChanged = EX.sigAnat !== S.surf.lh, transChanged = EX.sigTrans !== S.trans, connChanged = EX.sigConn !== (S.conn || null), stcChanged = EX.sigStc !== (S.stc || null);
   if (EX.built && !anatChanged && !transChanged && !connChanged && !stcChanged && sig === EX.sig) { scene.dirty = true; return; }
@@ -1042,12 +1116,12 @@ export async function refresh() {
   if (connChanged && S.conn && EX.atlas !== S.conn.req.atlas) { EX.atlas = S.conn.req.atlas; atlasChanged = true; }
   EX.sig = sig; EX.sigAnat = S.surf.lh; EX.sigTrans = S.trans; EX.sigConn = S.conn || null; EX.sigStc = S.stc || null;
   if (EX.atlas == null) EX.atlas = defaultAtlas();
-  // pick the most informative colouring the first time results exist
+  // pick the most informative coloring the first time results exist
   if ((connChanged || stcChanged) && EX.colorBy === 'atlas') EX.colorBy = S.conn?.req.atlas === EX.atlas ? 'hubs' : S.stc ? 'peak' : 'atlas';
   if (S.stc) { EX.a = await atlasInfo(EX.atlas); EX.np = EX.a.labels.length; await ensureParcels(); }
   if (!EX.built || anatChanged || transChanged || atlasChanged) await build(true);
   else { buildNetwork(); applyLayers(); recolor(); refreshOverlay(); renderInfo(); }
-  OV.bar.querySelectorAll('[data-c]').forEach(b => b.classList.toggle('on', b.dataset.c === EX.colorBy));
+  OV.foot.querySelectorAll('[data-c]').forEach(b => b.classList.toggle('on', b.dataset.c === EX.colorBy));
   if ($('ex-colorby')) $('ex-colorby').value = EX.colorBy;
 }
 document.querySelector('nav#steps button[data-view=explore]')?.addEventListener('click', () => setTimeout(refresh, 30));

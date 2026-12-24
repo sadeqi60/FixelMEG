@@ -1,11 +1,11 @@
 // ggseg-style 2-D cortical maps: lateral and medial views of both hemispheres
 // computed in Rust from the subject's own surfaces (crates/fxcore/src/ggseg.rs),
-// filled with atlas colours or any per-ROI value.
+// filled with atlas colors or any per-ROI value.
 import { cmaps, css } from './theme.js';
 import { colorbar, fmt } from './plots.js';
 
 const ORDER = ['lh-lateral', 'rh-lateral', 'lh-medial', 'rh-medial'];
-const NAMES = { 'lh-lateral': 'left · lateral', 'rh-lateral': 'right · lateral', 'lh-medial': 'left · medial', 'rh-medial': 'right · medial' };
+const NAMES = { 'lh-lateral': 'Left · lateral', 'rh-lateral': 'Right · lateral', 'lh-medial': 'Left · medial', 'rh-medial': 'Right · medial' };
 
 function inLoops(loops, x, y) {
   let inside = false;
@@ -49,8 +49,8 @@ export function drawGgseg(ctx, w, h, pal, d) {
   const maxW = Math.max(...views.map(v => v.w));
   const s = Math.min(colW / maxW, (h - cbh - gap * 2 - 28) / (rowH[0] + rowH[1]));
   const items = [];
-  const neutral = pal.mode === 'dark' ? '#283258' : '#dfe2ea';
-  const edge = pal.mode === 'dark' ? 'rgba(6,10,28,0.9)' : 'rgba(255,255,255,0.95)';
+  const neutral = pal.neutral;
+  const edge = pal.mode === 'dark' ? 'rgba(15,15,16,0.9)' : 'rgba(255,255,255,0.95)';
   let vmax = d.vmax || 0;
   if (d.mode === 'value' && d.values && !vmax) for (const v of d.values) vmax = Math.max(vmax, Math.abs(v));
   vmax = vmax || 1;
@@ -60,8 +60,8 @@ export function drawGgseg(ctx, w, h, pal, d) {
     r.forEach((v, ci) => {
       if (!v) return;
       const ox = gap + ci * (colW + gap) + (colW - v.w * s) / 2, oy = y + 14 + (rowH[ri] - v.h) * s / 2;
-      ctx.fillStyle = pal.dim; ctx.font = `600 10.5px ${pal.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
-      ctx.fillText(NAMES[v.id].toUpperCase(), ox + v.w * s / 2, y + 8);
+      ctx.fillStyle = pal.dim; ctx.font = `500 11px ${pal.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText(NAMES[v.id], ox + v.w * s / 2, y + 8);
       // silhouette
       ctx.fillStyle = neutral; trace(ctx, v.silhouette, ox, oy, s); ctx.fill('evenodd');
       for (const r of v.regions) {

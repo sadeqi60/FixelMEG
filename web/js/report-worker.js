@@ -1,8 +1,8 @@
 // Typst → PDF compiler worker (separate single-threaded WASM, loaded on demand).
 import init, { Report } from '../pkg-report/fxreport.js';
 
-const FONTS = ['LibertinusSerif-Regular.otf', 'LibertinusSerif-Italic.otf', 'LibertinusSerif-Semibold.otf', 'LibertinusSerif-Bold.otf',
-  'Arimo-Regular.ttf', 'Arimo-Italic.ttf', 'Arimo-SemiBold.ttf', 'Arimo-Bold.ttf', 'Arimo-BoldItalic.ttf', 'NewCMMath-Regular.otf', 'DejaVuSansMono.ttf'];
+const FONTS = ['IBMPlexSans-Regular.ttf', 'IBMPlexSans-Italic.ttf', 'IBMPlexSans-Medium.ttf', 'IBMPlexSans-SemiBold.ttf', 'IBMPlexMono-Regular.ttf', 'IBMPlexMono-Medium.ttf',
+  'FixelDisplay.ttf', 'Arimo-Regular.ttf', 'Arimo-Italic.ttf', 'Arimo-SemiBold.ttf', 'Arimo-Bold.ttf', 'NewCMMath-Regular.otf'];
 let rep = null;
 async function ready() {
   if (rep) return rep;

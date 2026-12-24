@@ -1,6 +1,6 @@
 // Brainchop-style MRI viewer: axial / coronal / sagittal slices plus a 3D view
 // with textured slice planes, head, cortex and deep structures. Interactive
-// colormaps, window/level, overlay opacity/outline, per-label colour and
+// colormaps, window/level, overlay opacity/outline, per-label color and
 // visibility, zoom/pan, crosshair and high-resolution export.
 //
 // Volume: conformed 256^3 LIA (i -> Left, j -> Inferior, k -> Anterior).
@@ -153,7 +153,7 @@ export class MriViewer {
     }
     if (this.showOrient) {
       const [l, r, t, b] = ORIENT[k];
-      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = `600 ${fs}px Arimo, Helvetica, Arial, sans-serif`; ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = `600 ${fs}px "IBM Plex Sans", Helvetica, Arial, sans-serif`; ctx.textBaseline = 'middle';
       const m = fs * 0.9;
       ctx.textAlign = 'left'; ctx.fillText(l, m * 0.5, h / 2); ctx.textAlign = 'right'; ctx.fillText(r, w - m * 0.5, h / 2);
       ctx.textAlign = 'center'; ctx.fillText(t, w / 2, m); ctx.fillText(b, w / 2, h - m);
@@ -322,7 +322,7 @@ export class MriViewer {
     this.scene.set('anat', grp);
     this.recolor3d(); this.updateCut();
   }
-  /** Colour cortex and deep meshes by sampling the overlay just inside each vertex. */
+  /** Color cortex and deep meshes by sampling the overlay just inside each vertex. */
   recolor3d() {
     if (!this.scene || !this.surf) return;
     const vol = this.ov?.vol, a = this.outline ? 0.85 : Math.max(0.35, this.alpha);
@@ -369,6 +369,14 @@ export class MriViewer {
    * `scale` x css size (slices are re-sampled from the volume, 3D re-rendered at full resolution).
    */
   composite(scale = 3, opt = {}) {
+    // exported while another step is open: lay the hidden view out off-screen for the measurement
+    const view = this.grid.closest('.view');
+    if (this.grid.offsetParent || !view || view.classList.contains('measuring')) return this.compose(scale, opt);
+    view.classList.add('measuring');
+    try { return this.compose(scale, opt); } finally { view.classList.remove('measuring'); }
+  }
+  compose(scale, opt) {
+    if (this.t1) for (const k of VIEWS) if (this.panes[k].el.offsetParent) this.renderOff(k);
     const panes = [...this.grid.querySelectorAll('.mv-pane')].filter(p => p.offsetParent);
     const gr = this.grid.getBoundingClientRect();
     const W = Math.round(gr.width * scale), H = Math.round(gr.height * scale);
@@ -384,7 +392,7 @@ export class MriViewer {
         const savePan = this.pan[k]; this.pan[k] = [savePan[0] * scale, savePan[1] * scale];
         this.paint(ctx, k, w, h, { scale, font: (opt.fontPx || 12) * scale / 1.5, bg: opt.bg }); this.pan[k] = savePan; void g0;
       }
-      if (opt.labels !== false) { ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.font = `600 ${11 * scale / 1.5}px Arimo, Helvetica, Arial, sans-serif`; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.fillText({ ax: 'Axial', co: 'Coronal', sa: 'Sagittal', '3d': '3D' }[k], 8 * scale / 1.5, h - 6 * scale / 1.5); }
+      if (opt.labels !== false) { ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.font = `600 ${11 * scale / 1.5}px "IBM Plex Sans", Helvetica, Arial, sans-serif`; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom'; ctx.fillText({ ax: 'Axial', co: 'Coronal', sa: 'Sagittal', '3d': '3D' }[k], 8 * scale / 1.5, h - 6 * scale / 1.5); }
       ctx.restore();
     }
     return c;

@@ -1,9 +1,10 @@
-// Theme: University of Florida colours, Nature-style typography, light/dark
-// palettes for figures (screen) and a print palette for exports.
+// Theme: neutral graphite figures with the UF orange, light and dark palettes for the
+// screen and a print palette for exports.
 
 export const UF = { orange: '#FA4616', blue: '#0021A5', blueLight: '#4F7BFF', orangeLight: '#FF7A45' };
-export const FONT = 'Arimo, "Helvetica Neue", Helvetica, Arial, sans-serif';
-export const SERIF = '"Libertinus Serif", "Times New Roman", Georgia, serif';
+export const FONT = '"IBM Plex Sans", "Helvetica Neue", Helvetica, Arial, sans-serif';
+/** Publication figures: journals ask for Arial or Helvetica, and Arimo has their metrics. */
+export const PUB_FONT = 'Arimo, Arial, Helvetica, sans-serif';
 
 const lerp = (a, b, t) => a + (b - a) * t;
 export function ramp(stops) {
@@ -34,23 +35,23 @@ export function palette(m = mode()) {
   return {
     mode: m,
     bg: dark ? 'rgba(0,0,0,0)' : 'rgba(255,255,255,0)',
-    paper: dark ? '#0d1530' : '#ffffff',
-    fg: dark ? '#e9eefb' : '#14182b',
-    dim: dark ? '#93a0c4' : '#5a6380',
-    grid: dark ? 'rgba(160,180,230,0.10)' : 'rgba(20,30,70,0.08)',
-    axis: dark ? 'rgba(180,195,235,0.45)' : 'rgba(20,30,70,0.45)',
-    zero: dark ? 'rgba(200,210,240,0.35)' : 'rgba(20,30,70,0.30)',
+    paper: dark ? '#141415' : '#ffffff',
+    fg: dark ? '#ededed' : '#171717',
+    dim: dark ? '#a8a8ad' : '#55555a',
+    grid: dark ? 'rgba(237,237,237,0.08)' : 'rgba(23,23,23,0.07)',
+    axis: dark ? 'rgba(237,237,237,0.36)' : 'rgba(23,23,23,0.4)',
+    zero: dark ? 'rgba(237,237,237,0.28)' : 'rgba(23,23,23,0.28)',
     acc: UF.orange,
-    acc2: dark ? UF.blueLight : UF.blue,
-    trace: dark ? 'rgba(120,160,255,0.55)' : 'rgba(0,33,165,0.45)',
-    trace2: dark ? 'rgba(255,140,90,0.55)' : 'rgba(250,70,22,0.5)',
-    bad: '#e5484d',
-    head: dark ? '#dfe6fa' : '#1c2240',
+    acc2: dark ? '#38bdf8' : '#0284c7',
+    trace: dark ? 'rgba(56,189,248,0.5)' : 'rgba(2,132,199,0.45)',
+    trace2: dark ? 'rgba(255,122,82,0.5)' : 'rgba(250,70,22,0.45)',
+    bad: dark ? '#f2696d' : '#c81e1e',
+    neutral: dark ? '#38383c' : '#e4e4e7',
+    head: dark ? '#c7c7cc' : '#525256',
     series: dark
-      ? ['#5B8CFF', '#FA4616', '#2BB673', '#F2B705', '#B07CFF', '#22C3D6', '#FF6F91', '#C9D3EE']
-      : ['#0021A5', '#FA4616', '#16804A', '#C48A00', '#6A3FB5', '#00838F', '#C2185B', '#3A4060'],
+      ? ['#38bdf8', '#FA4616', '#4cc38a', '#e0a83a', '#b794f6', '#f472b6', '#2dd4bf', '#c7c7cc']
+      : ['#0284c7', '#FA4616', '#15803d', '#a15c07', '#7c3aed', '#be185d', '#0f766e', '#525256'],
     font: FONT,
-    serif: SERIF,
   };
 }
 export const printPalette = () => ({ ...palette('light'), bg: '#ffffff' });

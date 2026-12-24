@@ -25,7 +25,7 @@ export const MODELS = {
   'cbramod': { kind: 'eeg', eeg: 'cbramod', repo: 'braindecode/cbramod-pretrained', file: 'model.safetensors', label: 'CBraMod (4.9M)', license: 'BSD-3-Clause', win: 10, maxWin: 30,
     pre: 'CBraMod pipeline: all EEG channels, ordered front to back like its 19 pretraining channels, notch 50/60 Hz, 200 Hz, 0.3–75 Hz, unit 100 µV; tokens are 1 s of one channel (conv + spectrum), criss-cross attention over channels and time.' },
   'eegpt': { kind: 'eeg', eeg: 'eegpt', repo: 'braindecode/eegpt-pretrained', file: 'model.safetensors', label: 'EEGPT (25M)', license: 'BSD-3-Clause', win: 4, maxWin: 30,
-    pre: 'EEGPT pipeline: EEG channels matched to its 62 10-10 channels, average reference, notch 50/60 Hz, 256 Hz, unit mV; every 250 ms patch (125 ms step) is summarised by 4 summary tokens across channels.' },
+    pre: 'EEGPT pipeline: EEG channels matched to its 62 10-10 channels, average reference, notch 50/60 Hz, 256 Hz, unit mV; every 250 ms patch (125 ms step) is summarized by 4 summary tokens across channels.' },
   'biot': { kind: 'eeg', eeg: 'biot', repo: 'braindecode/biot-pretrained-six-datasets-18chs', file: 'model.safetensors', label: 'BIOT (3.4M)', license: 'BSD-3-Clause', win: 10, maxWin: 30,
     pre: 'BIOT pipeline: 18 bipolar channels (banana montage + C3-A2, C4-A1) built from matched electrodes, notch 50/60 Hz, 200 Hz, 0.1–75 Hz, each channel divided by its 95th percentile; tokens are 1 s spectra (0.5 s step).' },
   // UBM fMRI encoder: CIFTI 91k grayordinates, 407 surface patches (fxcore fm/fslr.rs, session_fmrifm.rs, validation/val_ubm_fmri.py)
@@ -38,7 +38,7 @@ const FMRI_PREFIXES = ['tokenizers.fmri.input_proj.', 'tokenizers.fmri.encoder_'
 const FMRI_PRE = 'UBM fMRI pipeline: BOLD on the CIFTI 91k grayordinates (a .dtseries.nii as is, or the step 11 series sampled at each grayordinate’s MNI position), linear detrend and z-score per grayordinate, 1 Hz; a window starting at t reads the BOLD from t + 5 s; tokens are 2 s of one HCP-MMP1.0 area or subcortical part (360 + 47 patches). Epochs come from the fMRI events.';
 const TOKEN_NAMES = { 'ubm-fmri': 'UBM fMRI area tokens', ubm: 'Universal Brain Model tokens', brainomni: 'BrainOmni source tokens', labram: 'LaBraM tokens', cbramod: 'CBraMod tokens', eegpt: 'EEGPT summary tokens', biot: 'BIOT tokens' };
 const UBM_PRE = 'The model’s own preprocessing is applied to the current data: notch at 50/60 Hz harmonics, 0.1–75 Hz, 200 Hz, per-channel robust scaling, ±20 clipping; tokens are 0.5 s of one channel. Epochs come from step 3.';
-const BO_PRE = 'BrainOmni pipeline: notch 50/60 Hz, 256 Hz, 0.1–96 Hz, per-window normalisation per sensor type; MEG and EEG channels are tokenized per 2 s and mapped onto 16 latent sources. Epochs come from step 3.';
+const BO_PRE = 'BrainOmni pipeline: notch 50/60 Hz, 256 Hz, 0.1–96 Hz, per-window normalization per sensor type; MEG and EEG channels are tokenized per 2 s and mapped onto 16 latent sources. Epochs come from step 3.';
 const TOKENIZER = { repo: 'OpenTSLab/BrainOmni', file: 'braintokenizer/BrainTokenizer.pt', config: 'braintokenizer/model_cfg.json', label: 'BrainOmni tokenizer (6.1M)' };
 const prefixes = (dev) => [`tokenizers.${dev}.`, 'encoder.', 'register_tokens'];
 
@@ -272,7 +272,7 @@ export async function recon(req) {
   record('fm_recon', { req });
   const med = Object.entries(r.median_score).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(' · ');
   $('fm-rec-out').innerHTML = kv('flagged channels', r.flagged.length ? r.flagged.map(esc).join(', ') : 'none') + kv('flagged segments', r.segments.length ? r.segments.map(([a, b]) => `${a.toFixed(0)}–${b.toFixed(0)} s`).join(', ') : 'none') +
-    kv('median score', med) + kv('analysed', `${r.seconds.toFixed(0)} s · ${r.n_ch} channels · ${r.folds} groups`) + kv('time', fmtMs(r.ms));
+    kv('median score', med) + kv('analyzed', `${r.seconds.toFixed(0)} s · ${r.n_ch} channels · ${r.folds} groups`) + kv('time', fmtMs(r.ms));
   $('fm-rec-bads').disabled = !r.flagged.filter(n => !r.channels.find(c => c.name === n)?.bad).length;
   $('fm-rec-segs').disabled = !r.segments.length;
   const order = r.channels.map((c, i) => i).sort((a, b) => (r.channels[a].z ?? 0) - (r.channels[b].z ?? 0));
@@ -441,7 +441,7 @@ const fOut = new Figure($('f-fm-out'), {
 });
 
 const fSim = new Figure($('f-fm-sim'), {
-  id: 'fm-similarity', section: 'fm', title: 'Embedding similarity over time', subtitle: 'cosine similarity between windows (centred); strip: k-means embedding states', zoom: 'xy',
+  id: 'fm-similarity', section: 'fm', title: 'Embedding similarity over time', subtitle: 'cosine similarity between windows (centered); strip: k-means embedding states', zoom: 'xy',
   empty: 'Embed the recording in continuous windows.',
   ready: () => !!FM.res?.similarity,
   render(ctx, w, h, f, pal) {
@@ -618,7 +618,7 @@ const fFus = new Figure($('f-fm-fus'), {
   csv() { const fu = FM.align?.fusion; if (!fu) return null; const rows = [['whole brain', ...fu.whole]]; fu.areas.forEach((v, p) => v && rows.push([fu.names[p], ...v])); return csvRows(['area', ...fu.times.map(t => `t_${t.toFixed(2)}s`)], rows); },
 });
 const fShared = new Figure($('f-fm-shared'), {
-  id: 'fm-shared', section: 'fm', title: 'Conditions in the shared UBM space', subtitle: 'cosine similarity of centred condition means, MEG/EEG vs fMRI', zoom: 'xy',
+  id: 'fm-shared', section: 'fm', title: 'Conditions in the shared UBM space', subtitle: 'cosine similarity of centered condition means, MEG/EEG vs fMRI', zoom: 'xy',
   empty: 'Align UBM MEG/EEG epochs with UBM fMRI epochs (same condition names).',
   ready: () => !!FM.align?.shared,
   render(ctx, w, h, f, pal) {

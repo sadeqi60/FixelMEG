@@ -1,4 +1,4 @@
-// fixelMEG engine worker: owns the WebAssembly engine, its rayon thread pool
+// FixelMEG engine worker: owns the WebAssembly engine, its rayon thread pool
 // and the WebGPU device. The UI talks to it through js/rpc.js.
 import init, { initThreadPool, Engine, segment_gpu, hmm_fit_gpu, msl_embed_gpu, threads } from '../pkg/fxwasm.js';
 
@@ -70,7 +70,7 @@ async function restoreLabels(gz, model) {
 // Foundation-model weights: fetch only the tensors one device needs from the
 // Hugging Face Hub (HTTP Range requests on the checkpoint's safetensors file),
 // repack them as a small safetensors buffer, keep it in Cache Storage and
-// install it in the engine. Nothing is redistributed by fixelMEG.
+// install it in the engine. Nothing is redistributed by FixelMEG.
 async function fetchBytes(url, a, b, onBytes, headers = {}) {
   const r = await fetch(url, { headers: { ...headers, Range: `bytes=${a}-${b}` } });
   if (r.status !== 206 && r.status !== 200) throw new Error(`download failed (${r.status}) for ${url}`);

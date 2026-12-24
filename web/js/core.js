@@ -27,7 +27,7 @@ const logListeners = new Set();
 export function onLog(f) { logListeners.add(f); }
 export function logJob(name, ms, extra = '') {
   S.log.push({ name, ms, extra, at: new Date().toISOString() });
-  $('joblog').textContent = S.log.slice(-10).map(j => `${j.name}\n ${fmtMs(j.ms)}`).join('\n');
+  $('joblog').textContent = `${fmtMs(ms)} ${name}`; $('joblog').title = S.log.slice(-8).map(j => `${fmtMs(j.ms)}  ${j.name}`).join('\n');
   logListeners.forEach(f => f());
 }
 export async function job(name, fn) {

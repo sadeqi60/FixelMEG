@@ -35,7 +35,7 @@ function addButton(panel) {
 }
 
 export function initLayout() {
-  const scan = () => document.querySelectorAll('.dash > .fig, .dash > .glass-card').forEach(addButton);
+  const scan = () => document.querySelectorAll('.dash > .fig, .dash > .card').forEach(addButton);
   scan();
   new MutationObserver(scan).observe(document.getElementById('main'), { childList: true, subtree: true });
   document.getElementById('main').addEventListener('click', (e) => {

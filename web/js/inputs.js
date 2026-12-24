@@ -188,7 +188,7 @@ function entities(name) {
   return e;
 }
 export function scanBids(items) {
-  // normalise to dataset-relative paths
+  // normalize to dataset-relative paths
   const paths = items.map(x => x.path.replace(/\\/g, '/'));
   const descIdx = paths.findIndex(p => /(^|\/)dataset_description\.json$/.test(p));
   const root = descIdx >= 0 ? paths[descIdx].replace(/dataset_description\.json$/, '') : (paths[0].includes('/') ? paths[0].split('/')[0] + '/' : '');

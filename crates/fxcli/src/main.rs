@@ -763,109 +763,6 @@ fn main() {
                 write_f64(&format!("{}_dics_power.bin", args[3]), &pw);
             }
         }
-        "dbsnorm" => {
-            // fxcli dbsnorm MRI MNI METHOD GRID POINTS.json  -> JSON: MNI points mapped to native mm
-            use fxcore::dbs::api;
-            let mri = api::from_nifti(&nifti::read_volume(&std::fs::read(&args[2]).unwrap()).unwrap());
-            let mni = api::from_nifti(&nifti::read_volume(&std::fs::read(&args[3]).unwrap()).unwrap());
-            let n: usize = args[5].parse().unwrap();
-            let pts = v3s(&serde_json::from_slice::<Value>(&std::fs::read(&args[6]).unwrap()).unwrap());
-            let t0 = std::time::Instant::now();
-            let t = if args[4] == "synthmorph" {
-                // model path in FX_SYNTHMORPH (default web/dbs/models/synthmorph_fp16.onnx)
-                let p = std::env::var("FX_SYNTHMORPH").unwrap_or("web/dbs/models/synthmorph_fp16.onnx".into());
-                let sm = fxcore::dbs::synthmorph::SynthMorph::from_onnx(&std::fs::read(p).unwrap()).unwrap();
-                api::normalize_synthmorph(&mri, &mni, &sm, n)
-            } else {
-                api::normalize(&mri, &mni, api::Method::parse(&args[4]).expect("method"), n)
-            };
-            let secs = t0.elapsed().as_secs_f64();
-            let mapped: Vec<[f64; 3]> = pts.iter().map(|p| t.map_point(*p)).collect();
-            println!("{}", serde_json::json!({"secs": secs, "matrix": t.matrix.to_vec(), "before": t.metric_before, "after": t.metric_after, "max_disp": t.max_disp_mm, "mapped": mapped}));
-        }
-        "synthmorph" => {
-            // fxcli synthmorph MODEL.onnx IN.f32 N OUT.f32 : raw network forward pass (2,N,N,N) -> (3,N,N,N)
-            let sm = fxcore::dbs::synthmorph::SynthMorph::from_onnx(&std::fs::read(&args[2]).unwrap()).unwrap();
-            let x: Vec<f32> = std::fs::read(&args[3]).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
-            let n: usize = args[4].parse().unwrap();
-            let t0 = std::time::Instant::now();
-            let y = sm.forward(&x, n);
-            eprintln!("forward {:.1} s", t0.elapsed().as_secs_f64());
-            write_f32(&args[5], &y);
-        }
-        "dbsleads" => {
-            // fxcli dbsleads PRE_T1,PRE_BRAIN TEMPLATE POST IS_CT MODEL [ORIENT_METHOD] -> JSON leads (pre-op mm) + orientation
-            let mut ss = session::Session::new();
-            let pre: Vec<&str> = args[2].split(',').collect();
-            ss.dbs_load_preop(&std::fs::read(pre[0]).unwrap()).unwrap();
-            if pre.len() > 1 { ss.dbs_load_preop_brain(&std::fs::read(pre[1]).unwrap()).unwrap(); }
-            ss.dbs_install_template(&std::fs::read(&args[3]).unwrap()).unwrap();
-            ss.dbs_load_postop(&std::fs::read(&args[4]).unwrap(), args[5] == "1").unwrap();
-            let t0 = std::time::Instant::now();
-            ss.dbs_normalize("ants_syn", 48).unwrap();
-            ss.dbs_coregister("rigid", 40, false).unwrap();
-            let det = ss.dbs_detect_leads(&args[6], None).unwrap();
-            let mut orient = serde_json::Map::new();
-            if args.len() > 7 {
-                for l in det["leads"].as_array().unwrap() {
-                    let side = l["side"].as_str().unwrap().to_string();
-                    let mut o = ss.dbs_orientation(&side, &args[7]).unwrap();
-                    o.as_object_mut().unwrap().remove("slice");
-                    o.as_object_mut().unwrap().remove("polar");
-                    orient.insert(side, o);
-                }
-            }
-            if let Ok(f) = std::env::var("FX_DBS_CLOUD") {
-                write_f32(&f, &ss.dbs.cloud.iter().flat_map(|p| p.to_vec()).collect::<Vec<f32>>());
-            }
-            println!("{}", serde_json::json!({"secs": t0.elapsed().as_secs_f64(), "detect": det, "orient": orient, "leads": ss.dbs_leads().unwrap()}));
-        }
-        "dbsqc" => {
-            // fxcli dbsqc PRE_T1,PRE_BRAIN[,ASEG] TEMPLATE_2MM QC_TPL QC_ASEG POST IS_CT NORM_METHOD [norm|coreg:tx,ty,tz ...]
-            // -> JSON QC of co-registration and normalisation; FX_QC_DUMP=dir writes the 1 mm grids (u8) for cross-checks
-            let mut ss = session::Session::new();
-            let pre: Vec<&str> = args[2].split(',').collect();
-            ss.dbs_load_preop(&std::fs::read(pre[0]).unwrap()).unwrap();
-            if pre.len() > 1 { ss.dbs_load_preop_brain(&std::fs::read(pre[1]).unwrap()).unwrap(); }
-            if pre.len() > 2 { ss.dbs_load_preop_aseg(&std::fs::read(pre[2]).unwrap()).unwrap(); }
-            ss.dbs_install_template(&std::fs::read(&args[3]).unwrap()).unwrap();
-            ss.dbs_install_qc_template(&std::fs::read(&args[4]).unwrap()).unwrap();
-            ss.dbs_install_qc_aseg(&std::fs::read(&args[5]).unwrap()).unwrap();
-            ss.dbs_load_postop(&std::fs::read(&args[6]).unwrap(), args[7] == "1").unwrap();
-            let t0 = std::time::Instant::now();
-            ss.dbs_normalize(&args[8], 48).unwrap();
-            ss.dbs_coregister("rigid", 40, false).unwrap();
-            let reg_secs = t0.elapsed().as_secs_f64();
-            for p in &args[9..] {
-                let (d, v) = p.split_once(':').unwrap();
-                let t: Vec<f64> = v.split(',').map(|x| x.parse().unwrap()).collect();
-                ss.dbs_perturb(d, [t[0], t[1], t[2]]).unwrap();
-            }
-            let t1 = std::time::Instant::now();
-            let c = ss.dbs_qc("coreg", "", true).unwrap();
-            let dump = std::env::var("FX_QC_DUMP").ok();
-            if let Some(d) = &dump { for k in ["ref", "mov"] { std::fs::write(format!("{d}/coreg_{k}.u8"), ss.dbs_qc_volume(k).unwrap()).unwrap(); } }
-            let n = ss.dbs_qc("norm", "mri", true).unwrap();
-            if let Some(d) = &dump { for k in ["ref", "mov", "warp", "ref_lab", "mov_lab"] { if let Ok(v) = ss.dbs_qc_volume(k) { std::fs::write(format!("{d}/norm_{k}.u8"), v).unwrap(); } } }
-            let qc_secs = t1.elapsed().as_secs_f64();
-            let mut strip = |mut v: Value| { for k in ["residual", "residual_subcortex"] { if let Some(o) = v.get_mut(k).and_then(|x| x.as_object_mut()) { o.remove("profiles"); } } v };
-            println!("{}", serde_json::json!({"reg_secs": reg_secs, "qc_secs": qc_secs, "coreg": strip(c), "norm": strip(n)}));
-        }
-        "dbscoreg" => {
-            // fxcli dbscoreg POST PRE IS_CT METHOD GRID POINTS.json -> JSON: pre-op points mapped to post-op mm
-            use fxcore::dbs::api;
-            let post = api::from_nifti(&nifti::read_volume(&std::fs::read(&args[2]).unwrap()).unwrap());
-            let pre = api::from_nifti(&nifti::read_volume(&std::fs::read(&args[3]).unwrap()).unwrap());
-            let is_ct = args[4] == "1";
-            let m = api::Method::parse(&args[5]).expect("method");
-            let n: usize = args[6].parse().unwrap();
-            let pts = v3s(&serde_json::from_slice::<Value>(&std::fs::read(&args[7]).unwrap()).unwrap());
-            let t0 = std::time::Instant::now();
-            let t = api::coregister(&post, &pre, is_ct, false, m, n);
-            let secs = t0.elapsed().as_secs_f64();
-            let mapped: Vec<[f64; 3]> = pts.iter().map(|p| t.map_point(*p)).collect();
-            println!("{}", serde_json::json!({"secs": secs, "matrix": t.matrix.to_vec(), "before": t.metric_before, "after": t.metric_after, "mapped": mapped}));
-        }
         "info" => {
             let buf = std::fs::read(&args[2]).unwrap();
             let raw = fif::RawFif::open(&buf).unwrap();
@@ -912,7 +809,7 @@ fn main() {
             let dir = std::path::PathBuf::from(&args[2]);
             let port = args.get(3).cloned().unwrap_or("8080".into());
             let l = std::net::TcpListener::bind(format!("0.0.0.0:{}", port)).unwrap();
-            eprintln!("fixelMEG at http://localhost:{}/", port);
+            eprintln!("FixelMEG at http://localhost:{}/", port);
             for stream in l.incoming() {
                 let dir = dir.clone();
                 std::thread::spawn(move || {

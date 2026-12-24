@@ -1,4 +1,4 @@
-//! fixelMEG core library. Pure Rust, compiles natively and to WebAssembly.
+//! FixelMEG core library. Pure Rust, compiles natively and to WebAssembly.
 pub mod coils;
 pub mod cov;
 pub mod fif;
@@ -48,6 +48,3 @@ pub mod session_fmrifm;
 pub mod session_sleepfm;
 pub mod session_icalabel;
 pub mod session_medsiglip;
-pub mod dbs;
-pub mod session_dbs;
-pub mod session_dbs_qc;

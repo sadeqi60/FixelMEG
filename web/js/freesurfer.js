@@ -1,7 +1,7 @@
 // Optional FreeSurfer subject files, parsed in Rust with neuroformats-rs
 // (crates/fxcore/src/fsurf.rs): surfaces, curvature / thickness / MGH overlays,
-// annotations with their colour tables, and labels. Shown as a 2x2
-// lateral/medial view with a region table (ROI colour, size, mean morphometry).
+// annotations with their color tables, and labels. Shown as a 2x2
+// lateral/medial view with a region table (ROI color, size, mean morphometry).
 import { $, S, eng, toast, esc, kv, job, record, table } from './core.js';
 import { fig3d } from './anat.js';
 import { meshFrom, convexity } from './brain3d.js';
@@ -66,7 +66,7 @@ export async function loadFsFiles(files) {
   refreshSelects();
   await paint();
   $('fs-out').innerHTML = kv('files', n) + kv('surfaces', FS.items.filter(x => x.kind === 'surface').length) + kv('overlays', FS.items.filter(x => x.kind !== 'surface').length) + (errs.length ? `<br><span class="note">${errs.slice(0, 4).map(esc).join('<br>')}</span>` : '');
-  $('fs-meta') && ($('fs-meta').innerHTML = $('fs-out').innerHTML);
+
   document.dispatchEvent(new CustomEvent('inputs-changed'));
   toast(`${n} FreeSurfer file${n === 1 ? '' : 's'} read with neuroformats-rs`, 'ok');
 }
@@ -125,7 +125,7 @@ async function paint() {
   renderTable();
 }
 
-/** Region table of the chosen annotation: colour, hemisphere, vertices, % of the hemisphere and mean of every loaded value overlay. */
+/** Region table of the chosen annotation: color, hemisphere, vertices, % of the hemisphere and mean of every loaded value overlay. */
 function renderTable() {
   const an = $('fs-annot').value;
   const el = $('fs-table');

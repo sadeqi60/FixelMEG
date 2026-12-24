@@ -1,4 +1,4 @@
-# fixelMEG validation and benchmark report
+# FixelMEG validation and benchmark report
 
 Machine: 4-core x86-64 cloud container, no GPU. Native = Rust release build
 (`target-cpu=native`). Browser = headless Chrome, WebAssembly with 4 threads + SIMD128.
@@ -101,11 +101,11 @@ data preparation 0.5 s, fit 14 s on WebGPU (SwiftShader software adapter in head
 |---|---|---|---|
 | EDF, BDF (incl. mixed sampling rates and the BioSemi `Status` channel), BrainVision (INT_16, IEEE_FLOAT_32, nV export), EEGLAB `.set` + `.fdt` — 7 files from mne-testing-data | `val_eegio.py` | `mne.io.read_raw_*` | data ≤ 1.2e-7 relative per channel, sample counts and events identical |
 | 3-layer BEM EEG forward (linear collocation, isolated-problem approach), MNE sample 1280-vertex BEM, 60 electrodes, oct-4 sources | `val_eegfwd.py` | `mne.make_forward_solution` | 8.3e-5 relative after average reference, per-source correlation ≥ 0.99999995; 0.7 s vs 4.3 s |
-| Same, through the app session: BEM shells built by fixelMEG from the T1 (scalp ray-cast from the inner skull, outer skull between them; 3 × 642 vertices), electrodes projected onto the scalp, sample trans | `val_eegsession.py` (with `fxcli eege2e`) | MNE given the same three surfaces, sources and trans | 5e-14 relative after average reference |
+| Same, through the app session: BEM shells built by FixelMEG from the T1 (scalp ray-cast from the inner skull, outer skull between them; 3 × 642 vertices), electrodes projected onto the scalp, sample trans | `val_eegsession.py` (with `fxcli eege2e`) | MNE given the same three surfaces, sources and trans | 5e-14 relative after average reference |
 | EEG minimum-norm inverse (MNE, dSPM, sLORETA, eLORETA; free and normal orientation), average-reference projector, 59 EEG channels | `val_eeginv.py` | `mne.minimum_norm.apply_inverse` | ≤ 9.6e-8 relative; projector identical (3.5e-18) |
 
 EEG source imaging always adds the average-reference projector, as MNE requires, so results do not depend on the
-recording reference. Forward models are compared after average referencing because MNE and fixelMEG add different
+recording reference. Forward models are compared after average referencing because MNE and FixelMEG add different
 per-source constants to all electrodes (which the projector removes). The outer skull is estimated from the T1 (there is no
 skull segmentation in brainchop), so the head model is a template-quality approximation even though the numerics match MNE.
 
@@ -114,7 +114,7 @@ skull segmentation in brainchop), so the head model is a template-quality approx
 `val_sleep.py` (results in `val_sleep.json`): 10 min of synthetic sleep EEG (1/f background, 60 sigma bursts, 80 slow
 oscillations) at 100 Hz, `fxcli sleepdet` against YASA 0.7 `spindles_detect` and `sw_detect` with default parameters.
 
-| Detector | Events (YASA / fixelMEG) | Timing (start, peak, end, duration) | Properties |
+| Detector | Events (YASA / FixelMEG) | Timing (start, peak, end, duration) | Properties |
 |---|---|---|---|
 | Spindles (Lacourse et al. 2018) | 38 / 38 | identical | amplitude, RMS, absolute and relative power, frequency ≤ 2e-15; oscillations and symmetry identical |
 | Slow waves (Massimini 2004, Carrier 2011) | 35 / 35 | identical | negative / positive peak, PTP, slope ≤ 2e-15 |
@@ -137,7 +137,7 @@ channels, densities per stage and statistics in 0.9 s.
 | Morlet cross-spectral density (15–25 Hz, 3 cycles, 0.05–0.35 s) | `mne.time_frequency.csd_morlet` | 1.1e-8 relative (float32 data) |
 | DICS source power (real filters, unit-noise-gain, max-power, noise-CSD whitening) | `mne.beamformer.make_dics` / `apply_dics_csd` | 2.5e-8 relative, same peak source |
 
-The LCMV validation exposed an orientation bug in the earlier fixelMEG LCMV (power iteration on the non-symmetric 3 × 3
+The LCMV validation exposed an orientation bug in the earlier FixelMEG LCMV (power iteration on the non-symmetric 3 × 3
 orientation matrix converged to the wrong eigenvector for a few percent of sources); the orientation is now the exact
 generalized eigenvector, and the regularized covariance is inverted with the data rank as MNE does.
 
@@ -320,7 +320,7 @@ Speed (browser, 4 threads): 26 MB download, 7 h of PSG staged in 22 s including 
 
 `val_icalabel.py` (results in `val_icalabel.json`; `fxcli icalabelval`, `onnxrun`, `icalabele2e`) against
 mne-icalabel 0.10.0 on the MNE sample recording mirror-tiled to 80 s. Both networks are mne-icalabel's ONNX files,
-executed by fixelMEG's own interpreter (`fm/onnx.rs`: protobuf reader, Conv/MaxPool/BatchNorm/MatMul/Softmax and
+executed by FixelMEG's own interpreter (`fm/onnx.rs`: protobuf reader, Conv/MaxPool/BatchNorm/MatMul/Softmax and
 element-wise ops with broadcasting, lazy evaluation so MEGnet's spatial branch runs once per component).
 
 | Component | Reference | Result |
@@ -336,108 +336,10 @@ element-wise ops with broadcasting, lazy evaluation so MEGnet's spatial branch r
 The image is the one place without an exact reference: mne-icalabel draws the map with matplotlib and reads back the
 PNG, so the renderer reproduces the fitted pixel geometry (centre, scale, outline radius), imshow's bilinear
 resampling and the 256-level colour map; the differences are within a few grey levels at the rim and do not change
-MEGnet's output on any component. End to end in the session (fixelMEG's FastICA, so no numeric reference), MEGnet
+MEGnet's output on any component. End to end in the session (FixelMEG's FastICA, so no numeric reference), MEGnet
 labels the components with the largest ECG and EOG correlations (|r| 0.91 and 0.93) as heart and eye blink, and
 ICLabel the EOG-correlated EEG component (r 0.97) as eye with probability 1.00. Fitting ICA on EEG alone used to
 fail (no EEG pre-whitening entry); it is fixed.
 
 Speed (browser, 4 threads): ICLabel 1.0 s for 15 components; MEGnet 3.9 s for 20 components of 80 s, including the
 first download of the networks (11.6 MB and 29.5 MB, cached afterwards by the browser).
-
-## DBS engine (ported from FixeLead)
-
-`validation/val_dbs.py` (needs antspyx 0.6.3, nibabel, pandas; data: mne-testing-data `subjects/sample/mri`, TemplateFlow
-MNI152NLin2009cAsym brain T1w + FreeSurfer aseg). Results in `validation/val_dbs.json`.
-
-**MNI normalisation on a real brain.** The `sample` brain is normalised to MNI152NLin2009cAsym and its FreeSurfer aseg
-is carried into MNI, then compared with FreeSurfer's aseg of the template (16 subcortical structures incl. ventral DC,
-which holds STN/SN). The aseg in the test data is 3 mm, which caps Dice for every method.
-
-| method | time | mean Dice | centroid error mean |
-|---|---|---|---|
-| ANTs Affine (antspyx) | 13 s | 0.687 | 2.16 mm |
-| ANTs SyN (antspyx default) | 41 s | 0.716 | 1.64 mm |
-| fixelMEG linear | 0.15 s | 0.694 | 2.12 mm |
-| fixelMEG ants_syn | 0.98 s | 0.725 | 1.74 mm |
-| fixelMEG fireants | 0.51 s | 0.727 | 1.73 mm |
-| fixelMEG elastix | 0.63 s | 0.708 | 1.91 mm |
-
-The input must be skull-stripped (the session uses the brainchop labels): with the skull on, the affine stage lands
-~6 mm off. The 2 mm template shipped in `web/dbs` gives the same accuracy as the 1 mm one (SyN centroid 1.71 mm).
-
-**Co-registration with known motion** (random ±12°, ±15 mm, 0.7×0.7×1.5 mm post-op grid, 3 cases; error at four
-STN/GPi-like points). The CT is a pseudo-CT built from the subject (HU per T1 tissue class, bone = T1-dark head voxels).
-
-| | fixelMEG rigid | ANTs Rigid |
-|---|---|---|
-| post-op CT | 0.055 mm (max 0.068), 0.66 s | 0.110 mm, 25 s |
-| post-op MRI | 0.021 mm (max 0.028), 0.61 s | 0.007 mm, 25 s |
-
-Changes from FixeLead found by these tests: the NMI now uses partial-volume binning (FixeLead's hard bins made the cost
-piecewise constant, so the search stalled) and the rigid search ends with a 2.5 mm-grid pass; post-op MRI error went
-from 0.12 to 0.02 mm. FixeLead's CerebNet / uniGradICON / ACAPULCO modes were stand-ins that scored like the affine
-(Dice 0.47–0.50 vs 0.46 with the skull on) and were not ported. A non-linear refinement after the rigid CT step added
-~1 mm of error on the pseudo-CT, so co-registration should stay rigid by default.
-
-In the browser (WASM, single-threaded engine code): normalisation linear 0.2 s, ants_syn 1.3 s; CT co-registration 1.1 s.
-
-**Electrode reconstruction and orientation** (`validation/val_dbs_leads.py`, results in `val_dbs_leads.json`). Two
-directional leads (FixeLead's artefact model: shaft bloom and an asymmetric marker 10.75 mm from the tip) are drawn
-into the pseudo-CT, moved rigidly onto a 0.5×0.5×1 mm grid and reconstructed end to end (normalise, co-register,
-detect, orient). 8 cases, 16 leads, none missed:
-
-| | tip | axis | segment-A rotation (mean / median / max) |
-|---|---|---|---|
-| DiODe v3 (default) | 0.58 mm (max 0.79) | 0.18° | 2.0° / 2.0° / 4.7° |
-| template NCC | | | 1.6° / 0.7° / 6.0° |
-| DiODe v2 | | | 2.1° / 2.1° / 5.4° |
-| centre of mass | | | 8.4° / 8.0° / 19.8° |
-
-About 0.6 mm of the tip error is the simulated artefact itself, which starts 0.6 mm beyond the physical tip.
-End to end takes 1.9 s natively. Changes from FixeLead found here: the tip is placed at the half-maximum of the
-intensity profile along the axis (the 4th-percentile end sat 2 mm inside the lead); the axis is re-fitted with unit
-weights on the inliers (the single RANSAC line and the bright marker tilted it by up to 8°); and the CT is
-co-registered to the T1 **with** skull (co-registering it to the skull-stripped T1 left up to 2.8 mm error).
-The session therefore keeps both: the full T1 for co-registration, the brainchop-stripped copy for normalisation.
-
-**SynthMorph** (`crates/fxcore/src/dbs/synthmorph.rs`, `validation/val_synthmorph.py`, results in
-`val_synthmorph.json`). The fp16 SynthMorph U-Net that FixeLead ships (`web/dbs/models/synthmorph_fp16.onnx`, 51 MB)
-runs in Rust (3-D convolutions on tiles of output voxels, so memory stays bounded). Network output vs onnxruntime on a
-(2, 32³) input: max abs difference 2.4e-6 (values up to 2.2), relative RMS 6.5e-7. On the aseg benchmark above:
-
-| method | time (native) | mean Dice | centroid error mean |
-|---|---|---|---|
-| fixelMEG ants_syn | 1.0 s | 0.725 | 1.74 mm |
-| SynthMorph 48³, FixeLead grid (centre 0, −44, −22) | 29 s | 0.696 | 1.92 mm |
-| SynthMorph 64³, FixeLead grid | 84 s | 0.720 | 1.78 mm |
-| SynthMorph 48³, grid centred on the basal ganglia (0, −18, 2) | 29 s | **0.732** | **1.66 mm** |
-
-FixeLead's 96 mm grid sits on the cerebellum and misses most of the striatum, so fixelMEG centres it on the basal
-ganglia. SynthMorph is offered as an optional method: slightly more accurate than SyN here, but about 30 times slower
-(~80 s in the browser including the model download, vs 1.3 s for SyN).
-
-**Atlas library.** FixeLead's 77 MNI152 surface-mesh atlases (`web/dbs/atlases`, FOCUS 100 µm by default) load on
-demand on the DBS page. Contacts are labelled in Rust (`dbs/meshatlas.rs`): inside tests by ray parity on triangles
-bucketed by their y–z extent (99.7 % of FOCUS's own interior sample points test inside, 37 k tests in 65 ms), exact
-point-to-triangle distance for the nearest structure, and spherical-VTA overlap from inside tests on an r/6 grid.
-
-**Registration QC** (`crates/fxcore/src/dbs/qc.rs`, `session_dbs_qc.rs`, `validation/val_dbs_qc.py`, results in
-`val_dbs_qc.json`). Both images of each registration are resampled onto one 1 mm world grid (pre-op space for the
-co-registration, MNI for the normalisation) and compared there: Studholme NMI and correlation (whole brain and the
-subcortical box), thin-edge agreement (exact EDT, unit-tested against brute force), the Jacobian determinant of the
-MNI → native map, the warp magnitude, the residual shift (the translation per axis that would still raise NMI, ±4 mm,
-parabolic peak) and, when the patient has a segmentation (brainchop labels or a loaded aseg), the Dice overlap of the
-patient's deep structures carried into MNI with TemplateFlow's aseg of the template. Case: the sample subject and a
-pseudo-CT moved by a random rigid motion (as for the electrodes); SyN + rigid CT co-registration, QC in 5.8 s natively.
-
-| | value |
-|---|---|
-| co-registration NMI (header alignment → result) | 1.008 → 1.101, residual shift 0.01 mm, status pass |
-| normalisation: subcortical NCC / brain Dice / folding | 0.913 / 0.902 / 0 % |
-| normalisation: Dice of 17 deep structures (mean) | 0.732 (val_dbs.py's independent evaluation of the same SyN: 0.725) |
-| Dice recomputed in numpy from the exported label grids | identical (max difference 0) |
-| residual shift after composing a known 1.5–3 mm translation into a transform (8 cases) | recovered within 0.29 mm on average (max 0.72 mm) |
-
-Every perturbation leaves "pass" (1.5 mm → check, 2–3 mm → check or fail). Edge distances between a CT and a T1 (or a
-template and another brain) mark different boundaries, so they are shown but not graded; the grades use the residual
-shift, the NMI gain over the header alignment, subcortical correlation, folding and Dice.

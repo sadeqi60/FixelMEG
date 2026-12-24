@@ -2,9 +2,9 @@
 // points and line weights, written as PNG (with DPI metadata), TIFF, SVG or PDF.
 import { hooks, download } from './fig.js';
 import { modalIn, modalOut } from './motion.js';
-import { palette, printPalette } from './theme.js';
+import { palette, printPalette, PUB_FONT } from './theme.js';
 
-const PRESETS = [['89', 'single column · 89 mm'], ['120', '1.5 column · 120 mm'], ['183', 'double column · 183 mm'], ['custom', 'custom width']];
+const PRESETS = [['89', 'Single column · 89 mm'], ['120', '1.5 columns · 120 mm'], ['183', 'Double column · 183 mm'], ['custom', 'Custom width']];
 const PX_PER_MM = 96 / 25.4;
 const BASE_PX = 11; // figure base font size on screen (px)
 let last = { width: '89', custom: 140, height: 0, dpi: 600, pt: 7, lw: 1, bg: 'white', fmt: 'png' };
@@ -14,8 +14,8 @@ export function pubSetup(fig, o) {
   const wmm = o.width === 'custom' ? +o.custom : +o.width;
   const [w0, h0] = fig.size();
   const w = Math.round(wmm * PX_PER_MM), h = Math.round(o.height > 0 ? o.height * PX_PER_MM : w * Math.min(1.4, h0 / w0));
-  const base = o.bg === 'dark' ? { ...palette('dark'), bg: '#0d1530' } : { ...printPalette(), bg: o.bg === 'transparent' ? 'rgba(255,255,255,0)' : '#ffffff' };
-  const pal = { ...base, transparent: o.bg === 'transparent', fscale: (o.pt * 96 / 72) / BASE_PX, lwscale: o.lw, print: true };
+  const base = o.bg === 'dark' ? { ...palette('dark'), bg: '#141415' } : { ...printPalette(), bg: o.bg === 'transparent' ? 'rgba(255,255,255,0)' : '#ffffff' };
+  const pal = { ...base, font: PUB_FONT, transparent: o.bg === 'transparent', fscale: (o.pt * 96 / 72) / BASE_PX, lwscale: o.lw, print: true };
   return { w, h, pal, scale: o.dpi / 96, wmm, hmm: h / PX_PER_MM };
 }
 
@@ -92,18 +92,18 @@ export function openPublication(fig) {
     document.body.appendChild(dlg);
   }
   const o = { ...last };
-  dlg.innerHTML = `<div class="pub-card glass-card">
+  dlg.innerHTML = `<div class="pub-card card">
     <div class="card-head"><h3>Publication export</h3><span class="note">${fig.spec.title}</span><button class="btn small" data-a="close">✕</button></div>
     <div class="pub-body">
       <div class="pub-form form col">
-        <label>width<select data-k="width">${PRESETS.map(([v, l]) => `<option value="${v}"${v === o.width ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-        <label>custom width (mm)<input data-k="custom" type="number" min="30" max="500" step="1" value="${o.custom}"></label>
-        <label>height (mm, 0 = keep aspect)<input data-k="height" type="number" min="0" max="400" step="1" value="${o.height}"></label>
-        <label>resolution<select data-k="dpi">${[300, 600, 1200].map(d => `<option value="${d}"${d === o.dpi ? ' selected' : ''}>${d} dpi${d === 300 ? ' (photos)' : d === 600 ? ' (combination art)' : ' (line art)'}</option>`).join('')}</select></label>
-        <label>base font size (pt)<select data-k="pt">${[5, 6, 7, 8, 9, 10, 11, 12].map(p => `<option value="${p}"${p === o.pt ? ' selected' : ''}>${p} pt${p === 7 ? ' (Nature, Cell)' : p === 8 ? ' (Science, J Neurosci)' : ''}</option>`).join('')}</select></label>
-        <label>line weight<select data-k="lw">${[[0.75, 'thin'], [1, 'normal'], [1.5, 'bold'], [2, 'heavy']].map(([v, l]) => `<option value="${v}"${v === o.lw ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-        <label>background<select data-k="bg"><option value="white">white</option><option value="transparent">transparent</option><option value="dark">dark</option></select></label>
-        <label>format<select data-k="fmt"><option value="png">PNG (with DPI)</option><option value="tiff">TIFF (uncompressed)</option><option value="svg">SVG (vector)</option><option value="pdf">PDF (vector, Typst)</option></select></label>
+        <label>Width<select data-k="width">${PRESETS.map(([v, l]) => `<option value="${v}"${v === o.width ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Custom width (mm)<input data-k="custom" type="number" min="30" max="500" step="1" value="${o.custom}"></label>
+        <label>Height (mm, 0 = keep aspect)<input data-k="height" type="number" min="0" max="400" step="1" value="${o.height}"></label>
+        <label>Resolution<select data-k="dpi">${[300, 600, 1200].map(d => `<option value="${d}"${d === o.dpi ? ' selected' : ''}>${d} dpi${d === 300 ? ' (photos)' : d === 600 ? ' (combination art)' : ' (line art)'}</option>`).join('')}</select></label>
+        <label>Base font size (pt)<select data-k="pt">${[5, 6, 7, 8, 9, 10, 11, 12].map(p => `<option value="${p}"${p === o.pt ? ' selected' : ''}>${p} pt${p === 7 ? ' (Nature, Cell)' : p === 8 ? ' (Science, J Neurosci)' : ''}</option>`).join('')}</select></label>
+        <label>Line weight<select data-k="lw">${[[0.75, 'Thin'], [1, 'Normal'], [1.5, 'Bold'], [2, 'Heavy']].map(([v, l]) => `<option value="${v}"${v === o.lw ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Background<select data-k="bg"><option value="white">White</option><option value="transparent">Transparent</option><option value="dark">Dark</option></select></label>
+        <label>Format<select data-k="fmt"><option value="png">PNG (with DPI)</option><option value="tiff">TIFF (uncompressed)</option><option value="svg">SVG (vector)</option><option value="pdf">PDF (vector, Typst)</option></select></label>
         <p class="hint pub-info"></p>
         <button class="btn primary wide" data-a="go">Export</button>
       </div>

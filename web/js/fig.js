@@ -21,8 +21,8 @@ export const bus = {
 
 export const figures = new Map();
 export const hooks = { pdf: null, pdfSized: null, pub: null, annotationsChanged: null, reportChanged: null, mesh: null };
-/** Annotation colours (cycled with the palette button on a pinned note). */
-export const ANNO_COLORS = ['#FA4616', '#2f6bff', '#13a36e', '#a64dff', '#e0a100', '#e8336d'];
+/** Annotation colors (cycled with the palette button on a pinned note). */
+export const ANNO_COLORS = ['#FA4616', '#0ea5e9', '#22a06b', '#9b6cf0', '#d19a21', '#e0559b'];
 const CONN_STYLES = ['curve', 'elbow', 'straight'];
 /** The figure under the pointer (for the P shortcut). */
 let hovered = null;
@@ -91,7 +91,7 @@ export class Figure {
           <button class="tool" data-a="pin" title="Pin annotations: click a point (or Alt+click, or press P while hovering)">${icon('pin')}</button>
           <button class="tool rep-tog on" data-a="rep" title="Included in the PDF report (click to leave it out)">${icon('report')}</button>
           <div class="menu"><button class="tool" data-a="dl" title="Export this figure">${icon('dl')}</button>
-            <div class="menu-pop"><button data-x="pub" class="pub-btn">Publication figure…</button><button data-x="svg">SVG vector</button><button data-x="pdf">PDF (Typst)</button><button data-x="png">PNG image</button><button data-x="csv">CSV data</button><button data-x="json">JSON data</button>${spec.meshes ? '<hr><button data-x="mesh-gltf">3D mesh · glTF</button><button data-x="mesh-ply">3D mesh · PLY (colours)</button><button data-x="mesh-obj">3D mesh · OBJ</button>' : ''}</div></div>
+            <div class="menu-pop"><button data-x="pub" class="pub-btn">Publication figure…</button><button data-x="svg">SVG vector</button><button data-x="pdf">PDF (Typst)</button><button data-x="png">PNG image</button><button data-x="csv">CSV data</button><button data-x="json">JSON data</button>${spec.meshes ? '<hr><button data-x="mesh-gltf">3D mesh · glTF</button><button data-x="mesh-ply">3D mesh · PLY (colors)</button><button data-x="mesh-obj">3D mesh · OBJ</button>' : ''}</div></div>
         </div>
       </div>
       <div class="fig-body">
@@ -300,10 +300,10 @@ export class Figure {
   clearSelection() { this.sel = null; this.selEl.classList.remove('show'); this.spec.select?.(null, this); this.drawOverlay(); }
 
   // --------------------------------------------------------- annotations
-  // A pinned annotation keeps the hover content (rich HTML with the ROI colour
+  // A pinned annotation keeps the hover content (rich HTML with the ROI color
   // swatch) until it is edited. It has a draggable label, a draggable anchor
   // (dropping it re-reads the hover content at the new point), a connector whose
-  // shape (curve / elbow / straight) and colour can be changed, and edit / delete
+  // shape (curve / elbow / straight) and color can be changed, and edit / delete
   // buttons. All of it is saved in the session and drawn into every export.
   anchorFor(p, hit) {
     if (hit?.anchor) return { ...hit.anchor };
@@ -381,7 +381,7 @@ export class Figure {
       let el = this.annoEl.querySelector(`.anno[data-id="${a.id}"]`);
       if (!el) {
         el = document.createElement('div'); el.className = 'anno'; el.dataset.id = a.id;
-        el.innerHTML = `<div class="anno-t"></div><div class="anno-bar"><button data-b="edit" title="Edit text (or double-click)">${icon('edit')}</button><button data-b="color" title="Colour">${icon('palette')}</button><button data-b="conn" title="Connector shape: curve, elbow, straight">${icon('conn')}</button><button data-b="del" title="Delete">${icon('x')}</button></div>`;
+        el.innerHTML = `<div class="anno-t"></div><div class="anno-bar"><button data-b="edit" title="Edit text (or double-click)">${icon('edit')}</button><button data-b="color" title="Color">${icon('palette')}</button><button data-b="conn" title="Connector shape: curve, elbow, straight">${icon('conn')}</button><button data-b="del" title="Delete">${icon('x')}</button></div>`;
         const pt = document.createElement('div'); pt.className = 'anno-pt'; pt.dataset.id = a.id; pt.title = 'Drag to move the anchor';
         this.annoEl.append(el, pt);
         this.bindAnno(el, pt);
@@ -511,7 +511,7 @@ export class Figure {
   }
 
   // --------------------------------------------------------------- export
-  size() { return this._sizeOverride || [Math.max(320, this.body.clientWidth || 640), Math.max(220, this.body.clientHeight || 360)]; }
+  size() { return this._sizeOverride || [Math.max(320, this.body.clientWidth || 640), Math.max(160, this.body.clientHeight || this.spec.height || 360)]; }
   toSVG(pal = printPalette(), size) {
     const [w, h] = size || this.size();
     if (this.spec.toSVG) return this.spec.toSVG(pal, w, h, this);
@@ -529,7 +529,7 @@ export class Figure {
     if (this.spec.toPNG) return this.spec.toPNG(scale, pal, this);
     const c = document.createElement('canvas'); c.width = Math.round(w * scale); c.height = Math.round(h * scale);
     const ctx = c.getContext('2d');
-    if (!pal.transparent) { ctx.fillStyle = pal.print ? pal.bg : pal.mode === 'dark' ? '#0d1530' : '#ffffff'; ctx.fillRect(0, 0, c.width, c.height); }
+    if (!pal.transparent) { ctx.fillStyle = pal.print ? pal.bg : pal.mode === 'dark' ? pal.paper : '#ffffff'; ctx.fillRect(0, 0, c.width, c.height); }
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.save(); if (this.spec.zoom === 'px') ctx.transform(this.pz.k, 0, 0, this.pz.k, this.pz.tx, this.pz.ty);
     const L = this.spec.render(ctx, w, h, this, pal); ctx.restore();
