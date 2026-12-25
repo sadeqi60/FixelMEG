@@ -9,8 +9,11 @@ import { UnrealBloomPass } from '../vendor/post/postprocessing/UnrealBloomPass.j
 import { OutputPass } from '../vendor/post/postprocessing/OutputPass.js';
 import { $, S, eng, esc, toast, job, record } from './core.js';
 import { bus } from './fig.js';
-import { fig3d, atlasInfo, ensureAtlas } from './anat.js';
-import { cmaps, palette, mode } from './theme.js';
+import { fig3d, atlasInfo, ensureAtlas, flatFor } from './anat.js';
+import { faceSwitch } from './duo.js';
+import { drawFlat, flatHit } from './flatmap.js';
+import { SvgCtx } from './svgctx.js';
+import { cmaps, palette, mode, css } from './theme.js';
 import * as P from './plots.js';
 
 const BANDS = [['delta', 1, 4], ['theta', 4, 8], ['alpha', 8, 13], ['beta', 13, 30], ['gamma', 30, 45]];
@@ -28,8 +31,11 @@ const EX = {
   colorBy: 'atlas', sensorBy: 'type', band: 2, explode: 0, glass: 0.16, src: null, bloom: true, motion: !reduced,
   sel: null, hov: null, playing: false,
   hemi: [], deep: [], sens: null, nodes: null, links: null, lattice: null, head: null,
+  face: 'solid', flat: null, fills: [],
   pal: null, palTex: null, sensors: [], sites: [], psd: {}, raw: null, rpsd: {}, psdBand: 2, deepPsd: {},
 };
+const isFlat = () => EX.face === 'flat';
+let flatCv = null, flatDirty = false;
 S.explorer = EX;
 EX.pick = (px, py) => pickAt(px, py);
 
@@ -150,7 +156,7 @@ const fEx = fig3d($('f-explorer'), {
     const h = pickAt(px, py);
     setHover(h); cursor(h);
     if (!h) return null;
-    return { html: tipHtml(h), text: entityName(h), anchor: { space: '3d', p: h.point } };
+    return { html: tipHtml(h), text: entityName(h), anchor: h.point ? { space: '3d', p: h.point } : { space: 'px', x: px, y: py } };
   },
   click(px, py, hit, fig, e) { select(pickAt(px, py), true); },
   leave() { setHover(null); cursor(null); },
@@ -160,6 +166,7 @@ scene.controls.autoRotateSpeed = 0.6;
 fEx.host.classList.add('explorer-fig');
 setupComposer();
 buildOverlay();
+setupFlat();
 
 function setupComposer() {
   const r = scene.renderer;
@@ -177,16 +184,79 @@ function setupComposer() {
   scene.scene.background = new THREE.Color(palette().paper);
   scene.resize();
 }
+// ------------------------------------------------------------- flat map
+// The same stage as a flat map: side views of both hemispheres with the regions in their current colors. Hovering,
+// selecting, the inspector and playback work as they do in 3D; layers that only exist in space are set aside.
+function setupFlat() {
+  flatCv = document.createElement('canvas'); flatCv.className = 'ex-flat'; flatCv.hidden = true;
+  fEx.body.querySelector('.view3d').after(flatCv);
+  new ResizeObserver(() => { flatDirty = true; }).observe(fEx.body);
+  // notes stay with the drawing they were pinned on
+  const at = fEx.anchorPx.bind(fEx);
+  fEx.anchorPx = (a, L) => (a?.space === '3d') === isFlat() ? null : at(a, L);
+  const sp = fEx.spec, svg = sp.toSVG, png = sp.toPNG;
+  sp.toSVG = (pal, w, h, fig) => {
+    if (!isFlat()) return svg(pal, w, h, fig);
+    const ctx = new SvgCtx(w, h); paintFlat(ctx, w, h, pal); fig.drawAnnosCtx(ctx, null, pal); return ctx.toString(pal.bg);
+  };
+  sp.toPNG = (scale, pal, fig) => {
+    if (!isFlat()) return png(scale, pal, fig);
+    const [w, h] = fig.size(), c = document.createElement('canvas'), ctx = c.getContext('2d'); c.width = w * scale; c.height = h * scale;
+    if (!pal.transparent) { ctx.fillStyle = pal.paper; ctx.fillRect(0, 0, c.width, c.height); }
+    ctx.setTransform(scale, 0, 0, scale, 0, 0); paintFlat(ctx, w, h, pal); fig.drawAnnosCtx(ctx, null, pal); return c.toDataURL('image/png');
+  };
+  const state = sp.saveState, back = sp.restoreState;
+  sp.saveState = () => ({ ...state(), face: EX.face });
+  sp.restoreState = (st) => { back(st); if (st.face) setFace(st.face); };
+}
+export async function setFace(face) {
+  EX.face = face;
+  OV.face.show(face); fEx.host.classList.toggle('is-flat', isFlat());
+  fEx.body.querySelector('.view3d').style.visibility = isFlat() ? 'hidden' : '';
+  flatCv.hidden = !isFlat();
+  if (isFlat()) await loadFlat();
+  setHover(null); scene.dirty = flatDirty = true; fEx.drawOverlay(); drawLegend();
+}
+/** Outlines for the current atlas: made by the engine for a subject, shipped with the template. */
+async function loadFlat() {
+  if (!EX.src || !EX.a) return;
+  const key = EX.src.template ? 'template' : EX.atlas;
+  if (EX.flat?.key === key && EX.flat.src === EX.src) return;
+  const views = key === 'template' ? (await (await fetch(new URL('../template/flat.json', import.meta.url))).json()).views : (await flatFor(key)).views;
+  EX.flat = { key, src: EX.src, views }; flatDirty = true;
+}
+function paintFlat(ctx, w, h, pal) {
+  if (!EX.flat?.views?.length) {
+    ctx.fillStyle = pal.dim; ctx.font = `13px ${pal.font}`; ctx.textAlign = 'center';
+    ctx.fillText(EX.flat ? 'This atlas has no cortical regions. Pick a cortical atlas, or switch to 3D.' : '', w / 2, h / 2);
+    return null;
+  }
+  const hov = EX.hov?.kind === 'roi' ? EX.hov.p : bus.get('roi')?.atlas === EX.atlas && EX.atlas != null ? bus.get('roi').p : -1;
+  return drawFlat(ctx, w, h, pal, { views: EX.flat.views, colors: EX.fills, mode: 'atlas', hi: EX.sel?.kind === 'roi' ? EX.sel.p : hov, hi2: hov });
+}
+/** The part of the stage that the bars and the inspector leave free: x, y, width, height. */
+function freeStage() {
+  const w = fEx.body.clientWidth, h = fEx.body.clientHeight, side = document.body.classList.contains('drawer-pinned') && innerWidth > 760 ? $('drawer').offsetWidth + 16 : 0;
+  return [16, 64, w - side - 32, h - 64 - 80];
+}
+function drawStage() {
+  flatDirty = false;
+  const w = fEx.body.clientWidth, h = fEx.body.clientHeight, k = devicePixelRatio || 1, [x, y, fw, fh] = freeStage();
+  if (flatCv.width !== Math.round(w * k) || flatCv.height !== Math.round(h * k)) { flatCv.width = Math.round(w * k); flatCv.height = Math.round(h * k); }
+  const g = flatCv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, flatCv.width, flatCv.height); g.setTransform(k, 0, 0, k, x * k, y * k);
+  EX.flatL = fw > 50 && fh > 50 ? { L: paintFlat(g, fw, fh, palette()), x, y } : null;
+}
+
 /** Keep the brain in the middle of the part of the stage that the inspector leaves free. */
 function centerStage(w = scene.el.clientWidth, h = scene.el.clientHeight) {
   const off = document.body.classList.contains('drawer-pinned') && innerWidth > 760 ? ($('drawer').offsetWidth + 16) / 2 : 0;
   if (w && h) scene.camera.setViewOffset(w, h, off, 0, w, h);
-  scene.dirty = true;
+  scene.dirty = flatDirty = true;
 }
 new MutationObserver(() => centerStage()).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 /** Repaint the stage for the current theme. */
 export function themeChanged() {
-  scene.scene.background = new THREE.Color(palette().paper);
+  scene.scene.background = new THREE.Color(palette().paper); flatDirty = true;
   if (!EX.built) { scene.dirty = true; return; }
   EX.root.traverse(o => {
     const m = o.material; if (!m) return;
@@ -206,6 +276,7 @@ let flight = null, t0 = performance.now(), lastPlay = 0;
 function tick(now) {
   requestAnimationFrame(tick);
   if (!EX.built || !fEx.body.offsetParent) return;
+  if (isFlat() && flatDirty) drawStage();
   const t = (now - t0) / 1000;
   let live = false;
   if ((EX.motion && EX.links?.visible) || (EX.sel && !reduced)) { setU('uTime', t); live = true; }
@@ -220,7 +291,7 @@ function tick(now) {
     bus.set('time', tc + s.tstep * Math.max(1, Math.round(0.004 / s.tstep)) > end ? s.tmin : tc + s.tstep * Math.max(1, Math.round(0.004 / s.tstep)), 'explorer');
   }
   if (scene.controls.autoRotate) live = true;
-  if (live) scene.dirty = true;
+  if (live && !isFlat()) scene.dirty = true;
 }
 requestAnimationFrame(tick);
 function setU(name, v) {
@@ -326,6 +397,7 @@ export async function build(force = false) {
     EX.built = true;
     themeLines();
     if (EX.sel?.kind === 'roi' && EX.sel.atlas !== EX.atlas) EX.sel = null;
+    if (isFlat()) await loadFlat();
     recolor(); applyLayers(); applyExplode();
     if (!EX.viewed) { homeView(); EX.viewed = true; }
     refreshOverlay();
@@ -537,13 +609,13 @@ function parcelValues() {
 }
 function recolor() {
   if (!EX.pal || !EX.a) return;
-  const n = EX.np, a = EX.a, pv = parcelValues(); EX.pv = pv;
+  const n = EX.np, a = EX.a, pv = parcelValues(); EX.pv = pv; EX.fills = []; flatDirty = true;
   for (let l = 0; l < n; l++) {
     let c = a.colors[l] || [180, 180, 180], e = 0.5;
     if (pv.vals && pv.kind === 'modules') { c = MODULES[pv.vals[l] % MODULES.length]; e = 0.62; }
     else if (pv.vals && pv.lo != null) {
       const v = pv.vals[l];
-      if (!Number.isFinite(v)) { c = [120, 130, 160]; e = 0.06; }
+      if (!Number.isFinite(v)) { c = [120, 130, 160]; e = 0.06; EX.fills[l] = palette().neutral; }
       else { const u = Math.max(0, Math.min(1, (v - pv.lo) / (pv.hi - pv.lo || 1))); c = pv.kind === 'peakfreq' ? cmaps.viridis(u) : cmaps.magma(0.25 + 0.75 * u); e = 0.15 + 0.85 * u * u; }
     }
     else if (pv.vals) {
@@ -551,10 +623,12 @@ function recolor() {
       c = pv.signed ? cmaps.ufdiv(0.5 + 0.5 * Math.sign(x) * (0.25 + 0.75 * ax)) : cmaps.ufheat(0.3 + 0.68 * ax);
       e = 0.08 + 0.92 * ax * ax;
     } else {
+      EX.fills[l] = c;
       // the cortex reads as one pale shell with a tint per region, so the deep structures and links stay visible inside it
       const m = (c[0] + c[1] + c[2]) / 3, sh = [184, 212, 255], mix = EX.sites.length || EX.links ? 0.5 : 0.42;
       c = c.map((x, d) => Math.max(0, Math.min(255, m + (x - m) * 1.35)) * (1 - mix) + sh[d] * mix); e = 0.3;
     }
+    EX.fills[l] ??= c;
     const cl = lin(c), boost = pv.vals && pv.kind !== 'modules' ? 1 + (pv.lo != null ? 0.7 : 1.4) * e : 1.15;
     EX.pal[l * 4] = cl.r * boost; EX.pal[l * 4 + 1] = cl.g * boost; EX.pal[l * 4 + 2] = cl.b * boost; EX.pal[l * 4 + 3] = e;
   }
@@ -641,6 +715,10 @@ function applyExplode() {
 // --------------------------------------------------------------- picking
 function pickAt(px, py) {
   if (!EX.built) return null;
+  if (isFlat()) {
+    const f = EX.flatL, hit = f?.L ? flatHit(f.L, px - f.x, py - f.y) : -1;
+    return hit === -1 ? null : { kind: 'roi', atlas: EX.atlas, p: hit.p };
+  }
   const objs = [];
   if (EX.layers.sensors) objs.push(...sensMeshes());
   if (EX.layers.net && EX.nodes) objs.push(EX.nodes);
@@ -683,14 +761,14 @@ function tipHtml(h) {
 }
 function hiParcel() { return EX.sel?.kind === 'roi' ? EX.sel.p : -9; }
 function setHover(h) {
-  EX.hov = h;
+  EX.hov = h; flatDirty = true;
   const hp = h?.kind === 'roi' ? h.p : (bus.get('roi')?.atlas === EX.atlas ? bus.get('roi').p : -9);
   EX.hemi.forEach(x => { x.front.material.uniforms.uHov.value = hp; x.back.material.uniforms.uHov.value = hp; });
   sensU('uHov', h?.kind === 'sensor' ? h.i : null);
   scene.dirty = true;
 }
 function select(h, fly = false) {
-  EX.sel = h && h.kind !== 'cortex' ? { ...h } : null;
+  EX.sel = h && h.kind !== 'cortex' ? { ...h } : null; flatDirty = true;
   const sp = hiParcel();
   EX.hemi.forEach(x => { for (const m of [x.front, x.back]) { m.material.uniforms.uSel.value = sp; m.material.uniforms.uFocus.value = sp >= 0 ? 1 : 0; } });
   EX.deep.forEach((d, i) => { d.material.uniforms.uSel.value = EX.sel?.kind === 'deep' && EX.sel.i === i ? 0 : -9; });
@@ -738,6 +816,7 @@ function buildOverlay() {
   const stop = (el) => ['pointerdown', 'pointerup', 'pointermove', 'click', 'dblclick', 'wheel'].forEach(ev => el.addEventListener(ev, e => e.stopPropagation()));
   const chip = (attr, label, on = false, title = '') => `<button type="button" class="chip${on ? ' on' : ''}" ${attr}${title ? ` title="${title}"` : ''}>${label}</button>`;
   const dock = document.createElement('div'); dock.className = 'ex-dock';
+  const face = faceSwitch(EX.face, (f) => setFace(f)); face.classList.add('large');
   dock.innerHTML = `<button type="button" class="btn ex-trigger" aria-expanded="false">View and tools</button><div class="ex-panel">
     ${[['ant', 'Ant'], ['post', 'Post'], ['left', 'Left'], ['right', 'Right'], ['sup', 'Sup']].map(([k, l]) => chip(`data-v="${k}"`, l)).join('')}${chip('id="ex-reset"', 'Reset')}${chip('id="ex-spin"', 'Rotate')}<span class="ex-sep"></span>
     ${LAYERS.map(([k, l]) => chip(`data-l="${k}"`, l, EX.layers[k])).join('')}<span class="ex-sep"></span>
@@ -747,8 +826,9 @@ function buildOverlay() {
   foot.innerHTML = `<div class="ex-left"><div class="ex-legend" id="ex-legend"></div><div class="ex-stats" id="ex-stats"></div></div>
     <div class="ex-center"><div class="ex-modes ex-bandbar" id="ex-bands">${BANDS.map(([n, lo, hi], b) => chip(`data-b="${b}"`, n[0].toUpperCase() + n.slice(1), b === EX.psdBand, `${lo}–${hi} Hz`)).join('')}${chip('data-b="peak"', 'Alpha peak', false, 'Alpha peak frequency, 7–14 Hz')}</div>
     <div class="ex-modes" id="ex-color" role="group" aria-label="Color regions by">${MODES.map(([k, l]) => chip(`data-c="${k}"`, l, EX.colorBy === k)).join('')}</div></div>`;
+  dock.prepend(face); ['pointerdown', 'pointerup', 'wheel'].forEach(ev => face.addEventListener(ev, e => e.stopPropagation()));
   [dock, foot].forEach(el => { body.appendChild(el); [...el.querySelectorAll('.ex-trigger, .ex-panel, .ex-modes, .ex-legend, .ex-stats')].forEach(stop); });
-  OV = { bar: dock, foot, info: $('ex-info'), legend: foot.querySelector('#ex-legend'), stats: foot.querySelector('#ex-stats'), bands: foot.querySelector('#ex-bands') };
+  OV = { bar: dock, foot, face, info: $('ex-info'), legend: foot.querySelector('#ex-legend'), stats: foot.querySelector('#ex-stats'), bands: foot.querySelector('#ex-bands') };
   const trig = dock.querySelector('.ex-trigger');
   trig.onclick = () => trig.setAttribute('aria-expanded', dock.classList.toggle('open'));
   dock.querySelectorAll('[data-v]').forEach(b => b.onclick = () => view(b.dataset.v));
@@ -847,7 +927,7 @@ function drawLegend() {
     const stops = [...Array(9).keys()].map(i => i / 8), cm = pv.signed ? (u) => cmaps.ufdiv(u) : (u) => cmaps.ufheat(0.3 + 0.68 * u);
     html = `<b>${pv.kind === 'hubs' ? 'Node strength' : pv.kind === 'peak' ? `Peak ${esc(pv.unit)}` : esc(pv.unit)}</b><div class="ex-ramp" style="background:linear-gradient(90deg,${stops.map(u => `rgb(${cm(u).map(x => x | 0)})`).join(',')})"></div><div class="ex-ticks"><span>${pv.signed ? P.fmt(-pv.max) : 0}</span><span>${P.fmt(pv.max)}</span></div>`;
   }
-  if (EX.sens && EX.layers.sensors) {
+  if (EX.sens && EX.layers.sensors && !isFlat()) {
     const sm = sensorMode(), sb = sm === 'peak' ? 'Sensors: alpha peak frequency (7 → 14 Hz, viridis)' : sm === 'band' ? `Sensors: relative ${BANDS[EX.colorBy === 'spectra' ? EX.psdBand : EX.band][0]} power (low → high)` : sm === 'flags' ? 'Sensors: <i style="color:#f2696d">bad</i> · <i style="color:#f5a524">model-flagged</i> · ok' : `Sensors: ${[['mag', 'MEG', '#8594a8'], ['eeg', 'EEG', '#5cb894']].filter(([k]) => EX.sites.some(s => s.ch.some(c => c.kind === k || (k === 'mag' && c.kind === 'grad')))).map(([, l, c]) => `<i style="color:${c}">${l}</i>`).join(' · ')} · <i style="color:#f2696d">bad</i>`;
     html += `<div class="ex-sub">${sb}</div>`;
   }
@@ -1090,8 +1170,8 @@ $('ex-glass')?.addEventListener('input', () => { EX.glass = +$('ex-glass').value
 $('ex-bloom')?.addEventListener('change', () => { EX.bloom = $('ex-bloom').checked; scene.dirty = true; });
 $('ex-motion')?.addEventListener('change', () => { EX.motion = $('ex-motion').checked; if (EX.links) EX.links.material.uniforms.uFlow.value = EX.motion ? 1 : 0; scene.dirty = true; });
 $('ex-shot')?.addEventListener('click', () => {
-  scene.draw(); const url = scene.renderer.domElement.toDataURL('image/png');
-  const a = document.createElement('a'); a.href = url; a.download = 'fixelmeg-explorer.png'; a.click();
+  scene.draw(); const url = isFlat() ? fEx.toPNG(2) : scene.renderer.domElement.toDataURL('image/png');
+  const a = document.createElement('a'); a.href = url; a.download = 'fixelfellow-explorer.png'; a.click();
 });
 
 // ------------------------------------------------------------ live links

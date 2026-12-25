@@ -1,4 +1,4 @@
-// FixelMEG UI controller: app shell (theme, drawer, navigation, inspector,
+// FixelFellow UI controller: app shell (theme, drawer, navigation, inspector,
 // notes) and the Data / Preprocessing / Evoked steps. MRI, coregistration,
 // source imaging and connectivity live in anat.js. All processing happens in
 // the Rust/WASM engine worker.
@@ -35,8 +35,8 @@ import { initForms } from './forms.js';
 
 // ================================================================ shell
 const THEME_KEY = 'fx-theme';
-$('logo').innerHTML = lockupSVG(40, { small: true, cls: 'logo' });
-$('loader-logo').innerHTML = markSVG(72, { cls: 'loader-logo' });
+$('logo').innerHTML = lockupSVG(40, { small: true, cls: 'logo', live: true });
+$('loader-logo').innerHTML = markSVG(72, { cls: 'loader-logo', live: true });
 $('theme-toggle').onclick = (e) => MO.themeSwap(e.currentTarget, () => {
   const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = t; try { localStorage.setItem(THEME_KEY, t); } catch (e) { }
@@ -135,7 +135,7 @@ function renderNotes() {
   $('notes-list').querySelectorAll('.note-item').forEach(el => {
     const { f, a } = items[+el.dataset.k];
     el.querySelector('[data-del]').onclick = (e) => { e.stopPropagation(); f.removeAnno(a.id); };
-    el.onclick = () => { showView(f.section); f.host.scrollIntoView({ behavior: 'smooth', block: 'center' }); f.host.animate([{ boxShadow: '0 0 0 3px #FA4616' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 1200 }); };
+    el.onclick = () => { showView(f.section); if (f.off) f.duo.set(f === f.duo.f.flat ? 'flat' : 'solid', true); f.host.scrollIntoView({ behavior: 'smooth', block: 'center' }); f.host.animate([{ boxShadow: '0 0 0 3px #FA4616' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 1200 }); };
   });
 }
 hooks.annotationsChanged = renderNotes;
@@ -856,4 +856,4 @@ initLayout();
 initForms();
 initReferences();
 showView('explore');
-window.fixelmeg = { S, eng, bus, figures };
+window.fixelfellow = window.fixelmeg = { S, eng, bus, figures };

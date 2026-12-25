@@ -19,12 +19,12 @@ export function init(ui) {
   wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') { open(false); btn.focus(); } });
   wrap.querySelector('.menu-list').addEventListener('click', (e) => { if (e.target.closest('button, label')) setTimeout(() => open(false), 0); });
   wrap.querySelectorAll('[data-x]').forEach(b => b.onclick = () => exportSection(section, b.dataset.x));
-  $('exp-all-json').onclick = () => download('fixelmeg-results.json', JSON.stringify(allJson(), null, 1), 'application/json');
-  $('exp-all-csv').onclick = () => zipDownload('fixelmeg-tables.zip', Object.keys(SECTION_NAMES).flatMap(s => sectionCsv(s).map(([n, t]) => [`${s}/${n}`, t])));
-  $('exp-all-svg').onclick = () => zipDownload('fixelmeg-figures-svg.zip', Object.keys(SECTION_NAMES).flatMap(s => sectionSvg(s).map(([n, t]) => [`${s}/${n}`, t])));
+  $('exp-all-json').onclick = () => download('fixelfellow-results.json', JSON.stringify(allJson(), null, 1), 'application/json');
+  $('exp-all-csv').onclick = () => zipDownload('fixelfellow-tables.zip', Object.keys(SECTION_NAMES).flatMap(s => sectionCsv(s).map(([n, t]) => [`${s}/${n}`, t])));
+  $('exp-all-svg').onclick = () => zipDownload('fixelfellow-figures-svg.zip', Object.keys(SECTION_NAMES).flatMap(s => sectionSvg(s).map(([n, t]) => [`${s}/${n}`, t])));
 }
 
-export function sectionFigures(sec) { return [...figures.values()].filter(f => f.section === sec && f.ready()); }
+export function sectionFigures(sec) { return [...figures.values()].filter(f => f.section === sec && !f.off && f.ready()); }
 
 /** HTML tables in a section's main panel → CSV files. */
 export function domTables(sec) {
@@ -75,19 +75,19 @@ function sectionSvg(sec) {
 }
 function sectionJson(sec) {
   return {
-    app: 'FixelMEG', section: sec, title: SECTION_NAMES[sec], exported: new Date().toISOString(), dataset: S.dataset,
+    app: 'FixelFellow', section: sec, title: SECTION_NAMES[sec], exported: new Date().toISOString(), dataset: S.dataset,
     figures: sectionFigures(sec).map(f => { let d = null; try { d = f.json(); } catch (e) { } return { id: f.id, title: f.spec.title, view: f.view, annotations: f.annos, data: d }; }),
     tables: domTables(sec).map(t => ({ title: t.title, columns: t.head, rows: t.rows })),
     recipe: S.recipe.filter(r => opSection(r.op) === sec),
   };
 }
-function allJson() { return { app: 'FixelMEG', exported: new Date().toISOString(), dataset: S.dataset, recipe: S.recipe, results: sessionResults(), sections: Object.fromEntries(Object.keys(SECTION_NAMES).map(s => [s, sectionJson(s)])) }; }
+function allJson() { return { app: 'FixelFellow', exported: new Date().toISOString(), dataset: S.dataset, recipe: S.recipe, results: sessionResults(), sections: Object.fromEntries(Object.keys(SECTION_NAMES).map(s => [s, sectionJson(s)])) }; }
 const opSection = (op) => ({ load_meg: 'data', load_bids: 'data', set_bads: 'data', set_events: 'data', psd: 'data', filter: 'pre', ica_fit: 'pre', ica_apply: 'pre', epochs: 'evoked', load_mri: 'mri', load_dicom: 'mri', load_bids_t1: 'mri', segment: 'mri', build_anatomy: 'mri', set_trans: 'coreg', inverse: 'source', region_psd: 'source', band_map: 'source', load_atlas: 'mri', combine_atlases: 'mri', connectivity: 'conn' })[op];
 
 /** The step whose results the Export menu's first group covers. */
 export function setExportSection(sec) { section = sec; }
 export async function exportSection(sec, kind) {
-  const base = `fixelmeg-${sec}`;
+  const base = `fixelfellow-${sec}`;
   if (kind === 'json') return download(base + '.json', JSON.stringify(sectionJson(sec), null, 1), 'application/json');
   if (kind === 'csv') { const f = sectionCsv(sec); if (!f.length) return toast('Nothing to export in this section yet', true); return f.length === 1 ? download(`${base}-${f[0][0]}`, f[0][1], 'text/csv') : zipDownload(base + '-csv.zip', f); }
   if (kind === 'svg') { const f = sectionSvg(sec); if (!f.length) return toast('No figures with data in this section yet', true); return f.length === 1 ? download(`${base}-${f[0][0]}`, f[0][1], 'image/svg+xml') : zipDownload(base + '-svg.zip', f); }

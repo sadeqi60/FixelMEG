@@ -3,11 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FixelMEG: MEG and EEG analysis in the browser</title>
+<title>FixelFellow: MEG and EEG analysis in the browser</title>
 <meta name="description" content="MEG, EEG, MRI and fMRI analysis in the browser: preprocessing, source imaging, networks, brain states, sleep and foundation models, computed in Rust on your own computer.">
 <link rel="stylesheet" href="vendor/katex/katex.min.css">
 <link rel="stylesheet" href="css/app.css">
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.png?v=ff" sizes="48x48" type="image/png">
+<link rel="icon" href="favicon.svg?v=ff" sizes="any" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <script>
   // theme before first paint
   (function () { try { var t = localStorage.getItem('fx-theme'); if (!t) t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'; document.documentElement.dataset.theme = t; } catch (e) {} })();
@@ -164,8 +166,8 @@
     <div class="card tablecard" style="grid-area:lab"><div class="card-head"><h3>Labels</h3><span class="note" id="mv-lab-note"></span></div>
       <div class="labtools"><input id="mv-lab-q" type="search" placeholder="Search labels…"><button class="btn small" id="mv-lab-all">All</button><button class="btn small" id="mv-lab-none">None</button><button class="btn small" id="mv-lab-inv">Invert</button><button class="btn small" id="mv-lab-reset" title="Restore atlas colors">Colors</button></div>
       <div id="mv-labels" class="scroll"></div></div>
-  <div class="fig" id="f-anat3d" style="grid-area:a3"></div><div class="fig" id="f-deep" style="grid-area:dp"></div>
-  <div class="fig" id="f-ggseg-atlas" style="grid-area:gg"></div><div class="card tablecard" style="grid-area:at"><div class="card-head"><h3>Atlas regions</h3><span class="note" id="atlas-note"></span></div><div id="atlas-table" class="scroll"></div></div>
+  <div class="fig" id="f-anat3d" style="grid-area:a3"></div><div class="fig" id="f-atlas-flat" style="grid-area:a3"></div>
+  <div class="fig" id="f-deep" style="grid-area:dp"></div><div class="card tablecard" style="grid-area:at"><div class="card-head"><h3>Atlas regions</h3><span class="note" id="atlas-note"></span></div><div id="atlas-table" class="scroll"></div></div>
   <div class="fig" id="f-msl" style="grid-area:ms"></div>
   <div class="card tablecard" style="grid-area:mst"><div class="card-head"><h3>Slice screen</h3><span class="note" id="msl-note">Optional, research use</span></div><div id="msl-table" class="scroll"><p class="hint pad">A medical image–text model (Microsoft BiomedCLIP, no account needed, or Google MedSigLIP) embeds slices of the T1 in Rust. Each slice is scored for left–right asymmetry (slice vs its mirror image) and for how much it differs from its neighbours; with the text encoder, zero-shot prompts and free-text search rank the slices. Research use only, not a diagnosis.</p></div></div>
   <div class="fig" id="f-fs3d" style="grid-area:fs"></div>
@@ -192,10 +194,10 @@
   </div>
   <div class="dash">
   <div class="playerbar card" id="pl-source" style="grid-area:pl"></div>
-  <div class="fig" id="f-src3d" style="grid-area:s3"></div><div class="fig" id="f-srctc" style="grid-area:tc"></div>
-  <div class="fig" id="f-ggseg-src" style="grid-area:gs"></div><div class="card tablecard" style="grid-area:roi"><div class="card-head"><h3>Active regions</h3><span class="note" id="roi-note"></span></div><div id="roi-table" class="scroll"></div></div>
+  <div class="fig" id="f-src3d" style="grid-area:s3"></div><div class="fig" id="f-src-flat" style="grid-area:s3"></div>
+  <div class="fig" id="f-srctc" style="grid-area:tc"></div><div class="card tablecard" style="grid-area:roi"><div class="card-head"><h3>Active regions</h3><span class="note" id="roi-note"></span></div><div id="roi-table" class="scroll"></div></div>
   <div class="fig" id="f-rpsd" style="grid-area:rp"></div><div class="card tablecard" style="grid-area:sp"><div class="card-head"><h3>Band power by region</h3><span class="note" id="sp-note"></span></div><div id="sp-table" class="scroll"></div></div>
-  <div class="fig" id="f-bandmap" style="grid-area:bm"></div><div class="fig" id="f-ggband" style="grid-area:gb"></div>
+  <div class="fig" id="f-bandmap" style="grid-area:bm"></div><div class="fig" id="f-band-flat" style="grid-area:bm"></div>
   <div class="fig" id="f-srcpsd" style="grid-area:sps"></div>
   </div>
 </section>
@@ -207,9 +209,9 @@
     <div class="sec-tools" data-section="conn"></div>
   </div>
   <div class="dash">
-  <div class="fig" id="f-matrix" style="grid-area:mx"></div><div class="fig" id="f-chord" style="grid-area:ch"></div><div class="fig" id="f-cn3d" style="grid-area:c3"></div>
+  <div class="fig" id="f-matrix" style="grid-area:mx"></div><div class="fig" id="f-chord" style="grid-area:ch"></div><div class="fig" id="f-cn3d" style="grid-area:c3"></div><div class="fig" id="f-conn-flat" style="grid-area:c3"></div>
   <div class="playerbar card" id="pl-conn" style="grid-area:pl"></div>
-  <div class="fig" id="f-ggseg-conn" style="grid-area:gg"></div><div class="card tablecard" style="grid-area:tab"><div class="card-head"><h3>Graph metrics &amp; hubs</h3></div><div id="cn-graph" class="scroll"></div></div>
+  <div class="card tablecard" style="grid-area:tab"><div class="card-head"><h3>Graph metrics &amp; hubs</h3></div><div id="cn-graph" class="scroll"></div></div>
   <div class="fig" id="f-dyn" style="grid-area:dyn"></div><div class="fig" id="f-strength" style="grid-area:st"></div>
   </div>
 </section>
@@ -234,7 +236,7 @@
   <div class="dash">
   <div class="fig" id="f-hmm-tc" style="grid-area:tc"></div>
   <div class="fig" id="f-hmm-trans" style="grid-area:tr"></div>
-  <div class="fig" id="f-hmm-pow" style="grid-area:pw"></div>
+  <div class="fig" id="f-hmm-pow" style="grid-area:pw"></div><div class="fig face-off" id="f-hmm-pow-3d" style="grid-area:pw"></div>
   <div class="fig" id="f-hmm-coh" style="grid-area:coh"></div>
   <div class="fig" id="f-hmm-stats" style="grid-area:st"></div>
   <div class="fig" id="f-hmm-psd" style="grid-area:psd"></div>
@@ -303,9 +305,9 @@
     <div class="sec-tools" data-section="mm"></div>
   </div>
   <div class="dash">
-  <div class="fig" id="f-mm-prior" style="grid-area:pr"></div>
-  <div class="fig" id="f-mm-plain" style="grid-area:pl"></div>
-  <div class="fig" id="f-mm-wt" style="grid-area:wt"></div>
+  <div class="fig" id="f-mm-prior" style="grid-area:pr"></div><div class="fig face-off" id="f-mm-prior-3d" style="grid-area:pr"></div>
+  <div class="fig" id="f-mm-plain" style="grid-area:pl"></div><div class="fig face-off" id="f-mm-plain-3d" style="grid-area:pl"></div>
+  <div class="fig" id="f-mm-wt" style="grid-area:wt"></div><div class="fig face-off" id="f-mm-wt-3d" style="grid-area:wt"></div>
   <div class="fig" id="f-mm-tc" style="grid-area:tc"></div>
   <div class="fig" id="f-mm-mat" style="grid-area:mx"></div>
   <div class="fig" id="f-mm-sc" style="grid-area:sc"></div>
@@ -718,7 +720,7 @@
           <div class="form">
             <label>fMRI map<select id="mm-map"></select></label>
             <label>z threshold<input id="mm-thr" type="number" value="3.1" step="0.1" min="0"></label>
-            <label>Weight outside (w<sub>0</sub>)<input id="mm-off" type="number" value="0.1" step="0.05" min="0.001" max="1"></label>
+            <label><span>Weight outside (w<sub>0</sub>)</span><input id="mm-off" type="number" value="0.1" step="0.05" min="0.001" max="1"></label>
             <label>Search radius (mm)<input id="mm-rad" type="number" value="5" step="1" min="0"></label>
             <label>Atlas<select id="mm-atlas"></select></label>
           </div>
@@ -767,6 +769,7 @@
             <label class="fm-cont">Step (s)<input id="fm-step" type="number" value="4" step="0.5" min="0.5"></label>
             <label class="fm-ep">Window after event (s)<input id="fm-dur" type="number" value="1" step="0.5" min="0.5" max="16"></label>
             <label class="fm-ep">Offset (s)<input id="fm-off" type="number" value="0" step="0.1"></label>
+            <label class="fm-ubm">Compute on<select id="fm-compute"><option value="auto">Auto (fastest)</option><option value="gpu">Graphics card</option><option value="cpu">CPU</option></select></label>
           </div>
           <details class="about"><summary>About this</summary><p id="fm-pre-hint">The model’s own preprocessing is applied to the current data: notch at 50/60 Hz harmonics, 0.1–75 Hz, 200 Hz, per-channel robust scaling, ±20 clipping; tokens are 0.5 s of one channel. Epochs come from step 3.</p></details>
           <button id="fm-embed" class="btn primary wide">Embed and analyze</button><div class="out" id="fm-emb-out"></div>

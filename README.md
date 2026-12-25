@@ -1,4 +1,4 @@
-# FixelMEG
+# FixelFellow
 
 MEG source imaging and functional connectivity that runs entirely in the browser.
 Every computation is written in Rust and compiled to WebAssembly (multithreaded,
@@ -9,10 +9,13 @@ FieldTrip, Brainstorm or a plain matrix; EEGLAB `.set`), a T1-weighted MRI (`.ni
 `.mgz` or a DICOM series), or a whole BIDS folder (runs, `events.tsv`, bad channels from
 `channels.tsv`, the subject's T1w and its anatomical landmarks). No FreeSurfer, FSL or Python is needed.
 
-**Design:** FixelMEG is the MEG and EEG sibling of [FixelLead](https://github.com/sadeqi60/FixeLead), the DBS app: same mark,
-typefaces, colors, layout and report. It opens on the brain (an MNI template until a subject is loaded), the steps run down
+**Design:** FixelFellow is the MEG and EEG sibling of [FixelLead](https://github.com/sadeqi60/FixeLead), the DBS app: same
+typefaces, colors, layout and report, with its own mark (`web/js/brand.js`: two f's joined by a recorded trace). It opens on the brain (an MNI template until a subject is loaded), the steps run down
 the left rail (Prepare, Analyze, Combine, Share), and the Inspector on the right holds the controls of the open step. Dark and
 light themes cover every step, including the 3D views. Deep brain stimulation lives in FixelLead only.
+
+**3D or flat:** every panel that shows values on the cortex has a 3D / Flat switch (`web/js/duo.js`), and so does the opening
+Brain view. One drawing is on screen at a time; the exports, the report and the session file follow the choice.
 
 **Viewing:** a brainchop-style MRI viewer (axial, coronal, sagittal and a 3D view of the head with
 textured slice planes, cortex and deep structures, cut away at the crosshair) with T1 color maps,
@@ -57,7 +60,7 @@ recordings must be FIF, `.mat` or `.set` (no CTF/KIT/BTi readers yet).
 | Spectra | Welch PSD of sensors (several channel types, selections, mean ± SD), of atlas regions (label time courses incl. PCA-flip for volume labels), band power per region (δ θ α β γ, relative, α peak above the 1/f trend), source band-power maps from the band-limited sensor cross-spectrum, PSD of any clicked source |
 | Connectivity | Coherence, imaginary coherence, PLV, PLI, wPLI, debiased wPLI², AEC, orthogonalized AEC, correlation, PDC, DTF, conditional Granger causality, sliding-window dynamics |
 | Graph theory | Strength, Onnela clustering, betweenness, global/local efficiency, characteristic path length, Louvain modularity |
-| Foundation models | Meta's **Universal Brain Model** (UBM, xtiny/tiny/small/base) for MEG and EEG, run in Rust: only the tensors of one device are streamed from the Hugging Face Hub with HTTP range requests and cached in the browser (tiny MEG ≈ 22 MB). Reference preprocessing (50/60 Hz notch, 0.1–75 Hz FIR, 200 Hz, robust scaling), MNI sensor positions. Analyses on the embeddings: t-SNE/PCA maps, unusual segments (robust z of distance to the median window, can be marked BAD), embedding states (k-means) with transitions, window similarity, channel-embedding geometry vs signal correlation (Mantel), and for epochs ridge decoding (model tokens vs signal), few-shot curves and RSA. **BrainOmni** (OpenTSLab, MIT; tiny/base) reads MEG and EEG together through 16 latent sources: its embeddings feed the same analyses, and its tokenizer's leave-out reconstruction scores every channel and 2 s window (bad-channel and artifact detection, markable as bad/BAD), imputes bad channels and gives a denoised copy. **EEG models** ported from braindecode (BSD-3-Clause): **LaBraM**, **CBraMod**, **EEGPT** and **BIOT**, with EEG channels matched to each model's 10-20 vocabulary by name or, for numbered caps, by electrode position, each model's own preprocessing, and their embeddings in the same analyses (a summary row compares decoding across models); CBraMod's pretraining head also rebuilds hidden channels and patches for EEG bad-channel and artifact detection. **UBM fMRI**: the model's fMRI encoder on HCP's CIFTI 91k grayordinates (360 HCP-MMP1.0 areas + 47 subcortical parts, 2 s tokens), fed a CIFTI .dtseries.nii or the fMRI step's volume series sampled at each grayordinate's MNI position (EPI → T1 → MNI152 or MNI-space input); continuous and event-locked windows in the same analyses, plus per-area decoding (shown on the fs_LR surface) and area-embedding geometry vs BOLD connectivity. **MEG/EEG ↔ fMRI alignment**: representational fusion of shared conditions (MEG/EEG token time × fMRI area), condition matching and CKA in UBM's shared space, and for simultaneous recordings cross-validated prediction of fMRI window embeddings from MEG/EEG embeddings |
+| Foundation models | Meta's **Universal Brain Model** (UBM, xtiny/tiny/small/base) for MEG and EEG, run in Rust: only the tensors of one device are streamed from the Hugging Face Hub with HTTP range requests and cached in the browser (tiny MEG ≈ 22 MB). The transformer runs on the graphics card through WebGPU (`crates/fxgpu/src/ubm.rs`) and falls back to packed SIMD kernels on all CPU cores; windows that were already encoded are reused. Reference preprocessing (50/60 Hz notch, 0.1–75 Hz FIR, 200 Hz, robust scaling), MNI sensor positions. Analyses on the embeddings: t-SNE/PCA maps, unusual segments (robust z of distance to the median window, can be marked BAD), embedding states (k-means) with transitions, window similarity, channel-embedding geometry vs signal correlation (Mantel), and for epochs ridge decoding (model tokens vs signal), few-shot curves and RSA. **BrainOmni** (OpenTSLab, MIT; tiny/base) reads MEG and EEG together through 16 latent sources: its embeddings feed the same analyses, and its tokenizer's leave-out reconstruction scores every channel and 2 s window (bad-channel and artifact detection, markable as bad/BAD), imputes bad channels and gives a denoised copy. **EEG models** ported from braindecode (BSD-3-Clause): **LaBraM**, **CBraMod**, **EEGPT** and **BIOT**, with EEG channels matched to each model's 10-20 vocabulary by name or, for numbered caps, by electrode position, each model's own preprocessing, and their embeddings in the same analyses (a summary row compares decoding across models); CBraMod's pretraining head also rebuilds hidden channels and patches for EEG bad-channel and artifact detection. **UBM fMRI**: the model's fMRI encoder on HCP's CIFTI 91k grayordinates (360 HCP-MMP1.0 areas + 47 subcortical parts, 2 s tokens), fed a CIFTI .dtseries.nii or the fMRI step's volume series sampled at each grayordinate's MNI position (EPI → T1 → MNI152 or MNI-space input); continuous and event-locked windows in the same analyses, plus per-area decoding (shown on the fs_LR surface) and area-embedding geometry vs BOLD connectivity. **MEG/EEG ↔ fMRI alignment**: representational fusion of shared conditions (MEG/EEG token time × fMRI area), condition matching and CKA in UBM's shared space, and for simultaneous recordings cross-validated prediction of fMRI window embeddings from MEG/EEG embeddings |
 | Sleep | EDF/EDF+ polysomnography, hypnograms (EDF+ annotations or text), whole-night spectrogram and band power, spindle and slow-wave detection reproducing YASA, densities per stage and sleep statistics. **Automatic staging with SleepFM** (Thapa et al., Nature Medicine 2026; CC BY-NC weights, 26 MB): EEG/EOG, respiration, ECG and EMG channels grouped as the model's four modalities (automatic by name, editable), the release's preprocessing, one prediction per 5 s averaged to 30 s epochs; hypnodensity, agreement with a scored hypnogram (κ, accuracy, F1 per stage, confusion matrix), modality ablation, and a night map of the staging features. The predicted hypnogram can drive the spindle and slow-wave analysis. Nights longer than the head's 11.4 h are cropped to the scored sleep period or a chosen time range |
 
 ## Validation (see `validation/`)
@@ -106,18 +109,18 @@ worker when the server does not send them.
 ## Layout
 
 - `crates/fxcore` — all algorithms (pure Rust, native and wasm32)
-- `crates/fxgpu` — WebGPU MeshNet inference via wgpu (f16 storage, chunked to device limits)
+- `crates/fxgpu` — WebGPU inference via wgpu: MeshNet (f16 storage, chunked to device limits) and the UBM transformer
 - `crates/fxwasm` — wasm-bindgen API and rayon thread pool
 - `crates/fxreport` — Typst 0.15 compiled to wasm for the PDF report (fonts in `web/fonts`)
 - `crates/fxcli` — native CLI: validation commands, end-to-end run, static server
-- `web/` — the FixelMEG app (vanilla ES modules + three.js). UI motion lives in `web/js/motion.js` on a vendored Motion + anime.js bundle (`web/vendor/anim.js`, rebuilt by `tools/vendor/build-anim.sh`); it only animates transform/opacity and turns off under prefers-reduced-motion. The identity is drawn in `web/js/brand.js`, the design tokens are at the top of `web/css/app.css`
+- `web/` — the FixelFellow app (vanilla ES modules + three.js). UI motion lives in `web/js/motion.js` on a vendored Motion + anime.js bundle (`web/vendor/anim.js`, rebuilt by `tools/vendor/build-anim.sh`); it only animates transform/opacity and turns off under prefers-reduced-motion. The identity is drawn in `web/js/brand.js`, the design tokens are at the top of `web/css/app.css`
 - `web/template` — the MNI152 brain shown before a subject is loaded, made by the app's own pipeline (`tools/template`)
 - `validation/` — scripts comparing against MNE-Python, MNE-Connectivity and brainchop
 - `assets/models` — brainchop MeshNet weights (MIT, from neuroneural/brainchop)
 
 ## Licenses
 
-FixelMEG code: BSD-3-Clause. brainchop models: MIT (neuroneural). MNE coil definitions: BSD-3-Clause.
+FixelFellow code: BSD-3-Clause. The name in the logo is drawn from the Outfit typeface (SIL Open Font License). brainchop models: MIT (neuroneural). MNE coil definitions: BSD-3-Clause.
 Typst: Apache-2.0. KaTeX: MIT. Motion (motion.dev): MIT. anime.js: MIT. Fonts: see `web/fonts/LICENSES.md`.
 MNI atlases in `web/atlases` (built by `tools/atlases/build_atlases.py` from TemplateFlow and the
 Diedrichsen lab cerebellar atlas collection; licences and citations in `web/atlases/index.json`):

@@ -466,16 +466,40 @@ pub fn spearman(a: &[f64], b: &[f64]) -> f64 {
 
 /// Correlation-distance RDM (1 - Pearson) between rows.
 pub fn rdm(x: &[Vec<f64>]) -> Mat {
+    use rayon::prelude::*;
     let n = x.len();
+    // standardised rows, so each correlation is one dot product
+    let z: Vec<Vec<f64>> = x
+        .par_iter()
+        .map(|r| {
+            let m = r.iter().sum::<f64>() / r.len().max(1) as f64;
+            let s = r.iter().map(|v| (v - m) * (v - m)).sum::<f64>().sqrt();
+            let k = if s > 0.0 { 1.0 / s } else { 0.0 };
+            r.iter().map(|v| (v - m) * k).collect()
+        })
+        .collect();
+    let rows: Vec<Vec<f64>> = (0..n).into_par_iter().map(|i| (i + 1..n).map(|j| 1.0 - dot(&z[i], &z[j])).collect()).collect();
     let mut m = Mat::zeros(n, n);
-    for i in 0..n {
-        for j in i + 1..n {
-            let d = 1.0 - pearson(&x[i], &x[j]);
+    for (i, r) in rows.iter().enumerate() {
+        for (o, &d) in r.iter().enumerate() {
+            let j = i + 1 + o;
             m.data[i * n + j] = d;
             m.data[j * n + i] = d;
         }
     }
     m
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    let mut s = [0.0f64; 8];
+    let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
+    let tail: f64 = ca.remainder().iter().zip(cb.remainder()).map(|(x, y)| x * y).sum();
+    for (x, y) in ca.zip(cb) {
+        for k in 0..8 {
+            s[k] += x[k] * y[k];
+        }
+    }
+    s.iter().sum::<f64>() + tail
 }
 
 pub fn upper(m: &Mat) -> Vec<f64> {
@@ -493,24 +517,49 @@ pub fn upper(m: &Mat) -> Vec<f64> {
 /// (rows and columns of `b` permuted together). Returns (rho, p).
 pub fn mantel(a: &Mat, b: &Mat, n_perm: usize, seed: u64) -> (f64, f64) {
     let n = a.rows;
-    let ua = rankdata(&upper(a));
-    let rho = pearson(&ua, &rankdata(&upper(b)));
-    let mut rng = Rng(seed);
-    let mut ge = 1usize;
-    for _ in 0..n_perm {
-        let mut perm: Vec<usize> = (0..n).collect();
-        rng.shuffle(&mut perm);
-        let mut v = vec![];
-        for i in 0..n {
-            for j in i + 1..n {
-                v.push(b.data[perm[i] * n + perm[j]]);
-            }
-        }
-        if pearson(&ua, &rankdata(&v)) >= rho {
-            ge += 1;
+    let (ra, rb) = (rankdata(&upper(a)), rankdata(&upper(b)));
+    let rho = pearson(&ra, &rb);
+    // relabeling moves the ranks with their entries, so they are computed once and only the cross product changes
+    let centre = |v: &[f64]| {
+        let m = v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let c: Vec<f64> = v.iter().map(|x| x - m).collect();
+        let ss = c.iter().map(|x| x * x).sum::<f64>();
+        (c, ss)
+    };
+    let ((ca, sa), (cb, sb)) = (centre(&ra), centre(&rb));
+    let mut full = vec![0.0f64; n * n];
+    let mut k = 0;
+    for i in 0..n {
+        for j in i + 1..n {
+            full[i * n + j] = cb[k];
+            full[j * n + i] = cb[k];
+            k += 1;
         }
     }
-    (rho, ge as f64 / (n_perm + 1) as f64)
+    let mut rng = Rng(seed);
+    let perms: Vec<Vec<usize>> = (0..n_perm)
+        .map(|_| {
+            let mut p: Vec<usize> = (0..n).collect();
+            rng.shuffle(&mut p);
+            p
+        })
+        .collect();
+    let limit = (rho - 1e-12) * (sa * sb).sqrt();
+    let ge = perms
+        .par_iter()
+        .filter(|p| {
+            let (mut num, mut k) = (0.0, 0);
+            for i in 0..n {
+                let row = &full[p[i] * n..(p[i] + 1) * n];
+                for (&pj, x) in p[i + 1..].iter().zip(&ca[k..]) {
+                    num += row[pj] * x;
+                }
+                k += n - i - 1;
+            }
+            num >= limit
+        })
+        .count();
+    (rho, (ge + 1) as f64 / (n_perm + 1) as f64)
 }
 
 // ---------------------------------------------------------------- outliers
@@ -619,5 +668,40 @@ impl Rng {
             let j = self.below(i + 1);
             v.swap(i, j);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The definition: rank the permuted entries again for every relabeling.
+    #[test]
+    fn mantel_matches_definition() {
+        let n = 14;
+        let sym = |seed: u64, base: Option<&Mat>| {
+            let (mut r, mut m) = (Rng(seed), Mat::zeros(n, n));
+            for i in 0..n {
+                for j in i + 1..n {
+                    let v = (r.next() % 50) as f64 + base.map_or(0.0, |b| 0.4 * b.data[i * n + j]);
+                    m.data[i * n + j] = v;
+                    m.data[j * n + i] = v;
+                }
+            }
+            m
+        };
+        let a = sym(3, None);
+        let b = sym(8, Some(&a));
+        let (ua, mut rng, mut ge) = (rankdata(&upper(&a)), Rng(5), 1);
+        let want = pearson(&ua, &rankdata(&upper(&b)));
+        for _ in 0..200 {
+            let mut p: Vec<usize> = (0..n).collect();
+            rng.shuffle(&mut p);
+            let v: Vec<f64> = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).map(|(i, j)| b.data[p[i] * n + p[j]]).collect();
+            ge += (pearson(&ua, &rankdata(&v)) >= want - 1e-12) as usize;
+        }
+        let (rho, p) = mantel(&a, &b, 200, 5);
+        assert!((rho - want).abs() < 1e-12);
+        assert_eq!(p, ge as f64 / 201.0);
     }
 }

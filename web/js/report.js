@@ -74,7 +74,7 @@ export function renderComposer() {
   const el = $('rep-compose'); if (!el) return;
   let nf = 0, nt = 0;
   const html = ORDER.map(sec => {
-    const figs = [...figures.values()].filter(f => f.section === sec && f.ready());
+    const figs = [...figures.values()].filter(f => f.section === sec && !f.off && f.ready());
     const tabs = tableCards(sec).filter(t => t.has);
     if (!figs.length && !tabs.length) return '';
     const on = secOn(sec);
@@ -147,10 +147,10 @@ function lead(sec) {
   const r = S.recipe;
   const p = (op) => r.find(x => x.op === op)?.params;
   switch (sec) {
-    case 'data': return S.info ? `The recording was read in the browser by FixelMEG (${(S.info.format || 'FIF').toUpperCase()}). Power spectra use Welch's method; events come from ${S.events?.channel || 'the stimulus channel or events file'}.` : '';
+    case 'data': return S.info ? `The recording was read in the browser by FixelFellow (${(S.info.format || 'FIF').toUpperCase()}). Power spectra use Welch's method; events come from ${S.events?.channel || 'the stimulus channel or events file'}.` : '';
     case 'pre': { const f = p('filter'), ica = p('ica_fit'); return [f ? `Zero-phase FIR filtering (${S.filterDesc || 'see parameters'}).` : '', ica ? `FastICA (${ica.n} components, seed ${ica.seed}) fitted on 1 Hz high-passed data; components flagged by ECG/EOG correlation or kurtosis were reviewed and removed.` : ''].join(' ').trim(); }
     case 'evoked': { const e = p('epochs'); return e ? `Epochs from ${e.tmin} to ${e.tmax} s with baseline correction ${e.baseline?.join(' to ')} s${e.reject_grad ? `, rejection at ${(e.reject_grad * 1e13).toFixed(0)} fT/cm (grad)` : ''}${e.reject_mag ? ` and ${(e.reject_mag * 1e15).toFixed(0)} fT (mag)` : ''}. The noise covariance was estimated from the pre-stimulus baseline.` : ''; }
-    case 'mri': return (S.segModel ? `The T1 image was conformed to 256³ 1 mm and segmented with the brainchop MeshNet model ${S.segModel} (no FreeSurfer). Surfaces and the source space were built from the segmentation; ggseg-style maps show each atlas on flattened lateral and medial views.` : (S.anatInfo || S.mri ? 'T1 image loaded and conformed to 256³ 1 mm.' : '')) +
+    case 'mri': return (S.segModel ? `The T1 image was conformed to 256³ 1 mm and segmented with the brainchop MeshNet model ${S.segModel} (no FreeSurfer). Surfaces and the source space were built from the segmentation.` : (S.anatInfo || S.mri ? 'T1 image loaded and conformed to 256³ 1 mm.' : '')) +
       (S.msl ? ` ${S.msl.slices.length} T1 slices were embedded with ${S.msl.model === 'medsiglip' ? 'Google MedSigLIP (google/medsiglip-448, Health AI Developer Foundations)' : 'Microsoft BiomedCLIP (PubMedBERT + ViT-B/16, MIT)'} (research use, not a diagnosis) and scored for left–right asymmetry (1 − cosine to the mirrored slice) and novelty relative to neighbouring slices (robust z ≥ ${S.msl.z} flagged: ${S.msl.unusual.length})${S.msl.text_encoder ? (S.msl.prob_kind === 'sigmoid' ? '; zero-shot prompt probabilities use the model\'s sigmoid calibration' : '; zero-shot probabilities are a softmax over the prompts') : ''}.` : '');
     case 'coreg': return S.coreg ? `MEG head coordinates were aligned with MRI coordinates by ${S.coreg.method || 'the chosen method'}.` : '';
     case 'source': { const q = S.stc?.req; return q ? `Single-layer BEM forward model and ${q.method} inverse solution${q.snr ? ` (SNR = ${q.snr}, λ² = ${(1 / (q.snr * q.snr)).toFixed(3)})` : ''}${q.loose != null ? `, loose orientation ${q.loose}` : ''}${q.depth != null ? `, depth weighting ${q.depth}` : ''}. Region values are summarized with the selected atlas.` : ''; }
@@ -379,7 +379,7 @@ function typFor(opts) {
     t += String.raw`
 #pagebreak(weak: true)
 = Processing log and parameters
-#text(fill: mute)[Every step ran on this computer, in the browser. These are the parameters stored in the session file, so opening it in FixelMEG repeats the analysis.]
+#text(fill: mute)[Every step ran on this computer, in the browser. These are the parameters stored in the session file, so opening it in FixelFellow repeats the analysis.]
 #dtable(D.log)
 #dtable(D.recipe)
 == References
@@ -422,7 +422,7 @@ async function assemble(secs, opts) {
   }));
   const D = {
     title: opts.full ? $('rep-title').value || 'MEG and EEG analysis' : TITLES[secs[0]], author: $('rep-author').value || '', notes: $('rep-notes').value || '',
-    dataset: S.dataset || S.fileName || 'FixelMEG session', date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }), 
+    dataset: S.dataset || S.fileName || 'FixelFellow session', date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }), 
     stats: stats(), findings: findings().length ? findings() : ['No analysis results yet.'], sections,
     log: tableData({ title: 'Processing log', head: ['step', 'duration', 'time (UTC)'], rows: S.log.map(j => [j.name, fmtMs(j.ms), j.at.slice(11, 19)]) }, 200),
     recipe: tableData({ title: 'Pipeline parameters (session recipe)', head: ['#', 'step', 'parameters'], rows: S.recipe.map((r, i) => [String(i + 1), r.op, JSON.stringify(r.params).replace(/"/g, '').replace(/-?\d+\.\d{5,}/g, x => String(+(+x).toPrecision(5))).replace(/,/g, ', ').replace(/:/g, ': ').slice(0, 260)]) }, 200),
@@ -455,7 +455,7 @@ export async function build() {
   try {
     const files = await assemble(secs, { methods: c.methods, appendix: c.appendix, full: true, quad: c.quad, annos: c.annos });
     const pdf = await run(files, 'report ready', st);
-    const name = `fixelmeg-report-${new Date().toISOString().slice(0, 10)}.pdf`;
+    const name = `fixelfellow-report-${new Date().toISOString().slice(0, 10)}.pdf`;
     lastPdf = { name, bytes: pdf };
     const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
     const fr = $('rep-frame'); if (fr.dataset.url) URL.revokeObjectURL(fr.dataset.url); fr.dataset.url = url; fr.src = url + '#navpanes=0&view=FitH';
@@ -471,7 +471,7 @@ export async function sectionPdf(sec) {
   try {
     const files = await assemble([sec], { methods: true, appendix: false, full: false });
     const pdf = await run(files, 'section PDF', () => { });
-    download(`fixelmeg-${sec}.pdf`, new Blob([pdf], { type: 'application/pdf' }));
+    download(`fixelfellow-${sec}.pdf`, new Blob([pdf], { type: 'application/pdf' }));
   } catch (e) { console.error(e); toast('PDF failed: ' + (e.message || e), true); }
 }
 
@@ -485,7 +485,7 @@ async function figurePdfSized(f, s) {
 #image("fig.svg", width: 100%, height: 100%)
 `;
   const r = await compile(files);
-  download(`fixelmeg-${f.id}-${Math.round(s.wmm)}mm.pdf`, new Blob([r.pdf], { type: 'application/pdf' }));
+  download(`fixelfellow-${f.id}-${Math.round(s.wmm)}mm.pdf`, new Blob([r.pdf], { type: 'application/pdf' }));
 }
 async function figurePdf(f) {
   try {
@@ -500,6 +500,6 @@ async function figurePdf(f) {
 #text(weight: 500, fill: rgb("#171717"))[#D.f.title.] #text(fill: rgb("#66666b"), D.f.caption)
 `;
     const r = await compile(files);
-    download(`fixelmeg-${f.id}.pdf`, new Blob([r.pdf], { type: 'application/pdf' }));
+    download(`fixelfellow-${f.id}.pdf`, new Blob([r.pdf], { type: 'application/pdf' }));
   } catch (e) { console.error(e); toast('PDF failed: ' + (e.message || e), true); }
 }

@@ -33,7 +33,7 @@ for label, sig in [('3-layer (0.3, 0.006, 0.3), IP approach', (0.3, 0.006, 0.3))
         assert np.allclose(ch['loc'][3:6], 0) or True
         els.append(mne.transforms.apply_trans(head_mri, ch['loc'][:3]))
     rr = np.concatenate([s0['rr'][s['vertno']] for s0, s in zip(src, fwd['src'])])
-    # fixelMEG takes the surfaces outermost first
+    # FixelFellow takes the surfaces outermost first
     bysig = sorted(bem['surfs'], key=lambda s: [mne.io.constants.FIFF.FIFFV_BEM_SURF_ID_HEAD, mne.io.constants.FIFF.FIFFV_BEM_SURF_ID_SKULL, mne.io.constants.FIFF.FIFFV_BEM_SURF_ID_BRAIN].index(s['id']))
     spec = dict(surfs=[dict(rr=s['rr'].tolist(), tris=s['tris'].tolist()) for s in bysig], sigma=[sig[2], sig[1], sig[0]],
                 els=np.array(els).tolist(), src=rr.tolist())

@@ -53,12 +53,37 @@ pub struct FmResult {
     pub ch_names: Vec<String>,
 }
 
+/// Windows to encode, and those already done.
+pub struct FmPlan {
+    t0: f64,
+    /// model, signal, window length and kind of the embeddings
+    key: String,
+    mode: String,
+    win: f64,
+    ns: usize,
+    conds: Vec<String>,
+    wins: Vec<(usize, Option<usize>)>,
+    items: Vec<Option<FmItem>>,
+    pub reused: usize,
+}
+
+impl FmPlan {
+    /// Indices of the windows that still have to be encoded.
+    pub fn todo(&self) -> Vec<usize> {
+        (0..self.wins.len()).filter(|&i| self.items[i].is_none()).collect()
+    }
+}
+
 #[derive(Default)]
 pub struct FmState {
     pub model_id: String,
     /// model used for embeddings: "ubm" or "brainomni"
     pub active: String,
-    pub model: Option<Ubm>,
+    pub model: Option<std::sync::Arc<Ubm>>,
+    /// windows of the MEG/EEG embedding under way
+    pub plan: Option<FmPlan>,
+    /// what the windows in `res` were encoded from, so equal windows are not encoded again
+    pub res_key: String,
     pub pre: Option<FmPre>,
     pub res: Option<FmResult>,
     /// BrainOmni encoder (embeddings) and BrainTokenizer (reconstruction)
@@ -166,7 +191,9 @@ impl Session {
             self.fm.active = "ubm-fmri".into();
             return Ok(out);
         }
-        self.fm.model = Some(m);
+        self.fm.model = Some(std::sync::Arc::new(m));
+        self.fm.plan = None;
+        self.fm.res_key.clear();
         self.fm.model_id = format!("{model_id}:{device}");
         self.fm.active = "ubm".into();
         Ok(out)
@@ -184,8 +211,10 @@ impl Session {
         }
     }
 
-    fn fm_prepare(&mut self, dev: Device) -> Res<()> {
-        let key = format!("{}|{}|{}|{}|{}|{}", dev.name(), self.n_times, self.filter_desc, self.ica_applied.len(), self.eeg_ref, self.data.len());
+    pub(crate) fn fm_prepare(&mut self, dev: Device) -> Res<()> {
+        // a few thousand samples tell recordings of the same size apart
+        let sum = self.data.iter().step_by((self.data.len() / 8191).max(1)).fold(0u64, |h, v| h.rotate_left(5) ^ v.to_bits() as u64);
+        let key = format!("{}|{}|{}|{}|{}|{}|{sum:x}", dev.name(), self.n_times, self.filter_desc, self.ica_applied.len(), self.eeg_ref, self.data.len());
         if self.fm.pre.as_ref().is_some_and(|p| p.key == key) {
             return Ok(());
         }
@@ -224,6 +253,26 @@ impl Session {
         if self.fm.active == "ubm-fmri" {
             return self.fmri_embed(req, progress);
         }
+        self.fm_plan(req, progress)?;
+        let todo = self.fm.plan.as_ref().unwrap().todo();
+        for (i, &w) in todo.iter().enumerate() {
+            self.fm_encode(w)?;
+            progress(&format!("encoding window {}/{}", i + 1, todo.len()), (i + 1) as f64 / todo.len() as f64);
+        }
+        self.fm_finish("cpu")
+    }
+
+    /// Do the slow parts of the next `fm_embed` that only depend on the recording.
+    pub fn fm_warm(&mut self) -> Res<()> {
+        match self.fm.model.as_ref().map(|m| m.dev) {
+            Some(dev) if self.fm.active == "ubm" && self.fm_device().is_ok_and(|d| d == dev) => self.fm_prepare(dev),
+            _ => Ok(()),
+        }
+    }
+
+    /// Choose the windows of an embedding request. Windows the last run
+    /// encoded with the same model, signal and length are taken from it.
+    pub fn fm_plan(&mut self, req: &FmEmbedRequest, progress: &dyn Fn(&str, f64)) -> Res<()> {
         let t0 = now_ms();
         let dev = self.fm.model.as_ref().ok_or("load a foundation model first")?.dev;
         let want = self.fm_device()?;
@@ -236,7 +285,7 @@ impl Session {
         let sf = ubm::SFREQ;
         // windows: (start sample at 200 Hz, condition)
         let mut wins: Vec<(usize, Option<usize>)> = vec![];
-        let mut conds = vec![];
+        let mut conds: Vec<String> = vec![];
         let (mode, win_s) = match req.mode.as_str() {
             "epochs" => {
                 if self.epochs.is_empty() {
@@ -281,42 +330,99 @@ impl Session {
         if wins.is_empty() {
             return Err("no epoch fits inside the recording".into());
         }
+        let key = format!("{}|{}|{}|{}", self.fm.model_id, pre.key, win_s, mode);
         let ns = (win_s * sf).round() as usize;
-        let m = self.fm.model.as_ref().unwrap();
-        let nc = pre.picks.len();
-        let d = m.dim;
-        let mut items = Vec::with_capacity(wins.len());
-        let mut n_t = 0;
-        for (wi, &(a, cond)) in wins.iter().enumerate() {
-            let mut x = vec![0f32; nc * ns];
-            for c in 0..nc {
-                x[c * ns..(c + 1) * ns].copy_from_slice(&pre.x[c * pre.nt + a..c * pre.nt + a + ns]);
+        let mut items: Vec<Option<FmItem>> = vec![None; wins.len()];
+        if let (true, Some(r)) = (self.fm.res_key == key, self.fm.res.as_ref().filter(|r| r.kind == "ubm")) {
+            let old: std::collections::HashMap<usize, &FmItem> = r.items.iter().map(|i| ((i.t0 * sf).round() as usize, i)).collect();
+            for (it, &(a, cond)) in items.iter_mut().zip(&wins) {
+                *it = old.get(&a).map(|&i| FmItem { cond, ..i.clone() });
             }
-            let o = m.encode(&x, ns, &pre.feats);
-            n_t = o.n_t;
-            let valid: Vec<usize> = (0..nc).filter(|&c| pre.feats[c].is_some()).collect();
-            let mut pooled = vec![0f32; d];
-            let mut ch = vec![0f32; nc * d];
-            for &c in &valid {
-                for t in 0..o.n_t {
-                    let r = &o.tokens[(c * o.n_t + t) * d..(c * o.n_t + t + 1) * d];
-                    for j in 0..d {
-                        ch[c * d + j] += r[j] / o.n_t as f32;
-                        pooled[j] += r[j] / (o.n_t * valid.len()) as f32;
-                    }
+        }
+        let reused = items.iter().flatten().count();
+        self.fm.plan = Some(FmPlan { t0, key, mode: mode.into(), win: win_s, ns, conds, wins, items, reused });
+        Ok(())
+    }
+
+    /// Preprocessed signal of planned window `w` (channels x samples).
+    pub fn fm_window(&self, w: usize) -> Res<Vec<f32>> {
+        let p = self.fm.plan.as_ref().ok_or("no embedding under way")?;
+        let pre = self.fm.pre.as_ref().ok_or("no embedding under way")?;
+        if !p.key.starts_with(&format!("{}|{}|", self.fm.model_id, pre.key)) {
+            return Err("the model or the recording changed while windows were being encoded".into());
+        }
+        let a = p.wins[w].0;
+        Ok((0..pre.picks.len()).flat_map(|c| pre.x[c * pre.nt + a..c * pre.nt + a + p.ns].iter().copied()).collect())
+    }
+
+    /// Encode planned window `w` on the CPU.
+    pub fn fm_encode(&mut self, w: usize) -> Res<()> {
+        let m = self.fm.model.clone().ok_or("load a foundation model first")?;
+        let x = self.fm_window(w)?;
+        let o = m.encode(&x, self.fm.plan.as_ref().unwrap().ns, &self.fm.pre.as_ref().unwrap().feats);
+        self.fm_put(w, x, o);
+        Ok(())
+    }
+
+    /// Transformer input of planned windows, one after the other, and the tokens in each.
+    pub fn fm_tokens(&self, ws: &[usize]) -> Res<(Vec<f32>, usize)> {
+        let m = self.fm.model.as_ref().ok_or("load a foundation model first")?;
+        let (mut all, mut n) = (vec![], 0);
+        for &w in ws {
+            let x = self.fm_window(w)?;
+            let (seq, k) = m.embed(&x, self.fm.plan.as_ref().unwrap().ns, &self.fm.pre.as_ref().unwrap().feats);
+            n = k;
+            all.extend(seq);
+        }
+        Ok((all, n))
+    }
+
+    /// Store the transformer output of planned windows (as `fm_tokens` ordered them).
+    pub fn fm_store(&mut self, ws: &[usize], out: &[f32]) -> Res<()> {
+        let m = self.fm.model.clone().ok_or("load a foundation model first")?;
+        let one = out.len() / ws.len().max(1);
+        for (i, &w) in ws.iter().enumerate() {
+            let x = self.fm_window(w)?;
+            let o = m.collect(&out[i * one..(i + 1) * one], self.fm.plan.as_ref().unwrap().ns, &self.fm.pre.as_ref().unwrap().feats);
+            self.fm_put(w, x, o);
+        }
+        Ok(())
+    }
+
+    fn fm_put(&mut self, w: usize, x: Vec<f32>, o: ubm::UbmOut) {
+        let feats = &self.fm.pre.as_ref().unwrap().feats;
+        let (nc, d) = (feats.len(), o.tokens.len() / (o.n_ch * o.n_t));
+        let n_valid = feats.iter().flatten().count();
+        let mut pooled = vec![0f32; d];
+        let mut ch = vec![0f32; nc * d];
+        for c in (0..nc).filter(|&c| feats[c].is_some()) {
+            for r in o.tokens[c * o.n_t * d..(c + 1) * o.n_t * d].chunks(d) {
+                for j in 0..d {
+                    ch[c * d + j] += r[j] / o.n_t as f32;
+                    pooled[j] += r[j] / (o.n_t * n_valid) as f32;
                 }
             }
-            let ep = mode == "epochs";
-            items.push(FmItem { t0: a as f64 / sf, cond, pooled, ch, flat: if ep { Some(o.tokens) } else { None }, sig: if ep { Some(x) } else { None } });
-            progress(&format!("encoding window {}/{}", wi + 1, wins.len()), (wi + 1) as f64 / wins.len() as f64);
         }
+        let p = self.fm.plan.as_mut().unwrap();
+        let ep = p.mode == "epochs";
+        let (a, cond) = p.wins[w];
+        p.items[w] = Some(FmItem { t0: a as f64 / ubm::SFREQ, cond, pooled, ch, flat: if ep { Some(o.tokens) } else { None }, sig: if ep { Some(x) } else { None } });
+    }
+
+    /// Close the plan: its windows become the current embeddings.
+    pub fn fm_finish(&mut self, backend: &str) -> Res<Value> {
+        let p = self.fm.plan.take().ok_or("no embedding under way")?;
+        let m = self.fm.model.clone().ok_or("load a foundation model first")?;
+        let items: Vec<FmItem> = p.items.into_iter().collect::<Option<_>>().ok_or("some windows were not encoded")?;
+        let pre = self.fm.pre.as_ref().unwrap();
         let info = self.info()?;
         let ch_names: Vec<String> = pre.picks.iter().map(|&c| info.chs[c].name.clone()).collect();
         let dropped = pre.feats.iter().filter(|f| f.is_none()).count();
-        let n_items = items.len();
-        self.fm_set_result(FmResult { kind: "ubm".into(), mode: mode.into(), dev, win: win_s, items, conds: conds.clone(), n_ch: nc, n_t, dim: d, ch_names });
-        let ms = now_ms() - t0;
-        Ok(json!({"mode": mode, "device": dev.name(), "n_windows": n_items, "window_s": win_s, "n_channels": nc, "n_dropped": dropped, "tokens_per_window": nc * n_t, "dim": d, "conditions": conds, "ms": ms, "ms_per_window": ms / n_items as f64}))
+        let (nc, n_t, d, n) = (pre.picks.len(), p.ns.div_ceil(m.patch), m.dim, items.len());
+        self.fm_set_result(FmResult { kind: "ubm".into(), mode: p.mode.clone(), dev: m.dev, win: p.win, items, conds: p.conds.clone(), n_ch: nc, n_t, dim: d, ch_names });
+        self.fm.res_key = p.key;
+        let ms = now_ms() - p.t0;
+        Ok(json!({"mode": p.mode, "device": m.dev.name(), "backend": backend, "n_windows": n, "n_reused": p.reused, "window_s": p.win, "n_channels": nc, "n_dropped": dropped, "tokens_per_window": nc * n_t, "dim": d, "conditions": p.conds, "ms": ms, "ms_per_window": ms / (n - p.reused).max(1) as f64}))
     }
 
     /// Run the analyses that apply to the current embeddings.

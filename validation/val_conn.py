@@ -1,4 +1,4 @@
-"""Validate fixelMEG connectivity against MNE-Connectivity on synthetic coupled signals."""
+"""Validate FixelFellow connectivity against MNE-Connectivity on synthetic coupled signals."""
 import numpy as np, subprocess, time, warnings, sys, json
 warnings.filterwarnings('ignore')
 import mne; mne.set_log_level('ERROR')
@@ -30,7 +30,7 @@ for m in ['coh', 'imcoh', 'plv', 'pli', 'wpli', 'wpli2_debiased']:
     iu = np.triu_indices(nl, 1)
     err = np.max(np.abs(ours[iu] - ref[iu]))
     res[m] = dict(max_abs_err=float(err), mne_s=tm, fx_s=tr)
-    print(f'{m:16s} max|err| {err:.2e}  MNE {tm*1000:.0f} ms  fixelMEG {tr*1000:.0f} ms (incl. process start)')
+    print(f'{m:16s} max|err| {err:.2e}  MNE {tm*1000:.0f} ms  FixelFellow {tr*1000:.0f} ms (incl. process start)')
 for orth in [False, True]:
     m = 'aec_orth' if orth else 'aec'
     an = mne.filter.filter_data(data.astype(np.float64), sf, 8, 13)

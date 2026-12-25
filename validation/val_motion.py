@@ -1,6 +1,6 @@
 """Motion-correction accuracy: frames made from the MNE sample T1 (resampled to
 3 mm) moved by known rigid transforms (cubic spline resampling + 1 % noise),
-then registered back by fixelMEG. Usage: python val_motion.py <fxcli> <workdir> [out.json]"""
+then registered back by FixelFellow. Usage: python val_motion.py <fxcli> <workdir> [out.json]"""
 import json, subprocess, sys
 import numpy as np, nibabel as nib
 from scipy import ndimage

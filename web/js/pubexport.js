@@ -65,7 +65,7 @@ function renderPng(fig, s) {
 }
 
 export async function exportPublication(fig, o) {
-  const s = pubSetup(fig, o), base = `fixelmeg-${fig.id}-${Math.round(s.wmm)}mm`;
+  const s = pubSetup(fig, o), base = `fixelfellow-${fig.id}-${Math.round(s.wmm)}mm`;
   if (o.fmt === 'svg' || o.fmt === 'pdf') {
     fig._sizeOverride = [s.w, s.h];
     try {

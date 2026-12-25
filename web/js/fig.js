@@ -539,7 +539,7 @@ export class Figure {
   csv() { return this.spec.csv ? this.spec.csv(this) : null; }
   json() { return this.spec.json ? this.spec.json(this) : null; }
   async export(kind) {
-    const base = `fixelmeg-${this.id}`;
+    const base = `fixelfellow-${this.id}`;
     if (!this.ready()) return;
     if (kind === 'svg') download(base + '.svg', this.toSVG(), 'image/svg+xml');
     else if (kind === 'png') download(base + '.png', this.toPNG(), 'image/png');

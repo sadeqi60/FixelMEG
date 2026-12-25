@@ -9,7 +9,7 @@ export const eng = new EngineClient();
 export const S = {
   info: null, topo: [], log: [], conds: [], atlases: [], surf: {}, stc: null, conn: null, trans: null, cmap: null,
   evSummary: [], evData: [], files: {}, recipe: [], bids: null, landmarks: null, ica: null, icaEx: new Set(),
-  atlasCache: {}, ggseg: {}, psd: null, coreg: null, filterDesc: '', segModel: null, labelsEmbedded: null,
+  atlasCache: {}, flat: {}, psd: null, coreg: null, filterDesc: '', segModel: null, labelsEmbedded: null,
   dataset: '', restoring: false,
 };
 

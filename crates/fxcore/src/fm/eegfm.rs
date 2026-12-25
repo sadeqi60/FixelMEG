@@ -21,7 +21,7 @@
 //! model (see [`Spec`]); channels are given as indices into the model's
 //! channel vocabulary.
 
-use super::ops::{self, gelu, layer_norm, transpose, Conv1d, Linear};
+use super::ops::{self, layer_norm, transpose, Conv1d, Linear};
 use super::st::Weights;
 use rayon::prelude::*;
 
@@ -197,7 +197,7 @@ fn group_norm_rows(x: &mut [f32], rows: usize, c: usize, w: usize, groups: usize
 }
 
 fn gelu_inplace(x: &mut [f32]) {
-    x.par_iter_mut().for_each(|v| *v = gelu(*v));
+    super::ops::gelu_slice(x);
 }
 
 /// Multi-head softmax attention over many short sequences at once.

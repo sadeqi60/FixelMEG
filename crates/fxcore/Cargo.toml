@@ -3,7 +3,7 @@ name = "fxcore"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "FixelMEG core: FIF/NIfTI IO, MEG preprocessing, brainchop MeshNet inference, forward/inverse modelling, connectivity"
+description = "FixelFellow core: FIF/NIfTI IO, MEG preprocessing, brainchop MeshNet inference, forward/inverse modelling, connectivity"
 
 [dependencies]
 rustfft.workspace = true

@@ -1,4 +1,4 @@
-"""Validate fixelMEG forward models (sphere + single-shell BEM) against MNE-Python."""
+"""Validate FixelFellow forward models (sphere + single-shell BEM) against MNE-Python."""
 import json, subprocess, sys, time
 import numpy as np, mne
 D = '/tmp/data/mtd'
@@ -26,7 +26,7 @@ spec = dict(head_mri_t=trans['trans'].tolist(), ch_names=fwd_b['info']['ch_names
 json.dump(spec, open('/tmp/fwd_spec.json', 'w'))
 t0 = time.time()
 subprocess.run(['/home/user/fixelmeg/target/release/fxcli', 'fwd', '/tmp/fwd_spec.json', raw_f, '/tmp/fx_fwd'], check=True)
-print(f'fixelMEG total wall {time.time()-t0:.2f}s')
+print(f'FixelFellow total wall {time.time()-t0:.2f}s')
 R = trans['trans'][:3, :3]  # head->mri rotation; MNE orientation basis is head coords
 for name, fwd in [('sphere', fwd_s), ('bem', fwd_b)]:
     G = fwd['sol']['data']
