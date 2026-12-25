@@ -1,4 +1,4 @@
-"""Validate FixelMEG's fMRI numerics against nilearn: signal.clean (Butterworth
+"""Validate FixelFellow's fMRI numerics against nilearn: signal.clean (Butterworth
 band/high/low-pass, confounds, z-scoring), high_variance_confounds, the SPM-HRF
 first-level design matrix, OLS and AR(1) GLM t/z contrasts, Ledoit-Wolf
 connectivity and Gaussian smoothing.  Usage: python val_fmri.py <fxcli> <workdir> [out.json]"""

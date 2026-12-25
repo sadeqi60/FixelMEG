@@ -7,6 +7,7 @@ import * as SLP from './sleep.js';
 import * as EEG from './eeg.js';
 import { $, S, eng, toast, esc, modal, closeModal, job } from './core.js';
 import { bus, figures, download } from './fig.js';
+import { duoState, restoreDuos } from './duo.js';
 import * as APP from './app.js';
 import * as A from './anat.js';
 import * as IN from './inputs.js';
@@ -61,12 +62,15 @@ export function sessionResults() {
   return r;
 }
 
+/** Figure names in session files written before the flat maps joined the 3D panels. */
+const OLD_FIGURES = { 'ggseg-atlas': 'atlas-flat', 'ggseg-src': 'source-flat', 'ggseg-conn': 'network-flat', 'ggseg-band': 'band-flat' };
+
 export async function saveSession(opts = {}) {
   const embed = opts.embedLabels ?? true;
   const ses = {
-    format: 'fixelmeg-session', version: 1, created: new Date().toISOString(), app: 'FixelMEG', dataset: S.dataset,
+    format: 'fixelfellow-session', version: 1, created: new Date().toISOString(), app: 'FixelFellow', dataset: S.dataset,
     recipe: S.recipe,
-    ui: { view: APP.currentView, theme: document.documentElement.dataset.theme, controls: controlState(), icaExclude: [...S.icaEx], drawerPinned: document.body.classList.contains('drawer-pinned'), report: S.reportSel || {} },
+    ui: { view: APP.currentView, theme: document.documentElement.dataset.theme, controls: controlState(), icaExclude: [...S.icaEx], drawerPinned: document.body.classList.contains('drawer-pinned'), report: S.reportSel || {}, faces: duoState() },
     figures: Object.fromEntries([...figures.values()].map(f => [f.id, f.state()])),
     linked: { time: bus.get('time'), roi: bus.get('roi'), channel: bus.get('channel'), rawTime: bus.get('rawTime') },
     results: sessionResults(),
@@ -76,7 +80,7 @@ export async function saveSession(opts = {}) {
     try { ses.embedded.labels = { model: S.segModel, gzip_base64: await gzipB64(await eng.call('labels')) }; } catch (e) { console.warn('labels not embedded', e); }
   }
   const name = (S.dataset || 'session').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'session';
-  download(`fixelmeg-${name}-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(ses), 'application/json');
+  download(`fixelfellow-${name}-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(ses), 'application/json');
   toast(`Session saved (${S.recipe.length} steps${ses.embedded.labels ? ', segmentation embedded' : ''})`, 'ok');
   return ses;
 }
@@ -102,7 +106,8 @@ function requiredInputs(ses) {
 }
 
 export function openSession(ses) {
-  if (ses?.format !== 'fixelmeg-session') return toast('Not a FixelMEG session file', true);
+  // 'fixelmeg' is the app's earlier name
+  if (!['fixelfellow-session', 'fixelmeg-session'].includes(ses?.format)) return toast('Not a FixelFellow session file', true);
   const req = requiredInputs(ses);
   const got = new Map();
   const segEmbedded = !!ses.embedded?.labels;
@@ -226,8 +231,9 @@ async function restore(ses, req, got) {
   applyControls(ses.ui?.controls);
   if (ses.ui?.icaExclude && S.ica) { S.icaEx = new Set(ses.ui.icaExclude); document.querySelectorAll('.icacomp').forEach((d, c) => d.classList.toggle('ex', S.icaEx.has(c))); }
   if (ses.ui?.report) { S.reportSel = { ...ses.ui.report }; document.dispatchEvent(new CustomEvent('report-sel-restored')); }
-  if (ses.dbs) toast('This session also holds DBS results. FixelMEG no longer has a DBS step, so they were left out; the file itself is unchanged.');
-  for (const [id, st] of Object.entries(ses.figures || {})) figures.get(id)?.restore(st);
+  if (ses.dbs) toast('This session also holds DBS results. FixelFellow no longer has a DBS step, so they were left out; the file itself is unchanged.');
+  restoreDuos(ses.ui?.faces); // before the figures: a 3D drawing is made when it is first shown
+  for (const [id, st] of Object.entries(ses.figures || {})) figures.get(OLD_FIGURES[id] || id)?.restore(st);
   if (ses.linked) { for (const k of ['time', 'roi', 'channel', 'rawTime']) if (ses.linked[k] != null) bus.set(k, ses.linked[k], 'session'); }
   if (ses.ui?.theme && ses.ui.theme !== document.documentElement.dataset.theme) $('theme-toggle').click();
   if (ses.ui?.view) UI.showView(document.getElementById('view-' + ses.ui.view) ? ses.ui.view : 'explore');

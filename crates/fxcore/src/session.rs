@@ -1,4 +1,4 @@
-//! End-to-end analysis session: the state machine behind the FixelMEG web app
+//! End-to-end analysis session: the state machine behind the FixelFellow web app
 //! (and the native CLI). Everything here is target-independent Rust.
 
 use crate::anatomy::{self, Anatomy, Parcellation};
@@ -85,7 +85,7 @@ pub struct Session {
     pub dk_colors: Vec<[u8; 3]>,
     pub dicom: Option<crate::dicom::DicomSet>,
     pub native_affine: Option<[[f64; 4]; 4]>,
-    pub ggseg_cache: Vec<(usize, Value)>,
+    pub flat_cache: Vec<(usize, Value)>,
     /// brainchop label names / colours (index = label value)
     pub seg_names: Vec<String>,
     pub seg_colors: Vec<[u8; 3]>,
@@ -913,7 +913,7 @@ impl Session {
         self.mni = None;
         self.anat = None;
         self.atlases.clear();
-        self.ggseg_cache.clear();
+        self.flat_cache.clear();
         self.gain = None;
         self.inv = None;
         Ok(out)
@@ -1018,7 +1018,7 @@ impl Session {
         self.anat = Some(an);
         self.gain = None;
         self.inv = None;
-        self.ggseg_cache.clear();
+        self.flat_cache.clear();
         Ok(out)
     }
 
@@ -1159,9 +1159,9 @@ impl Session {
         Ok(self.anat.as_ref().ok_or("no anatomy")?.pial_to_src[h].clone())
     }
 
-    /// ggseg-style lateral/medial vector schematics for atlas i (cached).
-    pub fn ggseg(&mut self, i: usize) -> Res<Value> {
-        if let Some((_, v)) = self.ggseg_cache.iter().find(|(k, _)| *k == i) {
+    /// lateral/medial vector schematics for atlas i (cached).
+    pub fn flat_map(&mut self, i: usize) -> Res<Value> {
+        if let Some((_, v)) = self.flat_cache.iter().find(|(k, _)| *k == i) {
             return Ok(v.clone());
         }
         let t0 = now_ms();
@@ -1171,9 +1171,9 @@ impl Session {
         }
         let vl = [self.atlas_vertex_parcels(i, 0)?, self.atlas_vertex_parcels(i, 1)?];
         let an = self.anat.as_ref().ok_or("no anatomy")?;
-        let views = crate::ggseg::build([(&an.pial[0].rr, &an.pial[0].tris), (&an.pial[1].rr, &an.pial[1].tris)], [&vl[0], &vl[1]], n, 2.0);
+        let views = crate::flatmap::build([(&an.pial[0].rr, &an.pial[0].tris), (&an.pial[1].rr, &an.pial[1].tris)], [&vl[0], &vl[1]], n, 2.0);
         let v = json!({"atlas": i, "views": views, "ms": now_ms() - t0});
-        self.ggseg_cache.push((i, v.clone()));
+        self.flat_cache.push((i, v.clone()));
         Ok(v)
     }
 

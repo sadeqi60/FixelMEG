@@ -1,4 +1,4 @@
-"""Validate fixelMEG spindle and slow-wave detection against YASA on synthetic
+"""Validate FixelFellow spindle and slow-wave detection against YASA on synthetic
 sleep EEG (1/f background, sigma-band spindles, large slow oscillations)."""
 import json, subprocess, sys, time
 import numpy as np, yasa
@@ -27,7 +27,7 @@ subprocess.run([FX, 'sleepdet', '/tmp/sleep_x.bin', str(sf), '/tmp/sleep_fx.json
 R = json.load(open('/tmp/sleep_fx.json'))
 out = {}
 def compare(name, ref, mine, cols):
-    print(f'{name}: YASA {len(ref)}  fixelMEG {len(mine)}')
+    print(f'{name}: YASA {len(ref)}  FixelFellow {len(mine)}')
     res = dict(n_yasa=len(ref), n_fixelmeg=len(mine))
     if len(ref) == len(mine) and len(ref):
         for yc, fc in cols:

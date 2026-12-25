@@ -544,6 +544,26 @@ fn main() {
             write_f32(&format!("{}_x.f32", args[5]), &p.x);
             std::fs::write(format!("{}_map.json", args[5]), serde_json::json!({"map": map, "nt": p.nt}).to_string()).unwrap();
         }
+        "flatmap" => {
+            // flatmap <template dir>: flat views of the template brain (brain.json, brain.bin) into flat.json
+            let dir = std::path::Path::new(&args[2]);
+            let j: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("brain.json")).unwrap()).unwrap();
+            let b = std::fs::read(dir.join("brain.bin")).unwrap();
+            let u = |v: &serde_json::Value| v.as_u64().unwrap() as usize;
+            let u16at = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+            let hemi = |h: &str| {
+                let m = &j[h];
+                let (nv, nt, pos, idx, par) = (u(&m["nv"]), u(&m["nt"]), u(&m["pos"]), u(&m["idx"]), u(&m["parcel"]));
+                let rr: Vec<fxcore::geom::V3> = (0..nv).map(|i| std::array::from_fn(|d| m["lo"][d].as_f64().unwrap() + u16at(pos + (i * 3 + d) * 2) as f64 * m["step"][d].as_f64().unwrap())).collect();
+                let at = |k: usize| if nv > 65535 { u32::from_le_bytes(b[idx + k * 4..idx + k * 4 + 4].try_into().unwrap()) as usize } else { u16at(idx + k * 2) as usize };
+                let tris: Vec<[usize; 3]> = (0..nt).map(|t| std::array::from_fn(|c| at(t * 3 + c))).collect();
+                let lab: Vec<u32> = b[par..par + nv].iter().map(|&p| if p == 255 { 1_000_000_000 } else { p as u32 }).collect();
+                (rr, tris, lab)
+            };
+            let (l, r) = (hemi("lh"), hemi("rh"));
+            let views = fxcore::flatmap::build([(&l.0, &l.1), (&r.0, &r.1)], [&l.2, &r.2], j["atlas"]["labels"].as_array().unwrap().len(), 2.0);
+            std::fs::write(dir.join("flat.json"), serde_json::to_string(&serde_json::json!({ "views": views })).unwrap()).unwrap();
+        }
         "ubmpre" => {
             // ubmpre <file.fif> <meg|eeg> <out_prefix>: reference preprocessing + channel features
             use fxcore::fm::ubm;
@@ -809,7 +829,7 @@ fn main() {
             let dir = std::path::PathBuf::from(&args[2]);
             let port = args.get(3).cloned().unwrap_or("8080".into());
             let l = std::net::TcpListener::bind(format!("0.0.0.0:{}", port)).unwrap();
-            eprintln!("FixelMEG at http://localhost:{}/", port);
+            eprintln!("FixelFellow at http://localhost:{}/", port);
             for stream in l.incoming() {
                 let dir = dir.clone();
                 std::thread::spawn(move || {

@@ -1,4 +1,4 @@
-// Every input FixelMEG accepts, per category: whether it is required, optional or
+// Every input FixelFellow accepts, per category: whether it is required, optional or
 // an alternative, the formats, and which part of the pipeline uses it. The
 // registry drives the hover explanations on every file control and the
 // "Inputs" checklist on the Data page (with live status).
@@ -66,8 +66,8 @@ export const INPUTS = [
     formats: ['events.tsv (onset, duration, trial_type)'],
     purpose: 'Task timing for the GLM design matrix (one regressor per trial type convolved with the canonical HRF). Not needed for resting-state analysis.',
     steps: [11] },
-  { key: 'session', cat: 'Session', name: 'FixelMEG session', need: 'optional', needFor: 'to reopen an analysis', ids: ['in-session'],
-    formats: ['.json saved by FixelMEG'],
+  { key: 'session', cat: 'Session', name: 'FixelFellow session', need: 'optional', needFor: 'to reopen an analysis', ids: ['in-session'],
+    formats: ['.json saved by FixelFellow'],
     purpose: 'Re-runs the saved pipeline (steps, parameters, segmentation), restores the views, pinned annotations and report choices. The original data files are asked for again.',
     steps: [1] },
 ];

@@ -1,5 +1,5 @@
 """Validate the EEG source-imaging path (3-layer BEM forward from MNE's sample BEM,
-average-reference projector, EEG noise covariance) of fixelMEG against MNE-Python."""
+average-reference projector, EEG noise covariance) of FixelFellow against MNE-Python."""
 import json, subprocess, time
 import numpy as np, mne
 D = '/tmp/data/mtd'
@@ -16,7 +16,7 @@ fwd = mne.pick_channels_forward(fwd, evoked.ch_names, ordered=True)
 inv = mne.minimum_norm.make_inverse_operator(evoked.info, fwd, cov, loose=0.2, depth=0.8)
 ch = evoked.ch_names
 n = len(ch)
-# fixelMEG's projector: one unit vector 1/sqrt(n) over the good EEG channels
+# FixelFellow's projector: one unit vector 1/sqrt(n) over the good EEG channels
 u = np.full((1, n), 1 / np.sqrt(n))
 P = np.eye(n) - u.T @ u
 Pm, _, _ = mne._fiff.proj.make_projector(evoked.info['projs'], ch)

@@ -9,7 +9,7 @@
 //! WordPiece tokenizer. About 17 GFLOP per image, so the CPU threads are fast
 //! enough and no token or GPU is needed.
 
-use super::ops::{attention, gelu, gemm, layer_norm};
+use super::ops::{attention, gelu_slice, gemm, layer_norm};
 use super::siglip::{l2norm, Lin, Norm, Store};
 use super::st::Weights;
 use rayon::prelude::*;
@@ -129,7 +129,7 @@ impl Vision {
             add(&mut x, &bl.o.forward(&a, rows));
             let h = layer_norm(&x, Some(&bl.ln2.w), Some(&bl.ln2.b), d, 1e-6);
             let mut m = bl.fc1.forward(&h, rows);
-            m.par_iter_mut().for_each(|v| *v = gelu(*v));
+            gelu_slice(&mut m);
             add(&mut x, &bl.fc2.forward(&m, rows));
         }
         let mut cls = vec![0.0f32; b * d];
@@ -220,13 +220,13 @@ impl Text {
             add(&mut y, &x);
             x = layer_norm(&y, Some(&l.ln1.w), Some(&l.ln1.b), d, 1e-12);
             let mut m = l.fc1.forward(&x, n);
-            m.iter_mut().for_each(|v| *v = gelu(*v));
+            gelu_slice(&mut m);
             let mut y = l.fc2.forward(&m, n);
             add(&mut y, &x);
             x = layer_norm(&y, Some(&l.ln2.w), Some(&l.ln2.b), d, 1e-12);
         }
         let mut h = l_forward(&self.proj0, &x[..d]);
-        h.iter_mut().for_each(|v| *v = gelu(*v));
+        gelu_slice(&mut h);
         l_forward(&self.proj2, &h)
     }
 }

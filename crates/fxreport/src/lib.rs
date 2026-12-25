@@ -1,4 +1,4 @@
-//! FixelMEG report engine: a minimal in-memory Typst `World` that compiles a
+//! FixelFellow report engine: a minimal in-memory Typst `World` that compiles a
 //! report (main.typ + SVG/PNG figures + data files) to PDF. It is built as a
 //! separate, single-threaded WebAssembly module that the app loads lazily the
 //! first time a PDF is exported, so the analysis engine stays small.

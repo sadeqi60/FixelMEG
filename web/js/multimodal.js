@@ -5,7 +5,8 @@
 import { $, S, eng, toast, fmtMs, kv, esc, job, busy, markDone, record, table, csvRows } from './core.js';
 import * as P from './plots.js';
 import { Figure } from './fig.js';
-import { ggFigure, ensureAtlas, atlasInfo, ggsegFor } from './anat.js';
+import { flatFigure, ensureAtlas, atlasInfo, flatFor, solidOf } from './anat.js';
+import { pair } from './duo.js';
 import { css } from './theme.js';
 
 const MM = { prior: null, cmp: null, net: null, atlas: null };
@@ -29,7 +30,7 @@ async function runBtn(id, fn) {
 }
 async function prepAtlas(v) {
   const i = await ensureAtlas(v);
-  await atlasInfo(i); try { await ggsegFor(i); } catch (e) { }
+  await atlasInfo(i); try { await flatFor(i); } catch (e) { }
   return i;
 }
 
@@ -89,29 +90,30 @@ const fmtP = (p) => p < 1e-3 ? p.toExponential(1) : p.toFixed(3);
 $('mm-net-run').onclick = () => runBtn('mm-net-run', () => runNetworks({ n_perm: +$('mm-np').value || 5000, seed: 1 }));
 
 // --------------------------------------------------------------- figures
-const ggData = (values, label, vmax, signed = false) => {
-  const i = MM.atlas; if (i == null || !S.ggseg[i] || !S.atlasCache[i]) return null;
-  return { atlas: i, views: S.ggseg[i].views, colors: S.atlasCache[i].colors, mode: 'value', values, signed, vmax, thr: 0, unit: '', valueLabel: label };
+const flatData = (values, label, vmax, signed = false) => {
+  const i = MM.atlas; if (i == null || !S.flat[i] || !S.atlasCache[i]) return null;
+  return { atlas: i, views: S.flat[i].views, colors: S.atlasCache[i].colors, mode: 'value', values, signed, vmax, thr: 0, unit: '', valueLabel: label };
 };
-const ggReady = () => MM.atlas != null && S.ggseg[MM.atlas]?.views?.length > 0;
-const fPrior = ggFigure($('f-mm-prior'), {
+const flatReady = () => MM.atlas != null && S.flat[MM.atlas]?.views?.length > 0;
+const fPrior = flatFigure($('f-mm-prior'), {
   id: 'mm-prior', section: 'mm', title: 'fMRI prior on cortex', subtitle: 'share of each region’s sources that pass the fMRI threshold',
   empty: 'Fit an fMRI GLM and register it to the T1 (step 11), then make the fMRI prior.',
-  ready: () => !!MM.prior?.regions && ggReady(),
-  data: () => MM.prior?.regions ? ggData(Float32Array.from(MM.prior.regions.fraction_active), 'active fraction', Math.max(0.05, ...MM.prior.regions.fraction_active)) : null,
+  ready: () => !!MM.prior?.regions && flatReady(),
+  data: () => MM.prior?.regions ? flatData(Float32Array.from(MM.prior.regions.fraction_active), 'active fraction', Math.max(0.05, ...MM.prior.regions.fraction_active)) : null,
 });
 const normd = (v) => { const m = Math.max(...v, 1e-30); return Float32Array.from(v, x => x / m); };
-const fPlain = ggFigure($('f-mm-plain'), {
+const fPlain = flatFigure($('f-mm-plain'), {
   id: 'mm-plain', section: 'mm', title: 'MEG estimate, no prior', subtitle: 'regional amplitude at the peak time, relative to its maximum',
   empty: 'Compare source estimates to see the maps without and with the fMRI prior.',
-  ready: () => !!MM.cmp && ggReady(),
-  data: () => MM.cmp ? ggData(normd(MM.cmp.regions.plain), `${MM.cmp.method} (relative)`, 1) : null,
+  ready: () => !!MM.cmp && flatReady(),
+  data: () => MM.cmp ? flatData(normd(MM.cmp.regions.plain), `${MM.cmp.method} (relative)`, 1) : null,
 });
-const fWt = ggFigure($('f-mm-wt'), {
+const fWt = flatFigure($('f-mm-wt'), {
   id: 'mm-weighted', section: 'mm', title: 'MEG estimate, fMRI prior', subtitle: 'same time and method, fMRI-weighted source covariance',
-  ready: () => !!MM.cmp && ggReady(),
-  data: () => MM.cmp ? ggData(normd(MM.cmp.regions.weighted), `${MM.cmp.method} + fMRI (relative)`, 1) : null,
+  ready: () => !!MM.cmp && flatReady(),
+  data: () => MM.cmp ? flatData(normd(MM.cmp.regions.weighted), `${MM.cmp.method} + fMRI (relative)`, 1) : null,
 });
+for (const [k, f] of [['prior', fPrior], ['plain', fPlain], ['wt', fWt]]) pair('mm-' + k, { solid: () => solidOf($(`f-mm-${k}-3d`), f), flat: f, face: 'flat' });
 const tms = (r) => Array.from({ length: r.nt }, (_, i) => r.tmin + i * r.tstep);
 const fTc = new Figure($('f-mm-tc'), {
   id: 'mm-tc', section: 'mm', title: 'Time courses', subtitle: 'mean amplitude in fMRI-active sources and elsewhere, each scaled to its peak', zoom: 'x',

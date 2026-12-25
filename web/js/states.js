@@ -1,12 +1,13 @@
 // Brain states: TDE-HMM / AE-HMM on parcel or sensor time courses (fxcore::hmm,
 // fitted on WebGPU or CPU threads in the engine worker). Figures: state time
-// courses, transition matrix, state power maps (ggseg or topomap), coherence
+// courses, transition matrix, state power maps (flat or 3D cortex, or topomap), coherence
 // networks, summary statistics and state spectra.
 import { $, S, eng, toast, fmtMs, kv, esc, job, busy, markDone, record, table, csvRows } from './core.js';
 import * as P from './plots.js';
 import { bus, Figure } from './fig.js';
 import { palette, css } from './theme.js';
-import { ggFigure, ensureAtlas, ggsegFor, atlasInfo, runCoreg } from './anat.js';
+import { flatFigure, ensureAtlas, flatFor, atlasInfo, runCoreg, solidOf } from './anat.js';
+import { pair } from './duo.js';
 
 const H = { r: null, gamma: null, lay: null };
 S.hmm = null;
@@ -53,7 +54,7 @@ export async function runHmm(req = request(), opts = fitOptions(), device = $('h
   bar.style.width = '100%';
   H.gamma = await eng.call('hmm_gamma');
   H.r = r; H.req = req; H.opts = opts; S.hmm = { req, opts, k: r.k };
-  if (req.data === 'parcels') { await atlasInfo(req.atlas); await ggsegFor(req.atlas); H.atlasIdx = labelIndex(req.atlas, r.channels); }
+  if (req.data === 'parcels') { await atlasInfo(req.atlas); await flatFor(req.atlas); H.atlasIdx = labelIndex(req.atlas, r.channels); }
   else {
     H.lay = (await eng.json('topo_layout')).find(l => l.kind === req.sensor);
     H.topos = []; for (let k = 0; k < r.k; k++) H.topos.push(await eng.call('hmm_topo', [k]));
@@ -156,26 +157,29 @@ function powerDev(k) {
   r.power.forEach(p => p.forEach((v, c) => (mu[c] += v / r.k)));
   return r.power[k].map((v, c) => v - mu[c]);
 }
-const fPowGg = ggFigure($('f-hmm-pow'), {
+const fPow = flatFigure($('f-hmm-pow'), {
   id: 'hmm-power', section: 'hmm', title: 'State power map', subtitle: 'band power relative to the mean over states',
-  empty: 'Fit a model to see each state’s power map (parcels: ggseg views; sensors: topomap).',
-  ready: () => !!H.r && (H.r.data === 'sensors' ? !!H.topos : S.ggseg[H.req.atlas]?.views?.length > 0),
+  empty: 'Fit a model to see each state’s power map (cortex for region models, topomap for sensor models).',
+  ready: () => !!H.r && (H.r.data === 'sensors' ? !!H.topos : S.flat[H.req.atlas]?.views?.length > 0),
   data: () => {
     const r = H.r; if (!r || r.data !== 'parcels') return null;
     const a = S.atlasCache[H.req.atlas]; if (!a) return null;
     const dev = powerDev(cur()), vals = new Float32Array(a.labels.length).fill(NaN);
     H.atlasIdx.forEach((p, c) => { if (p >= 0) vals[p] = dev[c]; });
-    return { atlas: H.req.atlas, views: S.ggseg[H.req.atlas].views, colors: a.colors, mode: 'value', values: vals, signed: true, valueLabel: `state ${cur() + 1} power − mean`, unit: '' };
+    return { atlas: H.req.atlas, views: S.flat[H.req.atlas].views, colors: a.colors, mode: 'value', values: vals, signed: true, valueLabel: `state ${cur() + 1} power − mean`, unit: '' };
   },
 });
 // sensor mode reuses the figure with a topomap renderer
 {
-  const ggRender = fPowGg.spec.render;
-  fPowGg.spec.render = (ctx, w, h, f, pal) => {
+  const flatRender = fPow.spec.render;
+  fPow.spec.render = (ctx, w, h, f, pal) => {
     if (H.r?.data === 'sensors' && H.topos && H.lay) return P.topomap(ctx, w, h, pal, { grid: H.topos[cur()], n: H.lay.grid, pos: H.lay.pos, names: H.lay.names, radius: H.lay.radius, unit: '' });
-    return ggRender(ctx, w, h, f, pal);
+    return flatRender(ctx, w, h, f, pal);
   };
-  fPowGg.extra.appendChild(stateSel);
+  fPow.extra.appendChild(stateSel);
+  // the state picker sits in the title bar of the drawing on show
+  pair('state-power', { solid: () => solidOf($('f-hmm-pow-3d'), fPow), flat: fPow, face: 'flat', can: () => H.r?.data !== 'sensors' });
+  document.addEventListener('fx-face', (e) => { if (e.detail.key === 'state-power') e.detail.fig.extra.appendChild(stateSel); });
 }
 
 const fCoh = new Figure($('f-hmm-coh'), {
@@ -238,6 +242,6 @@ const fPsd = new Figure($('f-hmm-psd'), {
   csv() { const r = H.r; return r && csvRows(['freq_hz', ...[...Array(r.k).keys()].map(k => `state${k + 1}`)], r.freqs.map((fq, i) => [fq, ...r.psd_mean.map(p => p[i])])); },
 });
 
-function redrawAll() { [fTc, fTrans, fPowGg, fCoh, fStats, fPsd].forEach(f => f.redraw()); }
-export const figs = { fTc, fTrans, fPowGg, fCoh, fStats, fPsd };
+function redrawAll() { [fTc, fTrans, fPow, fCoh, fStats, fPsd].forEach(f => f.redraw()); }
+export const figs = { fTc, fTrans, fPow, fCoh, fStats, fPsd };
 export function hmmResult() { return H.r; }

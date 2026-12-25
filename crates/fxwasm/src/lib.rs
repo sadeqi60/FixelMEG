@@ -1,4 +1,4 @@
-//! WebAssembly bindings for FixelMEG. The whole engine runs inside a dedicated
+//! WebAssembly bindings for FixelFellow. The whole engine runs inside a dedicated
 //! Web Worker; heavy loops use a rayon thread pool backed by Web Workers
 //! (wasm-bindgen-rayon, shared memory) and brainchop inference can run on
 //! WebGPU through wgpu.
@@ -77,6 +77,42 @@ impl Engine {
         self.s.fm_embed(&r, &|s: &str, f: f64| {
             let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
         }).map(js).map_err(jerr)
+    }
+    /// The pieces of `fm_embed` for the worker's WebGPU loop: plan the windows
+    /// (returns those left to encode), read their input tokens, store the
+    /// transformer output, encode one on the CPU instead, and finish.
+    pub fn fm_plan(&mut self, json: &str, progress: Function) -> Result<Vec<u32>, JsValue> {
+        let r: fxcore::session_fm::FmEmbedRequest = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
+        self.s
+            .fm_plan(&r, &|s: &str, f: f64| {
+                let _ = progress.call2(&JsValue::NULL, &JsValue::from_str(s), &JsValue::from(f));
+            })
+            .map_err(jerr)?;
+        Ok(self.s.fm.plan.as_ref().map(|p| p.todo().into_iter().map(|x| x as u32).collect()).unwrap_or_default())
+    }
+    pub fn fm_tokens(&self, ws: Vec<u32>) -> Result<Vec<f32>, JsValue> {
+        self.s.fm_tokens(&ws.iter().map(|&x| x as usize).collect::<Vec<_>>()).map(|r| r.0).map_err(jerr)
+    }
+    pub fn fm_store(&mut self, ws: Vec<u32>, out: Vec<f32>) -> Result<(), JsValue> {
+        self.s.fm_store(&ws.iter().map(|&x| x as usize).collect::<Vec<_>>(), &out).map_err(jerr)
+    }
+    pub fn fm_encode(&mut self, w: usize) -> Result<(), JsValue> {
+        self.s.fm_encode(w).map_err(jerr)
+    }
+    pub fn fm_finish(&mut self, backend: &str) -> Result<String, JsValue> {
+        self.s.fm_finish(backend).map(js).map_err(jerr)
+    }
+    /// Preprocess the recording for the loaded model ahead of the request.
+    pub fn fm_warm(&mut self) -> Result<(), JsValue> {
+        self.s.fm_warm().map_err(jerr)
+    }
+    /// "ubm", "brainomni", "eegfm" or "ubm-fmri": the model embeddings come from.
+    pub fn fm_active(&self) -> String {
+        self.s.fm.active.clone()
+    }
+    /// Hand the loaded MEG/EEG encoder to `ubm_gpu_open`.
+    pub fn fm_gpu_model(&self) {
+        ubm_gpu::ST.with(|s| s.borrow_mut().model = self.s.fm.model.clone());
     }
     pub fn bo_install(&mut self, model_id: &str, role: &str, config: &str, weights: &[u8]) -> Result<String, JsValue> {
         self.s.bo_install(model_id, role, config, weights).map(js).map_err(jerr)
@@ -337,8 +373,8 @@ impl Engine {
         let v: Value = serde_json::from_str(json).map_err(|e| jerr(e.to_string()))?;
         self.s.trans_from_landmarks(&v).map(js).map_err(jerr)
     }
-    pub fn ggseg(&mut self, atlas: usize) -> Result<String, JsValue> {
-        self.s.ggseg(atlas).map(js).map_err(jerr)
+    pub fn flat_map(&mut self, atlas: usize) -> Result<String, JsValue> {
+        self.s.flat_map(atlas).map(js).map_err(jerr)
     }
     pub fn t1(&self) -> Result<Uint8Array, JsValue> {
         self.s.t1().map(Uint8Array::from).map_err(jerr)
@@ -789,4 +825,66 @@ pub async fn msl_embed_gpu(pix: Vec<f32>, n: usize, progress: Function) -> Resul
         .await
         .map_err(jerr)?;
     Ok(Float32Array::from(&e[..]))
+}
+
+mod ubm_gpu {
+    use fxcore::fm::ubm::Ubm;
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+    #[derive(Default)]
+    pub struct St {
+        pub model: Option<Arc<Ubm>>,
+        pub ctx: Option<Rc<fxgpu::GpuContext>>,
+        /// the encoder on the GPU and the model it was made from
+        pub gpu: Option<(Arc<Ubm>, fxgpu::ubm::UbmGpu)>,
+    }
+    thread_local! {
+        pub static ST: RefCell<St> = RefCell::default();
+    }
+}
+
+/// Upload the encoder given by `fm_gpu_model` to the GPU (kept until another
+/// model replaces it). Returns [adapter name, most tokens per pass,
+/// values per token].
+#[wasm_bindgen]
+pub async fn ubm_gpu_open() -> Result<js_sys::Array, JsValue> {
+    let mut ctx = ubm_gpu::ST.with(|s| s.borrow().ctx.clone());
+    if ctx.as_ref().is_none_or(|c| c.failed()) {
+        let c = std::rc::Rc::new(fxgpu::GpuContext::new().await.map_err(jerr)?);
+        ubm_gpu::ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.ctx = Some(c.clone());
+            s.gpu = None;
+        });
+        ctx = Some(c);
+    }
+    let ctx = ctx.unwrap();
+    ubm_gpu::ST.with(|s| {
+        let s = &mut *s.borrow_mut();
+        let m = s.model.clone().ok_or_else(|| jerr("load a foundation model first".into()))?;
+        if !s.gpu.as_ref().is_some_and(|(o, _)| std::sync::Arc::ptr_eq(o, &m)) {
+            s.gpu = None;
+            s.gpu = Some((m.clone(), fxgpu::ubm::UbmGpu::new(&ctx, &m).map_err(jerr)?));
+        }
+        let g = &s.gpu.as_ref().unwrap().1;
+        Ok(js_sys::Array::of3(&JsValue::from_str(&ctx.info.adapter), &JsValue::from(g.max_rows(&ctx) as u32), &JsValue::from(m.dim as u32)))
+    })
+}
+
+/// Run the transformer on `seqs` token sequences of equal length.
+#[wasm_bindgen]
+pub async fn ubm_gpu_run(seq: Vec<f32>, seqs: usize) -> Result<Float32Array, JsValue> {
+    let (ctx, wait) = ubm_gpu::ST
+        .with(|s| {
+            let s = &mut *s.borrow_mut();
+            let ctx = s.ctx.clone().ok_or("the GPU is not open")?;
+            let (m, g) = s.gpu.as_mut().ok_or("the GPU is not open")?;
+            let n = seq.len() / m.dim / seqs.max(1);
+            g.submit(&ctx, &seq, n, seqs).map(|p| (ctx, p))
+        })
+        .map_err(jerr)?;
+    let out = wait.read(&ctx).await.map_err(jerr)?;
+    if ctx.failed() || out.iter().any(|v| !v.is_finite()) {
+        return Err(jerr("the GPU returned an invalid result".into()));
+    }
+    Ok(Float32Array::from(&out[..]))
 }

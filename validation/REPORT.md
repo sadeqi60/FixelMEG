@@ -1,4 +1,4 @@
-# FixelMEG validation and benchmark report
+# FixelFellow validation and benchmark report
 
 Machine: 4-core x86-64 cloud container, no GPU. Native = Rust release build
 (`target-cpu=native`). Browser = headless Chrome, WebAssembly with 4 threads + SIMD128.
@@ -101,11 +101,11 @@ data preparation 0.5 s, fit 14 s on WebGPU (SwiftShader software adapter in head
 |---|---|---|---|
 | EDF, BDF (incl. mixed sampling rates and the BioSemi `Status` channel), BrainVision (INT_16, IEEE_FLOAT_32, nV export), EEGLAB `.set` + `.fdt` — 7 files from mne-testing-data | `val_eegio.py` | `mne.io.read_raw_*` | data ≤ 1.2e-7 relative per channel, sample counts and events identical |
 | 3-layer BEM EEG forward (linear collocation, isolated-problem approach), MNE sample 1280-vertex BEM, 60 electrodes, oct-4 sources | `val_eegfwd.py` | `mne.make_forward_solution` | 8.3e-5 relative after average reference, per-source correlation ≥ 0.99999995; 0.7 s vs 4.3 s |
-| Same, through the app session: BEM shells built by FixelMEG from the T1 (scalp ray-cast from the inner skull, outer skull between them; 3 × 642 vertices), electrodes projected onto the scalp, sample trans | `val_eegsession.py` (with `fxcli eege2e`) | MNE given the same three surfaces, sources and trans | 5e-14 relative after average reference |
+| Same, through the app session: BEM shells built by FixelFellow from the T1 (scalp ray-cast from the inner skull, outer skull between them; 3 × 642 vertices), electrodes projected onto the scalp, sample trans | `val_eegsession.py` (with `fxcli eege2e`) | MNE given the same three surfaces, sources and trans | 5e-14 relative after average reference |
 | EEG minimum-norm inverse (MNE, dSPM, sLORETA, eLORETA; free and normal orientation), average-reference projector, 59 EEG channels | `val_eeginv.py` | `mne.minimum_norm.apply_inverse` | ≤ 9.6e-8 relative; projector identical (3.5e-18) |
 
 EEG source imaging always adds the average-reference projector, as MNE requires, so results do not depend on the
-recording reference. Forward models are compared after average referencing because MNE and FixelMEG add different
+recording reference. Forward models are compared after average referencing because MNE and FixelFellow add different
 per-source constants to all electrodes (which the projector removes). The outer skull is estimated from the T1 (there is no
 skull segmentation in brainchop), so the head model is a template-quality approximation even though the numerics match MNE.
 
@@ -114,7 +114,7 @@ skull segmentation in brainchop), so the head model is a template-quality approx
 `val_sleep.py` (results in `val_sleep.json`): 10 min of synthetic sleep EEG (1/f background, 60 sigma bursts, 80 slow
 oscillations) at 100 Hz, `fxcli sleepdet` against YASA 0.7 `spindles_detect` and `sw_detect` with default parameters.
 
-| Detector | Events (YASA / FixelMEG) | Timing (start, peak, end, duration) | Properties |
+| Detector | Events (YASA / FixelFellow) | Timing (start, peak, end, duration) | Properties |
 |---|---|---|---|
 | Spindles (Lacourse et al. 2018) | 38 / 38 | identical | amplitude, RMS, absolute and relative power, frequency ≤ 2e-15; oscillations and symmetry identical |
 | Slow waves (Massimini 2004, Carrier 2011) | 35 / 35 | identical | negative / positive peak, PTP, slope ≤ 2e-15 |
@@ -137,7 +137,7 @@ channels, densities per stage and statistics in 0.9 s.
 | Morlet cross-spectral density (15–25 Hz, 3 cycles, 0.05–0.35 s) | `mne.time_frequency.csd_morlet` | 1.1e-8 relative (float32 data) |
 | DICS source power (real filters, unit-noise-gain, max-power, noise-CSD whitening) | `mne.beamformer.make_dics` / `apply_dics_csd` | 2.5e-8 relative, same peak source |
 
-The LCMV validation exposed an orientation bug in the earlier FixelMEG LCMV (power iteration on the non-symmetric 3 × 3
+The LCMV validation exposed an orientation bug in the earlier FixelFellow LCMV (power iteration on the non-symmetric 3 × 3
 orientation matrix converged to the wrong eigenvector for a few percent of sources); the orientation is now the exact
 generalized eigenvector, and the regularized covariance is inverted with the data rank as MNE does.
 
@@ -203,6 +203,22 @@ epoch. Browser (headless Chromium, 4 threads): model download 3 s (22 MB), 7.9 s
 On a recording with an injected 2 s movement artifact, the unusual-segment detector flags it (z ≈ 11); muscle bursts in
 40 channels score z ≈ 1.5–2. Embedding distances did not identify the known bad channel (MEG 2443), so channel-level
 artifact detection is left to a reconstruction model.
+
+**Faster kernels (2026-12-25).** The encoder now runs on packed SIMD matrix products and attention, or on the graphics
+card (`crates/fxgpu/src/ubm.rs`). Compared with the earlier code on weights of the published shapes filled with random
+numbers (the Hub's file host was not reachable from the test machine), on the MNE sample recording, 306 channels:
+
+| Check | Result |
+|---|---|
+| Tiny, 8 s window: tokens, new against earlier code (`examples/ubm_bench.rs`) | 1.9e-6 max, 1.6e-6 L2, relative |
+| XTiny, 1 s windows: PCA of the embeddings, WebGPU (software adapter) against CPU | same to 6 digits |
+| Tiny, 8 s window, browser, 4 CPU threads | 11.6 s before, 5.9 s now |
+| Tiny, 8 s window, native, 4 CPU threads | 4.6 to 4.8 s before, 2.5 to 2.6 s now |
+| Analyses of 3 windows (Mantel test with 500 relabelings of 306 channels) | 1.5 s before, 0.11 s now |
+| Same request again, or overlapping windows with a new step | encoded windows are reused |
+
+`cargo test -p fxcore fm::` checks the kernels and the Mantel test against their definitions. Speed on a real graphics card has
+not been measured yet.
 
 ## 12. BrainOmni (MEG + EEG foundation model)
 
@@ -320,7 +336,7 @@ Speed (browser, 4 threads): 26 MB download, 7 h of PSG staged in 22 s including 
 
 `val_icalabel.py` (results in `val_icalabel.json`; `fxcli icalabelval`, `onnxrun`, `icalabele2e`) against
 mne-icalabel 0.10.0 on the MNE sample recording mirror-tiled to 80 s. Both networks are mne-icalabel's ONNX files,
-executed by FixelMEG's own interpreter (`fm/onnx.rs`: protobuf reader, Conv/MaxPool/BatchNorm/MatMul/Softmax and
+executed by FixelFellow's own interpreter (`fm/onnx.rs`: protobuf reader, Conv/MaxPool/BatchNorm/MatMul/Softmax and
 element-wise ops with broadcasting, lazy evaluation so MEGnet's spatial branch runs once per component).
 
 | Component | Reference | Result |
@@ -336,7 +352,7 @@ element-wise ops with broadcasting, lazy evaluation so MEGnet's spatial branch r
 The image is the one place without an exact reference: mne-icalabel draws the map with matplotlib and reads back the
 PNG, so the renderer reproduces the fitted pixel geometry (centre, scale, outline radius), imshow's bilinear
 resampling and the 256-level colour map; the differences are within a few grey levels at the rim and do not change
-MEGnet's output on any component. End to end in the session (FixelMEG's FastICA, so no numeric reference), MEGnet
+MEGnet's output on any component. End to end in the session (FixelFellow's FastICA, so no numeric reference), MEGnet
 labels the components with the largest ECG and EOG correlations (|r| 0.91 and 0.93) as heart and eye blink, and
 ICLabel the EOG-correlated EEG component (r 0.97) as eye with probability 1.00. Fitting ICA on EEG alone used to
 fail (no EEG pre-whitening entry); it is fixed.

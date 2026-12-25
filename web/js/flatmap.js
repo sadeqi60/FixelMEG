@@ -1,5 +1,5 @@
-// ggseg-style 2-D cortical maps: lateral and medial views of both hemispheres
-// computed in Rust from the subject's own surfaces (crates/fxcore/src/ggseg.rs),
+// Flat cortical maps: lateral and medial views of both hemispheres, computed
+// in Rust from the subject's own surfaces (crates/fxcore/src/flatmap.rs) and
 // filled with atlas colors or any per-ROI value.
 import { cmaps, css } from './theme.js';
 import { colorbar, fmt } from './plots.js';
@@ -35,48 +35,55 @@ function trace(ctx, loops, ox, oy, s) {
   }
 }
 
+/** Color scale of a value map: its maximum, its color map, and value -> [r, g, b] (null below threshold). */
+export function flatScale(d) {
+  let vmax = d.vmax || 0;
+  if (d.values && !vmax) for (const v of d.values) if (isFinite(v)) vmax = Math.max(vmax, Math.abs(v));
+  vmax = vmax || 1;
+  const cmap = cmaps[d.cmap || (d.signed ? 'ufdiv' : 'ufheat')];
+  const color = (v) => { const a = Math.abs(v) / vmax; return v == null || !isFinite(v) || a < (d.thr || 0) ? null : d.signed ? cmap(0.5 + 0.5 * v / vmax) : cmap(0.12 + 0.88 * a); };
+  return { vmax, cmap, color };
+}
+
 /**
  * d: { views, labels, colors, values (Float array per parcel or null), signed, vmax, thr,
  *      hi (parcel), mode: 'atlas'|'value', unit, cmap }
  */
-export function drawGgseg(ctx, w, h, pal, d) {
+export function drawFlat(ctx, w, h, pal, d) {
   const views = ORDER.map(id => d.views.find(v => v.id === id)).filter(Boolean);
   if (!views.length) return null;
   const cbh = d.mode === 'value' ? 36 : 6;
-  const gap = 18, colW = (w - gap * 3) / 2;
+  const gap = 18; let colW = (w - gap * 3) / 2;
   const rows = [[views[0], views[1]], [views[2], views[3]]];
   const rowH = rows.map(r => Math.max(...r.filter(Boolean).map(v => v.h)));
   const maxW = Math.max(...views.map(v => v.w));
   const s = Math.min(colW / maxW, (h - cbh - gap * 2 - 28) / (rowH[0] + rowH[1]));
+  colW = Math.min(colW, maxW * s + 28); // the pair stays together on a wide panel
+  const left = (w - gap - 2 * colW) / 2;
   const items = [];
   const neutral = pal.neutral;
   const edge = pal.mode === 'dark' ? 'rgba(15,15,16,0.9)' : 'rgba(255,255,255,0.95)';
-  let vmax = d.vmax || 0;
-  if (d.mode === 'value' && d.values && !vmax) for (const v of d.values) vmax = Math.max(vmax, Math.abs(v));
-  vmax = vmax || 1;
-  const cmap = cmaps[d.cmap || (d.signed ? 'ufdiv' : 'ufheat')];
-  let y = 14;
+  const { vmax, cmap, color } = flatScale(d);
+  // centred in the panel, the color bar stays at the bottom
+  let y = 14 + Math.max(0, (h - cbh - gap - 28 - 14 - (rowH[0] + rowH[1]) * s) / 2);
   rows.forEach((r, ri) => {
     r.forEach((v, ci) => {
       if (!v) return;
-      const ox = gap + ci * (colW + gap) + (colW - v.w * s) / 2, oy = y + 14 + (rowH[ri] - v.h) * s / 2;
+      const ox = left + ci * (colW + gap) + (colW - v.w * s) / 2, oy = y + 14 + (rowH[ri] - v.h) * s / 2;
       ctx.fillStyle = pal.dim; ctx.font = `500 11px ${pal.font}`; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
       ctx.fillText(NAMES[v.id], ox + v.w * s / 2, y + 8);
       // silhouette
       ctx.fillStyle = neutral; trace(ctx, v.silhouette, ox, oy, s); ctx.fill('evenodd');
       for (const r of v.regions) {
         let col;
-        if (d.mode === 'value' && d.values) {
-          const val = d.values[r.p], a = Math.abs(val) / vmax;
-          if (!isFinite(val) || a < (d.thr || 0)) col = neutral;
-          else col = css(d.signed ? cmap(0.5 + 0.5 * val / vmax) : cmap(0.12 + 0.88 * a));
-        } else col = css(d.colors[r.p] || [180, 180, 180]);
+        if (d.mode === 'value' && d.values) { const c = color(d.values[r.p]); col = c ? css(c) : neutral; }
+        else { const c = d.colors[r.p] || [180, 180, 180]; col = typeof c === 'string' ? c : css(c); }
         ctx.fillStyle = col; trace(ctx, r.loops, ox, oy, s); ctx.fill('evenodd');
         ctx.strokeStyle = edge; ctx.lineWidth = 0.7; ctx.stroke();
       }
-      if (d.hi != null && d.hi >= 0) {
-        const r = v.regions.find(x => x.p === d.hi);
-        if (r) { ctx.strokeStyle = pal.acc; ctx.lineWidth = 2.4; trace(ctx, r.loops, ox, oy, s); ctx.stroke(); }
+      for (const p of new Set([d.hi2, d.hi])) {
+        const r = p >= 0 && v.regions.find(x => x.p === p);
+        if (r) { ctx.strokeStyle = pal.acc; ctx.lineWidth = p === d.hi ? 2.4 : 1.4; trace(ctx, r.loops, ox, oy, s); ctx.stroke(); }
       }
       items.push({ v, ox, oy, s });
     });
@@ -86,11 +93,11 @@ export function drawGgseg(ctx, w, h, pal, d) {
     if (d.signed) colorbar(ctx, w / 2 - 90, h - 26, 180, 8, cmap, -vmax, vmax, d.unit || '', pal);
     else colorbar(ctx, w / 2 - 90, h - 26, 180, 8, (t) => cmap(0.12 + 0.88 * t), 0, vmax, d.unit || '', pal);
   }
-  return { kind: 'ggseg', items, vmax };
+  return { kind: 'flat', items, vmax };
 }
 
 /** Parcel under a figure-space point, or -1. */
-export function ggsegHit(L, x, y) {
+export function flatHit(L, x, y) {
   if (!L) return -1;
   for (const it of L.items) {
     const lx = (x - it.ox) / it.s, ly = (y - it.oy) / it.s;

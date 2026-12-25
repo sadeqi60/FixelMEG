@@ -1,7 +1,7 @@
-"""EEG forward through the fixelMEG session (fxcli eege2e): MNE-Python is given
-the same three BEM surfaces built by fixelMEG from the T1, the same source
+"""EEG forward through the FixelFellow session (fxcli eege2e): MNE-Python is given
+the same three BEM surfaces built by FixelFellow from the T1, the same source
 points and the same head->MRI transform, and its gain is compared with
-fixelMEG's after average referencing."""
+FixelFellow's after average referencing."""
 import json, numpy as np, mne
 mne.set_log_level('ERROR')
 D = '/tmp/data/mtd'
@@ -26,7 +26,7 @@ mine = np.fromfile('/tmp/work/gain_eeg.bin', dtype=np.float64).reshape(G.shape[0
 used = fwd['src'][0]['vertno']
 cols = np.concatenate([[3 * v, 3 * v + 1, 3 * v + 2] for v in used])
 mine = mine[:, cols]
-# fixelMEG works in MRI coordinates, MNE's free-orientation columns are in head coordinates
+# FixelFellow works in MRI coordinates, MNE's free-orientation columns are in head coordinates
 R = trans['trans'][:3, :3]
 mine = np.einsum('esi,ij->esj', mine.reshape(mine.shape[0], -1, 3), R).reshape(mine.shape[0], -1)
 avg = lambda X: X - X.mean(0, keepdims=True)

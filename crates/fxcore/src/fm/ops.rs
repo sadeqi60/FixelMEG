@@ -4,63 +4,124 @@
 //! is (out, in), a Conv1d weight is (out, in, kernel), activations are
 //! row-major (rows = tokens).
 
+use super::simd::{self, L, V};
 use rayon::prelude::*;
 
-/// C (m x n) = A (m x k) * B (k x n), all row-major. Parallel over blocks of
-/// rows; the inner loop runs along n (contiguous in B and C) so it
-/// vectorises. When `acc` is false C is overwritten.
+/// Columns per packed panel and rows per register tile of the GEMM kernel.
+const NR: usize = 2 * L;
+const MR: usize = 4;
+/// Depth of a panel slice: KC x NR stays in the first-level cache.
+const KC: usize = 256;
+
+/// C (M x NR) = A (M x k) * B (k x NR panel), plus C when `acc`.
+///
+/// # Safety
+/// `a` has M rows of k values `lda` apart, `b` k*NR values, `c` M rows of NR values `ldc` apart.
+#[inline(always)]
+unsafe fn tile<const M: usize>(k: usize, a: *const f32, lda: usize, b: *const f32, c: *mut f32, ldc: usize, acc: bool) {
+    let mut t = [[V::splat(0.0); 2]; M];
+    for p in 0..k {
+        let b0 = V::load(b.add(p * NR));
+        let b1 = V::load(b.add(p * NR + L));
+        for (i, ti) in t.iter_mut().enumerate() {
+            let x = V::splat(*a.add(i * lda + p));
+            ti[0] = ti[0].fma(x, b0);
+            ti[1] = ti[1].fma(x, b1);
+        }
+    }
+    for (i, ti) in t.iter().enumerate() {
+        let r = c.add(i * ldc);
+        if acc {
+            V::load(r).add(ti[0]).store(r);
+            V::load(r.add(L)).add(ti[1]).store(r.add(L));
+        } else {
+            ti[0].store(r);
+            ti[1].store(r.add(L));
+        }
+    }
+}
+
+/// [`tile`] for 1 to MR rows.
+///
+/// # Safety
+/// As [`tile`].
+#[inline(always)]
+unsafe fn tile_m(m: usize, k: usize, a: *const f32, lda: usize, b: *const f32, c: *mut f32, ldc: usize, acc: bool) {
+    match m {
+        4 => tile::<4>(k, a, lda, b, c, ldc, acc),
+        3 => tile::<3>(k, a, lda, b, c, ldc, acc),
+        2 => tile::<2>(k, a, lda, b, c, ldc, acc),
+        _ => tile::<1>(k, a, lda, b, c, ldc, acc),
+    }
+}
+
+/// B (k x n) cut into panels of NR columns, zero-padded: panel j holds k rows of NR values.
+fn pack(b: &[f32], k: usize, n: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; n.div_ceil(NR) * k * NR];
+    for (j, pan) in out.chunks_mut(k * NR).enumerate() {
+        let (c0, w) = (j * NR, NR.min(n - j * NR));
+        for (p, r) in pan.chunks_mut(NR).enumerate() {
+            r[..w].copy_from_slice(&b[p * n + c0..p * n + c0 + w]);
+        }
+    }
+    out
+}
+
+/// Rows of C (nr x n) = rows of A (nr x k) * packed B.
+fn gemm_rows(a: &[f32], bp: &[f32], c: &mut [f32], nr: usize, k: usize, n: usize, acc: bool) {
+    let mut k0 = 0;
+    while k0 < k {
+        let kc = KC.min(k - k0);
+        let add = acc || k0 > 0;
+        for j in 0..n.div_ceil(NR) {
+            let (c0, w) = (j * NR, NR.min(n - j * NR));
+            let mut i = 0;
+            while i < nr {
+                let m = MR.min(nr - i);
+                // SAFETY: the slices hold the ranges `tile` reads and writes; a partial panel goes through a full tile on the stack
+                unsafe {
+                    let ap = a.as_ptr().add(i * k + k0);
+                    let bpp = bp.as_ptr().add(j * k * NR + k0 * NR);
+                    if w == NR {
+                        tile_m(m, kc, ap, k, bpp, c.as_mut_ptr().add(i * n + c0), n, add);
+                    } else {
+                        let mut t = [0.0f32; MR * NR];
+                        tile_m(m, kc, ap, k, bpp, t.as_mut_ptr(), NR, false);
+                        for r in 0..m {
+                            for q in 0..w {
+                                let y = &mut c[(i + r) * n + c0 + q];
+                                *y = if add { *y } else { 0.0 } + t[r * NR + q];
+                            }
+                        }
+                    }
+                }
+                i += m;
+            }
+        }
+        k0 += kc;
+    }
+}
+
+/// C (m x n) = A (m x k) * B (k x n), all row-major. B is packed into panels
+/// and blocks of rows run in parallel through a register-tiled kernel. When
+/// `acc` is false C is overwritten.
 pub fn gemm(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: usize, acc: bool) {
     debug_assert!(a.len() >= m * k && b.len() >= k * n && c.len() >= m * n);
-    const MR: usize = 4;
-    // a block of rows per task; small enough to balance, large enough to amortise
-    let rows_per_task = (((64 * 1024) / (n.max(1) * 4)).max(MR) / MR * MR).min(256);
-    c[..m * n].par_chunks_mut(rows_per_task * n).enumerate().for_each(|(blk, cblk)| {
-        let r0 = blk * rows_per_task;
-        let nr = cblk.len() / n;
+    if m == 0 || n == 0 {
+        return;
+    }
+    if k == 0 {
         if !acc {
-            cblk.iter_mut().for_each(|x| *x = 0.0);
+            c[..m * n].fill(0.0);
         }
-        // k-blocking keeps a panel of B in cache
-        const KB: usize = 128;
-        let mut k0 = 0;
-        while k0 < k {
-            let k1 = (k0 + KB).min(k);
-            let mut i = 0;
-            while i + MR <= nr {
-                let (c01, c23) = cblk[i * n..(i + MR) * n].split_at_mut(2 * n);
-                let (c0, c1) = c01.split_at_mut(n);
-                let (c2, c3) = c23.split_at_mut(n);
-                let a0 = &a[(r0 + i) * k..(r0 + i + 1) * k];
-                let a1 = &a[(r0 + i + 1) * k..(r0 + i + 2) * k];
-                let a2 = &a[(r0 + i + 2) * k..(r0 + i + 3) * k];
-                let a3 = &a[(r0 + i + 3) * k..(r0 + i + 4) * k];
-                for p in k0..k1 {
-                    let br = &b[p * n..(p + 1) * n];
-                    let (x0, x1, x2, x3) = (a0[p], a1[p], a2[p], a3[p]);
-                    for j in 0..n {
-                        let bv = br[j];
-                        c0[j] += x0 * bv;
-                        c1[j] += x1 * bv;
-                        c2[j] += x2 * bv;
-                        c3[j] += x3 * bv;
-                    }
-                }
-                i += MR;
-            }
-            while i < nr {
-                let ci = &mut cblk[i * n..(i + 1) * n];
-                let ai = &a[(r0 + i) * k..(r0 + i + 1) * k];
-                for p in k0..k1 {
-                    let br = &b[p * n..(p + 1) * n];
-                    let x = ai[p];
-                    for j in 0..n {
-                        ci[j] += x * br[j];
-                    }
-                }
-                i += 1;
-            }
-            k0 = k1;
-        }
+        return;
+    }
+    let bp = pack(b, k, n);
+    // small enough to balance across threads, large enough to amortise a task
+    let rows = ((1usize << 18) / (k * n).max(1)).clamp(1, 64) * MR;
+    c[..m * n].par_chunks_mut(rows * n).enumerate().for_each(|(i, cb)| {
+        let nr = cb.len() / n;
+        gemm_rows(&a[i * rows * k..], &bp, cb, nr, k, n, acc);
     });
 }
 
@@ -158,109 +219,173 @@ pub fn silu(x: f32) -> f32 {
     x / (1.0 + (-x).exp())
 }
 
+/// GELU / SiLU of a whole array, in parallel and vectorised.
+pub fn gelu_slice(x: &mut [f32]) {
+    x.par_chunks_mut(4096).for_each(|c| simd::map_slice(c, simd::gelu));
+}
+
+/// SwiGLU gate: out[j] = silu(u[j]) * u[h + j] for each row of `u` (2h wide).
+fn swiglu(u: &[f32], out: &mut [f32], h: usize) {
+    out.par_chunks_mut(h * 16).zip(u.par_chunks(2 * h * 16)).for_each(|(gb, ub)| {
+        for (g, u) in gb.chunks_mut(h).zip(ub.chunks(2 * h)) {
+            g.copy_from_slice(&u[..h]);
+            simd::map_slice(g, simd::silu);
+            g.iter_mut().zip(&u[h..]).for_each(|(a, b)| *a *= b);
+        }
+    });
+}
+
 /// In-place softmax of each row.
 pub fn softmax_rows(x: &mut [f32], n: usize) {
     x.par_chunks_mut(n).for_each(|r| {
         let m = r.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-        let mut s = 0.0f32;
-        for v in r.iter_mut() {
-            *v = (*v - m).exp();
-            s += *v;
-        }
-        let inv = 1.0 / s;
+        simd::map_slice(r, |v| simd::exp(v.sub(V::splat(m))));
+        let inv = 1.0 / r.iter().sum::<f32>();
         r.iter_mut().for_each(|v| *v *= inv);
     });
 }
 
 /// Multi-head scaled dot-product attention without a mask.
 /// q, k, v: (n x heads*hd), row-major (head h at columns h*hd..). Returns
-/// (n x heads*hd). Query blocks run in parallel; each builds its score block
-/// against all keys, so memory stays at block x n per task.
+/// (n x heads*hd).
 pub fn attention(q: &[f32], k: &[f32], v: &[f32], n: usize, heads: usize, hd: usize) -> Vec<f32> {
+    attention_ld(q, k, v, heads * hd, n, heads, hd)
+}
+
+/// [`attention`] on rows that are `ld` values apart (a fused q|k|v array needs
+/// no copies). Keys and values are packed once per head; blocks of queries run
+/// in parallel and walk the keys in tiles that stay in cache, with a running
+/// maximum so the softmax needs no second pass over the scores.
+pub fn attention_ld(q: &[f32], k: &[f32], v: &[f32], ld: usize, n: usize, heads: usize, hd: usize) -> Vec<f32> {
     let d = heads * hd;
     let scale = 1.0 / (hd as f32).sqrt();
     let mut out = vec![0.0f32; n * d];
-    for h in 0..heads {
-        // per-head contiguous copies: K^T (hd x n) and V (n x hd)
-        let mut kt = vec![0.0f32; hd * n];
-        let mut vh = vec![0.0f32; n * hd];
-        for i in 0..n {
-            for j in 0..hd {
-                kt[j * n + i] = k[i * d + h * hd + j];
-                vh[i * hd + j] = v[i * d + h * hd + j];
-            }
-        }
-        const QB: usize = 32;
-        let blocks: Vec<Vec<f32>> = (0..n.div_ceil(QB))
-            .into_par_iter()
-            .map(|b| {
-                let r0 = b * QB;
-                let nr = QB.min(n - r0);
-                let mut qb = vec![0.0f32; nr * hd];
-                for i in 0..nr {
-                    for j in 0..hd {
-                        qb[i * hd + j] = q[(r0 + i) * d + h * hd + j] * scale;
-                    }
-                }
-                let mut s = vec![0.0f32; nr * n];
-                gemm_serial(&qb, &kt, &mut s, nr, hd, n);
-                for r in s.chunks_mut(n) {
-                    let m = r.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                    let mut t = 0.0f32;
-                    for x in r.iter_mut() {
-                        *x = (*x - m).exp();
-                        t += *x;
-                    }
-                    let inv = 1.0 / t;
-                    r.iter_mut().for_each(|x| *x *= inv);
-                }
-                let mut o = vec![0.0f32; nr * hd];
-                gemm_serial(&s, &vh, &mut o, nr, n, hd);
-                o
-            })
-            .collect();
-        for (b, o) in blocks.iter().enumerate() {
-            let r0 = b * QB;
-            for (i, row) in o.chunks(hd).enumerate() {
-                out[(r0 + i) * d + h * hd..(r0 + i) * d + (h + 1) * hd].copy_from_slice(row);
-            }
-        }
+    if n == 0 {
+        return out;
     }
+    let np = n.div_ceil(NR); // key panels
+    let nv = np * NR; // keys, padded
+    let vp = hd.div_ceil(NR); // value panels
+    // per head: keys as panels of NR keys (hd rows of NR), values as panels of NR columns (nv rows of NR)
+    let (klen, vlen) = (np * hd * NR, vp * nv * NR);
+    let mut kv = vec![0.0f32; heads * (klen + vlen)];
+    kv.par_chunks_mut(klen + vlen).enumerate().for_each(|(h, b)| {
+        let (kb, vb) = b.split_at_mut(klen);
+        for i in 0..n {
+            let kr = &k[i * ld + h * hd..i * ld + (h + 1) * hd];
+            let (p, lane) = (i / NR, i % NR);
+            for (j, x) in kr.iter().enumerate() {
+                kb[p * hd * NR + j * NR + lane] = *x;
+            }
+            let vr = &v[i * ld + h * hd..i * ld + (h + 1) * hd];
+            for (j, c) in vr.chunks(NR).enumerate() {
+                let at = (j * nv + i) * NR;
+                vb[at..at + c.len()].copy_from_slice(c);
+            }
+        }
+    });
+    const T: usize = 256; // keys per tile
+    const QB: usize = 8 * MR;
+    out.par_chunks_mut(QB * d).enumerate().for_each(|(qb, ob)| {
+        let nq = ob.len() / d;
+        let hp = vp * NR;
+        let mut s = vec![0.0f32; MR * T];
+        let mut o = vec![0.0f32; MR * hp];
+        let mut qs = vec![0.0f32; MR * hd];
+        for h in 0..heads {
+            let (kb, vb) = kv[h * (klen + vlen)..(h + 1) * (klen + vlen)].split_at(klen);
+            let mut i = 0;
+            while i < nq {
+                let m = MR.min(nq - i);
+                for r in 0..m {
+                    let at = (qb * QB + i + r) * ld + h * hd;
+                    for j in 0..hd {
+                        qs[r * hd + j] = q[at + j] * scale;
+                    }
+                }
+                o.fill(0.0);
+                let mut top = [f32::NEG_INFINITY; MR];
+                let mut sum = [0.0f32; MR];
+                let mut k0 = 0;
+                while k0 < nv {
+                    let t = T.min(nv - k0);
+                    // SAFETY: tiles stay inside s (MR x T), o (MR x hp) and the packed panels
+                    unsafe {
+                        let mut p = 0;
+                        while p < t {
+                            tile_m(m, hd, qs.as_ptr(), hd, kb.as_ptr().add((k0 + p) / NR * hd * NR), s.as_mut_ptr().add(p), T, false);
+                            p += NR;
+                        }
+                    }
+                    for r in 0..m {
+                        let row = &mut s[r * T..r * T + t];
+                        if k0 + t > n {
+                            row[n - k0..].fill(f32::NEG_INFINITY);
+                        }
+                        let mut mx = V::splat(f32::NEG_INFINITY);
+                        // SAFETY: t is a multiple of NR, so of L
+                        unsafe {
+                            for c in row.chunks_exact(L) {
+                                mx = mx.max(V::load(c.as_ptr()));
+                            }
+                            let mx = mx.hmax();
+                            if mx > top[r] {
+                                if top[r] > f32::NEG_INFINITY {
+                                    let f = (top[r] - mx).exp();
+                                    sum[r] *= f;
+                                    o[r * hp..(r + 1) * hp].iter_mut().for_each(|x| *x *= f);
+                                }
+                                top[r] = mx;
+                            }
+                            let base = V::splat(top[r]);
+                            let mut acc = V::splat(0.0);
+                            for c in row.chunks_exact_mut(L) {
+                                let e = simd::exp(V::load(c.as_ptr()).sub(base));
+                                acc = acc.add(e);
+                                e.store(c.as_mut_ptr());
+                            }
+                            sum[r] += acc.sum();
+                        }
+                    }
+                    // SAFETY: as above
+                    unsafe {
+                        for j in 0..vp {
+                            tile_m(m, t, s.as_ptr(), T, vb.as_ptr().add((j * nv + k0) * NR), o.as_mut_ptr().add(j * NR), hp, true);
+                        }
+                    }
+                    k0 += t;
+                }
+                for r in 0..m {
+                    let inv = 1.0 / sum[r];
+                    let dst = &mut ob[(i + r) * d + h * hd..(i + r) * d + (h + 1) * hd];
+                    dst.iter_mut().zip(&o[r * hp..]).for_each(|(a, b)| *a = b * inv);
+                }
+                i += m;
+            }
+        }
+    });
     out
 }
 
 /// Single-threaded gemm (C = A B) for use inside parallel tasks.
 pub fn gemm_serial(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: usize) {
-    c[..m * n].iter_mut().for_each(|x| *x = 0.0);
-    let mut i = 0;
-    while i + 4 <= m {
-        let (c01, c23) = c[i * n..(i + 4) * n].split_at_mut(2 * n);
-        let (c0, c1) = c01.split_at_mut(n);
-        let (c2, c3) = c23.split_at_mut(n);
-        for p in 0..k {
-            let br = &b[p * n..(p + 1) * n];
-            let (x0, x1, x2, x3) = (a[i * k + p], a[(i + 1) * k + p], a[(i + 2) * k + p], a[(i + 3) * k + p]);
-            for j in 0..n {
-                let bv = br[j];
-                c0[j] += x0 * bv;
-                c1[j] += x1 * bv;
-                c2[j] += x2 * bv;
-                c3[j] += x3 * bv;
+    if m < 4 {
+        // too few rows to pay for packing B
+        c[..m * n].fill(0.0);
+        for i in 0..m {
+            let ci = &mut c[i * n..(i + 1) * n];
+            for p in 0..k {
+                let x = a[i * k + p];
+                ci.iter_mut().zip(&b[p * n..(p + 1) * n]).for_each(|(y, z)| *y += x * z);
             }
         }
-        i += 4;
+        return;
     }
-    while i < m {
-        let ci = &mut c[i * n..(i + 1) * n];
-        for p in 0..k {
-            let x = a[i * k + p];
-            let br = &b[p * n..(p + 1) * n];
-            for j in 0..n {
-                ci[j] += x * br[j];
-            }
-        }
-        i += 1;
+    if k == 0 {
+        c[..m * n].fill(0.0);
+        return;
     }
+    gemm_rows(a, &pack(b, k, n), &mut c[..m * n], m, k, n, false);
 }
 
 /// Conv1d over a batch of independent sequences, by im2col + gemm.
@@ -367,6 +492,10 @@ fn fuse(ls: &[&Linear]) -> Linear {
     Linear { wt, b: None, d_in, d_out }
 }
 
+fn add(x: &mut [f32], o: &[f32]) {
+    x.par_chunks_mut(8192).zip(o.par_chunks(8192)).for_each(|(a, b)| a.iter_mut().zip(b).for_each(|(x, y)| *x += y));
+}
+
 impl LlamaBlock {
     pub fn from(ws: &super::st::Weights, prefix: &str, heads: usize, eps: f32) -> Result<LlamaBlock, String> {
         let l = |n: &str| Linear::from(ws, &format!("{prefix}.{n}"), false);
@@ -393,27 +522,101 @@ impl LlamaBlock {
         let d = self.dim;
         let h = rms_norm(x, &self.attn_norm, d, self.eps);
         let qkv = self.wqkv.forward(&h, n);
-        let mut q = vec![0.0f32; n * d];
-        let mut k = vec![0.0f32; n * d];
-        let mut v = vec![0.0f32; n * d];
-        for i in 0..n {
-            q[i * d..(i + 1) * d].copy_from_slice(&qkv[i * 3 * d..i * 3 * d + d]);
-            k[i * d..(i + 1) * d].copy_from_slice(&qkv[i * 3 * d + d..i * 3 * d + 2 * d]);
-            v[i * d..(i + 1) * d].copy_from_slice(&qkv[i * 3 * d + 2 * d..(i + 1) * 3 * d]);
-        }
-        let a = attention(&q, &k, &v, n, self.heads, d / self.heads);
+        let a = attention_ld(&qkv, &qkv[d..], &qkv[2 * d..], 3 * d, n, self.heads, d / self.heads);
         let o = self.wo.forward(&a, n);
-        x.par_iter_mut().zip(o.par_iter()).for_each(|(xi, oi)| *xi += oi);
+        add(x, &o);
         let h = rms_norm(x, &self.ffn_norm, d, self.eps);
         let u = self.w13.forward(&h, n);
         let hd = self.hidden;
         let mut g = vec![0.0f32; n * hd];
-        g.par_chunks_mut(hd).zip(u.par_chunks(2 * hd)).for_each(|(gr, ur)| {
-            for j in 0..hd {
-                gr[j] = silu(ur[j]) * ur[hd + j];
-            }
-        });
+        swiglu(&u, &mut g, hd);
         let o = self.w2.forward(&g, n);
-        x.par_iter_mut().zip(o.par_iter()).for_each(|(xi, oi)| *xi += oi);
+        add(x, &o);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rnd(n: usize, seed: u64) -> Vec<f32> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((s >> 33) as f32 / (1u64 << 31) as f32) * 2.0 - 1.0
+            })
+            .collect()
+    }
+    fn close(a: &[f32], b: &[f64], tol: f64) {
+        let m = b.iter().fold(0.0f64, |m, x| m.max(x.abs())).max(1e-30);
+        for (i, (x, y)) in a.iter().zip(b).enumerate() {
+            assert!((*x as f64 - y).abs() <= tol * m, "{i}: {x} vs {y}");
+        }
+    }
+
+    #[test]
+    fn gemm_matches_definition() {
+        for (m, k, n) in [(1, 1, 1), (3, 7, 5), (4, 16, 16), (9, 300, 33), (67, 64, 50), (130, 17, 129)] {
+            let (a, b) = (rnd(m * k, 1), rnd(k * n, 2));
+            let mut want = vec![0f64; m * n];
+            for i in 0..m {
+                for p in 0..k {
+                    for j in 0..n {
+                        want[i * n + j] += a[i * k + p] as f64 * b[p * n + j] as f64;
+                    }
+                }
+            }
+            let mut c = vec![9.0f32; m * n];
+            gemm(&a, &b, &mut c, m, k, n, false);
+            close(&c, &want, 2e-6);
+            gemm_serial(&a, &b, &mut c, m, k, n);
+            close(&c, &want, 2e-6);
+            gemm(&a, &b, &mut c, m, k, n, true);
+            close(&c, &want.iter().map(|x| 2.0 * x).collect::<Vec<_>>(), 2e-6);
+        }
+    }
+
+    #[test]
+    fn attention_matches_definition() {
+        for (n, heads, hd) in [(1, 1, 4), (5, 2, 6), (259, 3, 20), (700, 2, 64)] {
+            let d = heads * hd;
+            let qkv: Vec<f32> = rnd(n * 3 * d, 5).iter().map(|x| x * 3.0).collect();
+            let mut want = vec![0f64; n * d];
+            for h in 0..heads {
+                for i in 0..n {
+                    let q = &qkv[i * 3 * d + h * hd..][..hd];
+                    let s: Vec<f64> = (0..n).map(|j| (0..hd).map(|c| q[c] as f64 * qkv[j * 3 * d + d + h * hd + c] as f64).sum::<f64>() / (hd as f64).sqrt()).collect();
+                    let m = s.iter().cloned().fold(f64::MIN, f64::max);
+                    let e: Vec<f64> = s.iter().map(|x| (x - m).exp()).collect();
+                    let t: f64 = e.iter().sum();
+                    for j in 0..n {
+                        for c in 0..hd {
+                            want[i * d + h * hd + c] += e[j] / t * qkv[j * 3 * d + 2 * d + h * hd + c] as f64;
+                        }
+                    }
+                }
+            }
+            close(&attention_ld(&qkv, &qkv[d..], &qkv[2 * d..], 3 * d, n, heads, hd), &want, 1e-5); // scores reach 30, so f32 rounding alone gives a few 1e-6 after exp
+        }
+    }
+
+    #[test]
+    fn vector_functions_match_libm() {
+        let xs: Vec<f32> = (0..4003).map(|i| (i as f32 - 2001.0) * 0.01).collect();
+        let mut g = xs.clone();
+        gelu_slice(&mut g);
+        let mut e = xs.clone();
+        simd::map_slice(&mut e, simd::exp);
+        let mut s = xs.clone();
+        simd::map_slice(&mut s, simd::silu);
+        for (i, &x) in xs.iter().enumerate() {
+            let x6 = x as f64;
+            let ge = 0.5 * x6 * libm::erfc(-x6 * std::f64::consts::FRAC_1_SQRT_2);
+            assert!((g[i] as f64 - ge).abs() < 3e-7 * x6.abs().max(1.0), "gelu {x}: {} {ge}", g[i]);
+            assert!((e[i] as f64 / x6.exp() - 1.0).abs() < 3e-7, "exp {x}: {}", e[i]);
+            let si = x6 / (1.0 + (-x6).exp());
+            assert!((s[i] as f64 - si).abs() < 3e-7 * x6.abs().max(1.0), "silu {x}: {} {si}", s[i]);
+        }
     }
 }

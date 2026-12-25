@@ -1,4 +1,4 @@
-"""Validate fixelMEG inverse solutions against MNE-Python."""
+"""Validate FixelFellow inverse solutions against MNE-Python."""
 import json, subprocess, time
 import numpy as np, mne
 D = '/tmp/data/mtd'

@@ -2,7 +2,7 @@
 
 `ICLabelNet.onnx` and `megnet.onnx` are copied unchanged from mne-icalabel 0.10.0
 (`mne_icalabel/iclabel/network/assets/ICLabelNet.onnx`, `mne_icalabel/megnet/assets/megnet.onnx`).
-fixelMEG runs them with its own ONNX interpreter (crates/fxcore/src/fm/onnx.rs).
+FixelFellow runs them with its own ONNX interpreter (crates/fxcore/src/fm/onnx.rs).
 
 SHA-256:
 

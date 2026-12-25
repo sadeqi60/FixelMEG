@@ -1,4 +1,4 @@
-"""Validate FixelMEG's LCMV and DICS beamformers (and the Morlet CSD) against
+"""Validate FixelFellow's LCMV and DICS beamformers (and the Morlet CSD) against
 MNE-Python on the MNE sample data (oct-4 MEG forward)."""
 import json, subprocess, sys
 import numpy as np, mne

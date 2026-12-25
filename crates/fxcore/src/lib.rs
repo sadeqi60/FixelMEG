@@ -1,4 +1,4 @@
-//! FixelMEG core library. Pure Rust, compiles natively and to WebAssembly.
+//! FixelFellow core library. Pure Rust, compiles natively and to WebAssembly.
 pub mod coils;
 pub mod cov;
 pub mod fif;
@@ -22,7 +22,7 @@ pub mod topomap;
 pub mod mat;
 pub mod eegio;
 pub mod dicom;
-pub mod ggseg;
+pub mod flatmap;
 pub mod atlas;
 pub mod hmm;
 pub mod session;

@@ -89,7 +89,7 @@ export async function loadModel(req) {
   FM.model = { ...r, key: req.model, label: m.label, license: m.license }; FM.emb = null; FM.res = null;
   record('fm_model', { req });
   $('fm-model-out').innerHTML = kv('model', esc(m.label)) + kv('device', device.toUpperCase()) + kv('encoder', `${r.layers} layers × ${r.dim}, ${r.heads} heads, ${(r.params / 1e6).toFixed(2)}M parameters`) +
-    kv('weights', `${(r.bytes / 1e6).toFixed(1)} MB${r.cached ? ' (browser cache)' : ' (downloaded from Hugging Face)'}`) + kv('license', esc(m.license) + ' — non-commercial use') + kv('time', fmtMs(r.ms));
+    kv('weights', `${(r.bytes / 1e6).toFixed(1)} MB${r.cached ? ' (browser cache)' : ' (downloaded from Hugging Face)'}`) + kv('license', esc(m.license) + ', non-commercial use') + kv('time', fmtMs(r.ms));
   redraw();
   return r;
 }
@@ -112,17 +112,23 @@ async function loadFmri(req, m) {
   out.innerHTML = kv('model', esc(m.label)) + kv('reads', `fMRI on ${lay.patches} surface patches (${lay.areas} HCP-MMP1.0 areas + ${lay.subcortical} subcortical parts)`) +
     kv('encoder', `${r.layers} layers × ${r.dim}, ${r.heads} heads, ${(r.params / 1e6).toFixed(1)}M parameters (with the per-area readout)`) +
     kv('weights', `${(r.bytes / 1e6).toFixed(1)} MB${r.cached ? ' (browser cache)' : ' (downloaded from Hugging Face)'}`) + kv('layout files', `${(lay.bytes / 1e6).toFixed(1)} MB${lay.cached ? ' (browser cache)' : ' (HCP Pipelines, hcp-utils, TemplateFlow)'}`) +
-    kv('license', esc(m.license) + ' — non-commercial use') + kv('time', fmtMs(r.ms));
+    kv('license', esc(m.license) + ', non-commercial use') + kv('time', fmtMs(r.ms));
   $('fm-win').value = 16; $('fm-win').max = 16; $('fm-step').value = 8; $('fm-dur').value = 16; $('fm-dur').step = 2;
   syncSource();
   redraw();
   return r;
 }
 
-$('fm-load').onclick = () => runBtn('fm-load', async () => {
+async function loadChosen() {
   const kd = MODELS[$('fm-model').value]?.kind;
   if ((!kd || kd === 'fmri') && !$('fm-agree').checked) throw new Error('Tick the licence box first: the Universal Brain Model weights are licensed CC BY-NC 4.0 (non-commercial use).');
-  await loadModel({ model: $('fm-model').value, device: $('fm-dev').value });
+  return loadModel({ model: $('fm-model').value, device: $('fm-dev').value });
+}
+$('fm-load').onclick = () => runBtn('fm-load', async () => {
+  const r = await loadChosen();
+  // the model's own filtering of the recording runs now, while the settings below are being read
+  if (!MODELS[$('fm-model').value]?.kind) eng.call('fm_warm', []).catch(() => { });
+  return r;
 });
 
 function syncModel() {
@@ -152,11 +158,15 @@ export async function embed(req) {
     return analyze(areq());
   }
   $('fm-emb-out').innerHTML = kv('windows', `${r.n_windows} × ${r.window_s} s (${esc(r.mode)})`) + kv('tokens per window', r.model === 'eegpt' ? `${r.tokens_per_window} (4 summary tokens × ${r.tokens_per_window / 4} patches, from ${r.n_channels} channels)` : MODELS[FM.model?.key]?.kind === 'eeg' ? `${r.tokens_per_window} (${r.rows} channels × ${r.tokens_per_window / r.rows} patches${r.n_dropped ? `, ${r.n_dropped} bad left out` : ''})` : r.model === 'brainomni' ? `${r.tokens_per_window} (${r.sources} sources from ${r.n_channels} channels${r.n_dropped ? `, ${r.n_dropped} bad left out` : ''})` : `${r.tokens_per_window} (${r.n_channels} channels${r.n_dropped ? `, ${r.n_dropped} without position dropped` : ''})`) +
-    (r.conditions.length ? kv('conditions', r.conditions.map(esc).join(', ')) : '') + kv('time', `${fmtMs(r.ms)} (${fmtMs(r.ms_per_window)} per window)`);
+    (r.conditions.length ? kv('conditions', r.conditions.map(esc).join(', ')) : '') + kv('time', `${fmtMs(r.ms)}${r.n_reused < r.n_windows || r.n_reused == null ? ` (${fmtMs(r.ms_per_window)} per window)` : ''}`) +
+    (r.backend ? kv('computed on', `${r.backend === 'webgpu' ? 'graphics card' : 'CPU'}${r.n_reused ? `, ${r.n_reused} of ${r.n_windows} windows reused` : ''}${r.gpu_error ? ' (the graphics card could not be used)' : ''}`) : '');
   return analyze(areq());
 }
-const ereq = () => ({ mode: $('fm-mode').value, win: +$('fm-win').value || 8, step: +$('fm-step').value || 4, duration: +$('fm-dur').value || 1, offset: +$('fm-off').value || 0, source: $('fm-src').value, space: $('fm-space').value });
-$('fm-embed').onclick = () => runBtn('fm-embed', () => embed(ereq()));
+const ereq = () => ({ mode: $('fm-mode').value, win: +$('fm-win').value || 8, step: +$('fm-step').value || 4, duration: +$('fm-dur').value || 1, offset: +$('fm-off').value || 0, source: $('fm-src').value, space: $('fm-space').value, compute: $('fm-compute').value });
+$('fm-embed').onclick = () => runBtn('fm-embed', async () => {
+  if (FM.model?.key !== $('fm-model').value) await loadChosen(); // one click is enough
+  return embed(ereq());
+});
 $('fm-mode').addEventListener('change', syncMode);
 function syncMode() { const ep = $('fm-mode').value === 'epochs'; document.querySelectorAll('.fm-cont').forEach(e => e.style.display = ep ? 'none' : ''); document.querySelectorAll('.fm-ep').forEach(e => e.style.display = ep ? '' : 'none'); }
 syncMode();

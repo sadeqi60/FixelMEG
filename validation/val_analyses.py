@@ -1,4 +1,4 @@
-"""Validate FixelMEG's Morlet TFR, cluster permutation tests and time-resolved
+"""Validate FixelFellow's Morlet TFR, cluster permutation tests and time-resolved
 decoding against MNE-Python and scikit-learn on synthetic data.
 Usage: python val_analyses.py <fxcli> <workdir>"""
 import json, subprocess, sys
@@ -51,7 +51,7 @@ subprocess.run([fx, "anaval", wd], check=True)
 out = json.load(open(f"{wd}/out.json"))
 res = {}
 
-# TFR (single precision input in FixelMEG)
+# TFR (single precision input in FixelFellow)
 ref = tfr_array_morlet(X.astype(np.float32).astype(np.float64), sf, freqs, n_cycles, output="avg_power_itc", zero_mean=True)
 pw = np.fromfile(f"{wd}/out_tfr_power.bin").reshape(ref.shape)
 itc = np.fromfile(f"{wd}/out_tfr_itc.bin").reshape(ref.shape)

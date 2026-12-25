@@ -11,4 +11,5 @@ pub mod fslr;
 pub mod sleepfm;
 pub mod onnx;
 pub mod siglip;
+mod simd;
 pub mod biomedclip;

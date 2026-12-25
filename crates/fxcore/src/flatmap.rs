@@ -1,4 +1,4 @@
-//! ggseg-style 2-D cortical atlas schematics computed from the subject's own
+//! 2-D cortical atlas schematics computed from the subject's own
 //! surfaces: each hemisphere is smoothed (semi-inflated), projected
 //! orthographically from the lateral and medial sides, rasterized with a
 //! z-buffer into a parcel-label image, and every parcel is vectorized into

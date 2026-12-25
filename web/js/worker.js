@@ -1,6 +1,6 @@
-// FixelMEG engine worker: owns the WebAssembly engine, its rayon thread pool
+// FixelFellow engine worker: owns the WebAssembly engine, its rayon thread pool
 // and the WebGPU device. The UI talks to it through js/rpc.js.
-import init, { initThreadPool, Engine, segment_gpu, hmm_fit_gpu, msl_embed_gpu, threads } from '../pkg/fxwasm.js';
+import init, { initThreadPool, Engine, segment_gpu, hmm_fit_gpu, msl_embed_gpu, ubm_gpu_open, ubm_gpu_run, threads } from '../pkg/fxwasm.js';
 
 let eng = null;
 const ready = (async () => {
@@ -70,7 +70,7 @@ async function restoreLabels(gz, model) {
 // Foundation-model weights: fetch only the tensors one device needs from the
 // Hugging Face Hub (HTTP Range requests on the checkpoint's safetensors file),
 // repack them as a small safetensors buffer, keep it in Cache Storage and
-// install it in the engine. Nothing is redistributed by FixelMEG.
+// install it in the engine. Nothing is redistributed by FixelFellow.
 async function fetchBytes(url, a, b, onBytes, headers = {}) {
   const r = await fetch(url, { headers: { ...headers, Range: `bytes=${a}-${b}` } });
   if (r.status !== 206 && r.status !== 200) throw new Error(`download failed (${r.status}) for ${url}`);
@@ -91,6 +91,52 @@ async function fetchBytes(url, a, b, onBytes, headers = {}) {
   return out;
 }
 
+// UBM embeddings: the transformer runs on the graphics card when there is a real one (software adapters are slower
+// than the CPU kernels), and the CPU prepares the next windows meanwhile. Any GPU error continues on the CPU.
+const softGpu = (a) => !a || a.info?.isFallbackAdapter || a.isFallbackAdapter || /swiftshader|llvmpipe|software|basic render/i.test(`${a.info?.vendor} ${a.info?.architecture} ${a.info?.device} ${a.info?.description}`);
+let realGpu = null;
+const hasRealGpu = () => realGpu ??= (async () => { try { return !!navigator.gpu && !softGpu(await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); } catch { return false; } })();
+async function fmEmbed(json, progress) {
+  const o = JSON.parse(json);
+  if (eng.fm_active() !== 'ubm') return eng.fm_embed(json, progress);
+  const todo = eng.fm_plan(json, progress), n = todo.length;
+  let done = 0, backend = 'cpu', why = '';
+  if (n && o.compute !== 'cpu' && (o.compute === 'gpu' || await hasRealGpu())) {
+    try {
+      eng.fm_gpu_model();
+      const [name, cap, dim] = await ubm_gpu_open();
+      const label = `graphics card${name ? ` (${name})` : ''}`;
+      let next = 0, per = 1;
+      const send = () => {
+        if (next >= n) return null;
+        const ws = todo.slice(next, next + per), t = eng.fm_tokens(ws); next += ws.length;
+        if (next === ws.length && ws.length === 1) { const rows = t.length / dim; if (rows > cap) throw new Error('window too long for the graphics memory'); per = Math.max(1, Math.floor(Math.min(cap, 8192) / rows)); }
+        return { ws, out: ubm_gpu_run(t, ws.length) };
+      };
+      let cur = send();
+      while (cur) {
+        await 0; await 0;            // let the pass start before the CPU works on the next one
+        let ahead = null, bad = null;
+        try { ahead = send(); } catch (e) { bad = e; }
+        ahead?.out.catch(() => {});
+        eng.fm_store(cur.ws, await cur.out); done += cur.ws.length; if (bad) throw bad; cur = ahead;
+        progress(`encoding window ${done}/${n} on the ${label}`, done / n);
+      }
+      backend = 'webgpu';
+    } catch (e) { why = String(e?.message || e); }
+  }
+  for (; done < n; done++) { eng.fm_encode(todo[done]); progress(`encoding window ${done + 1}/${n}`, (done + 1) / n); }
+  const r = JSON.parse(eng.fm_finish(backend));
+  if (why) r.gpu_error = why;
+  return JSON.stringify(r);
+}
+
+/** Run fn over the items, at most `k` at a time. */
+async function pool(items, k, fn) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(k, items.length) }, async () => { while (next < items.length) await fn(items[next++]); }));
+}
+
 async function fmLoad(spec, progress) {
   const o = JSON.parse(spec);
   const base = `https://huggingface.co/${o.repo}/resolve/${o.revision || 'main'}`;
@@ -103,13 +149,13 @@ async function fmLoad(spec, progress) {
   }
   if (!mini) {
     progress('reading the model configuration', 0);
-    const cr = await fetch(`${base}/config.json`);
+    const url = `${base}/${o.file || 'model.safetensors'}`, HEAD = 1 << 17;
+    // the configuration and the start of the file, which nearly always holds the whole header, in one round trip
+    const [cr, head] = await Promise.all([fetch(`${base}/config.json`), fetchBytes(url, 0, HEAD - 1)]);
     if (!cr.ok) throw new Error(`model configuration not found (${cr.status})`);
     cfg = await cr.text();
-    const url = `${base}/${o.file || 'model.safetensors'}`;
-    const h8 = await fetchBytes(url, 0, 7);
-    const n = Number(new DataView(h8.buffer).getBigUint64(0, true));
-    const hdr = JSON.parse(new TextDecoder().decode(await fetchBytes(url, 8, 8 + n - 1)));
+    const n = Number(new DataView(head.buffer).getBigUint64(0, true));
+    const hdr = JSON.parse(new TextDecoder().decode(8 + n <= HEAD ? head.subarray(8, 8 + n) : await fetchBytes(url, 8, 8 + n - 1)));
     const base0 = 8 + n;
     const names = Object.keys(hdr).filter(k => k !== '__metadata__' && o.prefixes.some(p => k.startsWith(p)))
       .sort((a, b) => hdr[a].data_offsets[0] - hdr[b].data_offsets[0]);
@@ -123,10 +169,12 @@ async function fmLoad(spec, progress) {
     }
     const total = spans.reduce((a, [s, e]) => a + e - s, 0);
     let got = 0;
-    const chunks = [];
-    for (const [s, e] of spans) {
-      chunks.push([s, await fetchBytes(url, base0 + s, base0 + e - 1, (k) => { got += k; progress(`downloading weights ${(got / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`, got / total); })]);
-    }
+    const chunks = spans.map(([s, e]) => [s, new Uint8Array(e - s)]);
+    // several connections at once: one stream rarely fills the line
+    const PART = 4 << 20, parts = spans.flatMap(([s, e], i) => Array.from({ length: Math.ceil((e - s) / PART) }, (_, k) => [i, s + k * PART, Math.min(e, s + (k + 1) * PART)]));
+    await pool(parts, 6, async ([i, a, b]) => {
+      chunks[i][1].set(await fetchBytes(url, base0 + a, base0 + b - 1, (k) => { got += k; progress(`downloading weights ${(got / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`, got / total); }), a - spans[i][0]);
+    });
     // repack: new header with offsets into the concatenated tensors
     const outHdr = {}; let off = 0;
     for (const k of names) {
@@ -146,7 +194,8 @@ async function fmLoad(spec, progress) {
       const ch = chunks.find(([cs, b]) => s >= cs && e <= cs + b.length);
       mini.set(ch[1].subarray(s - ch[0], e - ch[0]), w); w += e - s;
     }
-    if (cache) { try { await cache.put(key, new Response(mini)); await cache.put(`${base}/config.json`, new Response(cfg)); } catch (e) { } }
+    // keep it for the next visit without holding up the model
+    if (cache) Promise.all([cache.put(key, new Response(mini.slice())), cache.put(`${base}/config.json`, new Response(cfg))]).catch(() => { });
   }
   progress('building the model', 1);
   const r = JSON.parse(eng.fm_install(o.id, cfg, mini, o.device));
@@ -168,12 +217,11 @@ const FSLR_FILES = [
 ];
 async function fslrLoad(progress) {
   const cache = (self.caches && await caches.open('fixelmeg-models-v1').catch(() => null)) || null;
-  const bufs = []; let cached = true;
-  for (let i = 0; i < FSLR_FILES.length; i++) {
-    const [url, sha] = FSLR_FILES[i];
-    progress(`grayordinate layout: file ${i + 1} of ${FSLR_FILES.length}`, i / FSLR_FILES.length);
-    let b = null;
-    if (cache) { const h = await cache.match(url); if (h) b = new Uint8Array(await h.arrayBuffer()); }
+  let cached = true, got = 0;
+  progress('grayordinate layout', 0);
+  const bufs = await Promise.all(FSLR_FILES.map(async ([url, sha]) => {
+    const h = cache && await cache.match(url);
+    let b = h ? new Uint8Array(await h.arrayBuffer()) : null;
     if (!b) {
       cached = false;
       const r = await fetch(url);
@@ -186,8 +234,9 @@ async function fslrLoad(progress) {
       }
       if (cache) { try { await cache.put(url, new Response(b)); } catch (e) { } }
     }
-    bufs.push(b);
-  }
+    progress(`grayordinate layout: ${++got} of ${FSLR_FILES.length} files`, got / FSLR_FILES.length);
+    return b;
+  }));
   progress('building the 407 surface patches', 1);
   const r = JSON.parse(eng.fslr_install(...bufs));
   r.cached = cached; r.bytes = bufs.reduce((a, b) => a + b.length, 0);
@@ -367,7 +416,7 @@ onmessage = async (e) => {
     else if (method === 'msl_load') result = await mslLoad(args[0], args[1], progress);
     else if (method === 'msl_run') result = await mslRun(args[0], args[1], progress);
     else if (method === 'fslr_load') result = await fslrLoad(progress);
-    else if (method === 'fm_embed') result = eng.fm_embed(args[0], progress);
+    else if (method === 'fm_embed') result = await fmEmbed(args[0], progress);
     else if (method === 'bo_load') result = await boLoad(args[0], progress);
     else if (method === 'bo_recon') result = eng.bo_recon(args[0], progress);
     else if (method === 'sleepfm_stage') result = eng.sleepfm_stage(args[0], progress);

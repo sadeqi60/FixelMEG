@@ -67,6 +67,7 @@ export class Scene3D {
     };
     loop();
   }
+  group() { return new THREE.Group(); }
   /**
    * Lighting rig. 'studio': soft hemisphere fill + camera-attached key, fill and rim lights,
    * which gives depth to sulci and subcortical shapes; 'flat': the previous ambient + key.
@@ -283,6 +284,14 @@ export function atlasColors(conv, parcels, colors, alpha = 0.85, hi = -1, out = 
     if (isHi) { out[i * 3] = Math.min(1, out[i * 3] * 0.5 + 0.98 * 0.5); out[i * 3 + 1] = out[i * 3 + 1] * 0.5 + 0.27 * 0.5; out[i * 3 + 2] = out[i * 3 + 2] * 0.5 + 0.09 * 0.5; }
   }
   return out;
+}
+
+/** One color per region (null: bare cortex), shaded by the folds. */
+export function parcelColors(out, conv, parcels, colors, hi = -1) {
+  for (let i = 0; i < conv.length; i++) {
+    const c = colors[parcels[i]], g = 0.62 - 0.3 * conv[i], isHi = hi >= 0 && parcels[i] === hi;
+    for (let d = 0; d < 3; d++) { const x = c ? 0.15 * g + 0.85 * (c[d] / 255) * (0.85 + 0.25 * (0.5 - conv[i])) : g; out[i * 3 + d] = isHi ? 0.5 * x + 0.5 * [0.98, 0.27, 0.09][d] : x; }
+  }
 }
 
 /** Source overlay: values per source, map via pial->src index, threshold fraction of vmax */

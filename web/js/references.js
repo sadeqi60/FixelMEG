@@ -13,8 +13,7 @@ export const GROUPS = [
     R('ICLabel', 'Pion-Tonachini L., Kreutz-Delgado K., Makeig S. (2019) ICLabel: an automated electroencephalographic independent component classifier, dataset, and website. NeuroImage 198:181–197.'),
     R('MEGnet', 'Treacher A.H. et al. (2021) MEGnet: automatic ICA-based artifact removal for MEG using spatiotemporal convolutional neural networks. NeuroImage 241:118402.')] },
   { id: 'mri', title: 'Anatomy', steps: ['mri', 'coreg'], refs: [
-    R('Brainchop', 'Masoud M. et al. (2023) Brainchop: in-browser MRI volumetric segmentation and rendering. J. Open Source Softw. 8(83):5098.'),
-    R('ggseg', 'Mowinckel A.M., Vidal-Piñeiro D. (2020) Visualization of brain statistics with R packages ggseg and ggseg3d. Adv. Methods Pract. Psychol. Sci. 3:466–483.')] },
+    R('Brainchop', 'Masoud M. et al. (2023) Brainchop: in-browser MRI volumetric segmentation and rendering. J. Open Source Softw. 8(83):5098.')] },
   { id: 'atlas', title: 'Atlases', steps: [], refs: [] },
   { id: 'source', title: 'Source imaging', steps: ['source'], refs: [
     R('Minimum norm', 'Hämäläinen M.S., Ilmoniemi R.J. (1994) Interpreting magnetic fields of the brain: minimum norm estimates. Med. Biol. Eng. Comput. 32:35–42.'),
@@ -45,7 +44,7 @@ export const GROUPS = [
     R('BIOT', 'Yang C. et al. (2023) BIOT: biosignal transformer for cross-data learning in the wild. NeurIPS 2023.'),
     R('Universal Brain Model', 'Meta. Weights on the Hugging Face Hub (facebook/universal-brain), CC BY-NC 4.0, for non-commercial use.')] },
   { id: 'soft', title: 'Software', steps: [], refs: [
-    R('FixelMEG', 'MEG and EEG analysis in the browser, in Rust and WebAssembly. Results are validated against MNE-Python and MNE-Connectivity.'),
+    R('FixelFellow', 'MEG and EEG analysis in the browser, in Rust and WebAssembly. Results are validated against MNE-Python and MNE-Connectivity.'),
     R('Typst', 'Typesets the PDF report, compiled to WebAssembly.'),
     R('three.js', 'Draws the 3D views.')] },
 ];
@@ -54,7 +53,7 @@ export const GROUPS = [
 export function citationsFor(steps) {
   const out = [];
   for (const g of GROUPS) if (g.steps.some(s => steps.includes(s))) g.refs.forEach(r => out.push(r.text));
-  out.push('FixelMEG. ' + GROUPS.at(-1).refs[0].text);
+  out.push('FixelFellow. ' + GROUPS.at(-1).refs[0].text);
   return out;
 }
 

@@ -1,6 +1,6 @@
 //! MATLAB MAT-file (Level 5, i.e. `save -v6` / `-v7`, including zlib
 //! compressed variables) reader, plus importers that turn common MEG/EEG
-//! MATLAB layouts into a FixelMEG recording:
+//! MATLAB layouts into a FixelFellow recording:
 //!
 //! * FieldTrip raw data (`ft_preprocessing` output: `trial`, `time`, `label`,
 //!   `fsample`, optional `grad` / `elec` / `trialinfo` / `sampleinfo`)

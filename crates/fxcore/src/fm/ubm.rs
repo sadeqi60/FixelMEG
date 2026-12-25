@@ -479,7 +479,7 @@ impl Ubm {
             let lo = cb.conv.out_len(len);
             let mut y = cb.conv.forward(&h, n, len);
             group_norm(&mut y, n, cb.conv.c_out, lo, cb.groups, &cb.gn_w, &cb.gn_b, 1e-5);
-            y.par_iter_mut().for_each(|v| *v = gelu(*v));
+            gelu_slice(&mut y);
             h = y;
             len = lo;
             cin = cb.conv.c_out;
@@ -527,45 +527,67 @@ impl Ubm {
         e
     }
 
+    pub fn blocks(&self) -> &[LlamaBlock] {
+        &self.blocks
+    }
+    /// Scale of the RMSNorm after the last block.
+    pub fn norm(&self) -> &[f32] {
+        &self.norm
+    }
+
     /// Encode one window: x (channels x samples, preprocessed), feats per
     /// channel from [`channel_features`] (None = dropped).
     pub fn encode(&self, x: &[f32], n_samp: usize, feats: &[Option<Vec<f32>>]) -> UbmOut {
+        let (mut seq, n) = self.embed(x, n_samp, feats);
+        for b in &self.blocks {
+            b.forward(&mut seq, n);
+        }
+        self.collect(&rms_norm(&seq, &self.norm, self.dim, 1e-5), n_samp, feats)
+    }
+
+    /// Input tokens of the transformer for one window (kept channels x time
+    /// patches, then the register tokens) and their number.
+    pub fn embed(&self, x: &[f32], n_samp: usize, feats: &[Option<Vec<f32>>]) -> (Vec<f32>, usize) {
         let d = self.dim;
-        let n_ch = feats.len();
         let n_t = n_samp.div_ceil(self.patch);
-        let keep: Vec<usize> = (0..n_ch).filter(|&c| feats[c].is_some()).collect();
+        let keep: Vec<usize> = (0..feats.len()).filter(|&c| feats[c].is_some()).collect();
         let nk = keep.len();
         // patches of the kept channels, zero-padded at the end
         let mut patches = vec![0f32; nk * n_t * self.patch];
         for (i, &c) in keep.iter().enumerate() {
-            for s in 0..n_samp {
-                patches[(i * n_t) * self.patch + s] = x[c * n_samp + s];
-            }
+            let at = i * n_t * self.patch;
+            patches[at..at + n_samp].copy_from_slice(&x[c * n_samp..(c + 1) * n_samp]);
         }
         let mut seq = self.patch_tokens(&patches, nk * n_t);
         let temb: Vec<Vec<f32>> = (0..n_t).map(|t| self.time_embedding(t)).collect();
-        for (i, &c) in keep.iter().enumerate() {
+        seq.par_chunks_mut(n_t * d).zip(&keep).for_each(|(rows, &c)| {
             let se = self.space_embedding(feats[c].as_ref().unwrap());
-            for t in 0..n_t {
-                let row = &mut seq[(i * n_t + t) * d..(i * n_t + t + 1) * d];
+            for (row, te) in rows.chunks_mut(d).zip(&temb) {
                 for j in 0..d {
                     row[j] += se[j];
-                    row[j] += temb[t][j];
+                    row[j] += te[j];
                     row[j] += self.modality[j];
                 }
             }
-        }
+        });
         seq.extend_from_slice(&self.registers);
-        let n = nk * n_t + self.n_reg;
-        for b in &self.blocks {
-            b.forward(&mut seq, n);
-        }
-        let out = rms_norm(&seq, &self.norm, d, 1e-5);
+        (seq, nk * n_t + self.n_reg)
+    }
+
+    /// Put the transformer's normalised output back on the channels.
+    pub fn collect(&self, out: &[f32], n_samp: usize, feats: &[Option<Vec<f32>>]) -> UbmOut {
+        let d = self.dim;
+        let n_ch = feats.len();
+        let n_t = n_samp.div_ceil(self.patch);
         let mut tokens = vec![0f32; n_ch * n_t * d];
-        for (i, &c) in keep.iter().enumerate() {
-            tokens[c * n_t * d..(c + 1) * n_t * d].copy_from_slice(&out[i * n_t * d..(i + 1) * n_t * d]);
+        let mut i = 0;
+        for c in 0..n_ch {
+            if feats[c].is_some() {
+                tokens[c * n_t * d..(c + 1) * n_t * d].copy_from_slice(&out[i * n_t * d..(i + 1) * n_t * d]);
+                i += 1;
+            }
         }
-        UbmOut { tokens, n_ch, n_t, registers: out[nk * n_t * d..].to_vec() }
+        UbmOut { tokens, n_ch, n_t, registers: out[i * n_t * d..].to_vec() }
     }
 }
 

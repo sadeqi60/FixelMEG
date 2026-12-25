@@ -8,6 +8,7 @@
 //! on the host, exactly like the CPU reference.
 
 pub mod hmm;
+pub mod ubm;
 pub mod vit;
 use fxcore::meshnet::{normalize_input, Gelu, MeshNet, DIM, NVOX};
 use wgpu::util::DeviceExt;
@@ -25,6 +26,7 @@ pub struct GpuContext {
     pub info: GpuInfo,
     max_binding: u64,
     max_storage_buffers: u32,
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl GpuContext {
@@ -48,13 +50,17 @@ impl GpuContext {
         let ai = adapter.get_info();
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                label: Some("fixelmeg"),
+                label: Some("fixelfellow"),
                 required_features: wgpu::Features::empty(),
                 required_limits: limits.clone(),
                 ..Default::default()
             })
             .await
             .map_err(|e| format!("request_device failed: {e}"))?;
+        // report errors to the caller, which can fall back to the CPU, instead of panicking
+        let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = failed.clone();
+        device.on_uncaptured_error(std::sync::Arc::new(move |_| flag.store(true, std::sync::atomic::Ordering::Relaxed)));
         let max_binding = (limits.max_storage_buffer_binding_size as u64).min(limits.max_buffer_size);
         Ok(GpuContext {
             device,
@@ -62,7 +68,13 @@ impl GpuContext {
             info: GpuInfo { adapter: ai.name.clone(), backend: format!("{:?}", ai.backend), chunks: 0, max_binding },
             max_binding,
             max_storage_buffers: limits.max_storage_buffers_per_shader_stage,
+            failed,
         })
+    }
+
+    /// True once any command on this device was rejected.
+    pub fn failed(&self) -> bool {
+        self.failed.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

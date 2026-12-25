@@ -1,4 +1,4 @@
-"""Build the MNI atlas library shipped with fixelMEG (web/atlases/) and the
+"""Build the MNI atlas library shipped with FixelFellow (web/atlases/) and the
 MNI reference centroids used for subject -> MNI registration
 (crates/fxcore/src/mni_ref.json).
 
